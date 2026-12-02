@@ -83,14 +83,36 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
 [OPC 部件与关系](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/opc/parts-overview) ·
 [WordprocessingML 样式](https://learn.microsoft.com/en-us/dotnet/standard/linq/wordprocessingml-document-styles)
 
+## 读取表格结构和有效格式
+
+- OOXML 的 `read_tables(story)` 返回源行、源单元格、逻辑列、横纵合并原点和
+  嵌套表格的父单元格。每项 XML 范围对应解码后的部件。
+  `splice_table_rows` 可插入、删除或替换直接表行。`merge_table_cells` 可合并
+  一个未合并的整单元格矩形，按行序将内容移动到左上角。两项操作写入前都会重新
+  检查合并关系。
+- 二进制的 `table_structure()` 返回 UTF-16 单元格文字范围、行列和嵌套关系。
+  全表网格由各行 TDefTable 的边界组成，合并解析使用初始 TC80 标志与网格。
+  二进制表格的增删和合并写入仍需同步重建片段和格式索引。
+  [MS-DOC 表格规则](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/5b45f0e7-7760-4fdb-af88-0146de2feb4c)
+- OOXML 的 `resolve_formatting(source, story)` 给出段落、文字和所在单元格的
+  有效属性。覆盖文档默认值、表格样式及常用位置条件、编号级别的段落格式、
+  命名段落和字符样式、直接格式。编号标记格式通过 `numbering_mark` 单独返回。
+  主题字体实际映射、显式 `cnfStyle` 条件标志、编号样式链接和分页渲染仍待实现。
+  [WordprocessingML 样式层级](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.runstyle?view=openxml-3.0.1) ·
+  [Word 表格样式优先级](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/14452bbe-be4d-4dbb-90e6-3d23ae9361bc)
+- 二进制的 `resolve_formatting_at(cp)` 组合显式命名样式、PAPX 与 CHPX，
+  解析常规字符相对开关。重复查询可先读取 `formatting()`，再调用
+  `Formatting::resolve_at`。二进制条件表样式、列表实例和 CLX 片段属性还需参与级联。
+  [MS-DOC 属性求值](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/4e918665-c4da-41d8-aed5-615c2e96c216)
+
 ## WPS Writer 功能清单
 
 | 分类 | 保真范围 | 当前实现 |
 |---|---|---|
-| 命名样式、主题 | 段落、字符、表格和编号样式。基于、后续、链接、快速样式、默认属性、主题颜色和主题字体。 | OOXML 支持样式部件增删、局部编辑和显式继承链。二进制可读显式基样式链，支持同尺寸替换 STSH。完整样式级联和主题求值待实现。 |
+| 命名样式、主题 | 段落、字符、表格和编号样式。基于、后续、链接、快速样式、默认属性、主题颜色和主题字体。 | OOXML 支持有效段落、字符及单元格属性解析。二进制可组合命名样式和直接格式，支持同尺寸替换 STSH。主题和部分特殊级联待实现。 |
 | 字符和多语言版式 | 中西文字体、字号、颜色、高亮、粗斜体、下划线、删除线、上下标、间距、缩放、字距微调、字形效果、语言和双向文字。拼音、竖排、双行合一、合字、带圈字符和着重号。 | OOXML 可编辑现有 XML，二进制提供直接格式记录。厂商专有属性和字体整形待验证。 |
 | 段落和编号 | 对齐、缩进、制表位、行距和段前段后、边框底纹、首字下沉、分页控制、大纲级别、项目符号、多级编号、重启和标题绑定。 | OOXML 可新增和移除编号部件，并读写编号元素。二进制保留原有记录并暴露原始属性。完整编号及行布局求值待实现。 |
-| 表格 | 行列和单元格、宽高及自动调整、网格、合并拆分、嵌套、边框底纹、位置和文字方向、表头重复、跨页和条件样式。 | OOXML 现有网格和表格属性可局部编辑。二进制能读行属性和初始网格，可修改已存储的内联表头、断行、行高。二进制行列和合并关系重建待实现。 |
+| 表格 | 行列和单元格、宽高及自动调整、网格、合并拆分、嵌套、边框底纹、位置和文字方向、表头重复、跨页和条件样式。 | OOXML 支持逻辑网格、嵌套、横纵合并读取、直接表行增删和矩形单元格合并。二进制能读取单元格、嵌套、初始网格及合并标志，可修改已存储的内联表头、断行和行高。 |
 | 分节和页面布局 | 纸张方向、页边距、装订线、栏、版心、分节符、页眉页脚、首页及奇偶页、页码、页边框、行号、文档网格和公文版式。 | OOXML 支持现有部件和元素修改。二进制支持读取标准 SEPX 和修改已有定长属性。页面重排和视觉比对待验证。 |
 | 图形和对象 | 图片、裁剪、定位、文字环绕、水印、形状、文本框、艺术字、公式、图表、嵌入对象及其关系。 | OOXML 可定点更新现有部件并保留其他对象与关系。二进制保真写入保留这些记录。对象布局求值待实现。 |
 | 引用、审阅和控件 | 目录、题注、交叉引用、域及缓存结果、超链接、书签、脚注尾注、批注、修订、内容控件。 | OOXML 保留原部件及现有引用。二进制保留原记录。结构性编辑后的引用重算、修订匹配和页面级验证仍待完成。 |

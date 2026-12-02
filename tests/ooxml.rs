@@ -412,3 +412,230 @@ fn ooxml_named_styles_follow_strict_relationships_and_keep_raw_formatting() {
             .is_err()
     );
 }
+
+fn story_package(body: &str) -> Vec<u8> {
+    let mut archive = Zip::from_bytes(&relationship_package(false)).unwrap();
+    let document = archive
+        .entries
+        .iter_mut()
+        .find(|part| part.name == DOCUMENT)
+        .unwrap();
+    document.bytes =
+        format!(r#"<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>"#).into_bytes();
+    archive.to_bytes()
+}
+
+#[test]
+fn table_grid_resolves_nested_and_merged_cells_and_row_splices_are_atomic() {
+    let input = story_package(
+        r#"
+        <w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5pt"/><w:gridCol w:w="200"/><w:gridCol/></w:tblGrid>
+          <w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>
+            <w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr><w:p/>
+              <w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>
+            </w:tc>
+          </w:tr><!-- untouched -->
+          <w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>
+            <w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p/></w:tc>
+          </w:tr>
+        </w:tbl>
+        <w:tbl><w:tr><w:tc><w:tcPr><w:hMerge w:val="restart"/></w:tcPr><w:p/></w:tc><w:tc><w:tcPr><w:hMerge/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>
+    "#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    let tables = writer.read_tables(DOCUMENT).unwrap();
+    let origin = wpsio::TableCellAddress {
+        table: 0,
+        row: 0,
+        cell: 0,
+    };
+    assert_eq!(tables[0].grid_widths, [Some(100), Some(200), None]);
+    assert_eq!(tables[0].rows[0].cells[0].columns, 1..3);
+    assert_eq!(tables[0].rows[0].cells[0].row_span, 2);
+    assert_eq!(tables[0].rows[1].cells[0].merged_into, Some(origin));
+    assert_eq!(tables[1].parent, Some(origin));
+    assert_eq!(tables[2].rows[0].cells[0].column_span, 2);
+    assert!(writer.splice_table_rows(DOCUMENT, 0, 0..1, "").is_err());
+    assert!(
+        writer
+            .splice_table_rows(DOCUMENT, 0, 2..2, "<w:tbl/>")
+            .is_err()
+    );
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    writer
+        .splice_table_rows(DOCUMENT, 0, 1..2, "<w:tr><w:tc><w:p/></w:tc></w:tr>")
+        .unwrap();
+    writer
+        .splice_table_rows(DOCUMENT, 0, 2..2, "<w:tr><w:tc><w:p/></w:tc></w:tr>")
+        .unwrap();
+    let tables = writer.read_tables(DOCUMENT).unwrap();
+    assert_eq!(tables[0].rows.len(), 3);
+    assert_eq!(tables[0].rows[0].cells[0].row_span, 1);
+    let output = writer.to_bytes().unwrap();
+    let reopened = OoxmlWriter::from_bytes(&output).unwrap();
+    let document = reopened.read_part(DOCUMENT).unwrap();
+    assert!(
+        std::str::from_utf8(&document)
+            .unwrap()
+            .contains("<!-- untouched -->")
+    );
+    assert_eq!(
+        reopened.read_part(VENDOR).unwrap().as_ref(),
+        b"keep extension data"
+    );
+}
+
+#[test]
+fn cascade_applies_table_conditions_numbering_named_styles_and_direct_properties() {
+    let input = story_package(
+        r#"
+      <w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:tblLook w:val="06A0"/></w:tblPr>
+      <w:tr><w:tc><w:p><w:pPr><w:pStyle w:val="Derived"/><w:ind w:right="300"/></w:pPr>
+      <w:r><w:t>One</w:t></w:r>
+      <w:r><w:rPr><w:rStyle w:val="Em"/><w:i w:val="0"/><w:rFonts w:ascii="Literal"/></w:rPr><w:t>Two</w:t></w:r>
+      </w:p></w:tc></w:tr></w:tbl>
+      <w:p><w:r><w:t>Default</w:t></w:r></w:p>
+    "#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}">
+      <w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="20"/><w:rFonts w:asciiTheme="minorHAnsi" w:eastAsia="CJK"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="90"/></w:pPr></w:pPrDefault></w:docDefaults>
+      <w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:rPr><w:sz w:val="22"/></w:rPr></w:style>
+      <w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:spacing w:before="100"/><w:numPr><w:numId w:val="7"/></w:numPr></w:pPr><w:rPr><w:b/><w:i/></w:rPr></w:style>
+      <w:style w:type="paragraph" w:styleId="Derived"><w:basedOn w:val="Base"/><w:pPr><w:ind w:firstLine="80"/></w:pPr><w:rPr><w:b/><w:i w:val="0"/></w:rPr></w:style>
+      <w:style w:type="character" w:styleId="Em"><w:rPr><w:b/></w:rPr></w:style>
+      <w:style w:type="table" w:styleId="Grid">
+         <w:rPr><w:color w:val="111111"/></w:rPr>
+         <w:tblStylePr w:type="firstRow"><w:rPr><w:color w:val="222222"/></w:rPr></w:tblStylePr>
+         <w:tblStylePr w:type="nwCell"><w:rPr><w:color w:val="333333"/></w:rPr><w:tcPr><w:shd w:fill="008000"/></w:tcPr></w:tblStylePr>
+      </w:style></w:styles>"#
+    );
+    let numbering = format!(
+        r#"<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:pPr><w:ind w:left="640"/></w:pPr><w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="7"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+    );
+    writer
+        .insert_related_part(
+            DOCUMENT,
+            "custom/styles.xml",
+            styles.into_bytes(),
+            STYLES_TYPE,
+            "styles",
+            &format!("{OFFICE_REL}/styles"),
+        )
+        .unwrap();
+    writer
+        .insert_related_part(
+            DOCUMENT,
+            "custom/nums.xml",
+            numbering.into_bytes(),
+            NUMBERING_TYPE,
+            "numbering",
+            &format!("{OFFICE_REL}/numbering"),
+        )
+        .unwrap();
+    let result = writer.resolve_formatting(DOCUMENT, DOCUMENT).unwrap();
+    let in_table = &result[0];
+    let ind = in_table.properties.get("ind").unwrap();
+    assert_eq!(
+        (
+            ind.attribute("left"),
+            ind.attribute("firstLine"),
+            ind.attribute("right")
+        ),
+        (Some("640"), Some("80"), Some("300"))
+    );
+    let spacing = in_table.properties.get("spacing").unwrap();
+    assert_eq!(
+        (spacing.attribute("before"), spacing.attribute("after")),
+        (Some("100"), Some("90"))
+    );
+    assert_eq!(
+        in_table
+            .numbering_mark
+            .get("rFonts")
+            .unwrap()
+            .attribute("ascii"),
+        Some("Symbol")
+    );
+    let fill = in_table
+        .cell_properties
+        .as_ref()
+        .and_then(|p| p.get("shd"))
+        .and_then(|p| p.attribute("fill"));
+    assert_eq!(fill, Some("008000"));
+    let first = &in_table.runs[0].properties;
+    assert_eq!(first.get("color").unwrap().attribute("val"), Some("333333"));
+    assert_eq!(first.get("b").unwrap().attribute("val"), Some("0"));
+    assert_eq!(first.get("i").unwrap().attribute("val"), Some("1"));
+    assert_eq!(first.get("sz").unwrap().attribute("val"), Some("20"));
+    let second = &in_table.runs[1].properties;
+    assert_eq!(second.get("b").unwrap().attribute("val"), Some("1"));
+    assert_eq!(second.get("i").unwrap().attribute("val"), Some("0"));
+    let fonts = second.get("rFonts").unwrap();
+    assert_eq!(
+        (
+            fonts.attribute("ascii"),
+            fonts.attribute("asciiTheme"),
+            fonts.attribute("eastAsia")
+        ),
+        (Some("Literal"), None, Some("CJK"))
+    );
+    assert_eq!(
+        result[1].runs[0]
+            .properties
+            .get("sz")
+            .unwrap()
+            .attribute("val"),
+        Some("22")
+    );
+}
+
+#[test]
+fn rectangular_merge_preserves_text_order_and_outside_cells() {
+    let input = story_package(
+        r#"
+        <w:tbl><w:tblGrid><w:gridCol w:w="200"/><w:gridCol w:w="300"/><w:gridCol w:w="500"/></w:tblGrid>
+        <w:tr><w:tc><w:tcPr><w:tcW w:w="200" w:type="dxa"/><w:shd w:fill="AABBCC"/></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><!-- keep inside --><w:tcPr/><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Outside</w:t></w:r></w:p></w:tc></w:tr>
+        <w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>D</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc></w:tr>
+        </w:tbl>
+    "#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    let original = writer.read_part(DOCUMENT).unwrap().into_owned();
+    let outside = writer.read_tables(DOCUMENT).unwrap()[0].rows[0].cells[2]
+        .xml_range
+        .clone();
+    writer.merge_table_cells(DOCUMENT, 0, 0..2, 0..2).unwrap();
+    let output = writer.to_bytes().unwrap();
+    let reopened = OoxmlWriter::from_bytes(&output).unwrap();
+    let tables = reopened.read_tables(DOCUMENT).unwrap();
+    let anchor = &tables[0].rows[0].cells[0];
+    assert_eq!((anchor.column_span, anchor.row_span), (2, 2));
+    assert_eq!(
+        tables[0].rows[1].cells[0].merged_into,
+        Some(wpsio::TableCellAddress {
+            table: 0,
+            row: 0,
+            cell: 0
+        })
+    );
+    let document = reopened.read_part(DOCUMENT).unwrap();
+    let xml = std::str::from_utf8(&document).unwrap();
+    let selected = &xml[anchor.xml_range.clone()];
+    let parsed = roxmltree::Document::parse(xml).unwrap();
+    let letters: Vec<_> = parsed
+        .descendants()
+        .filter(|n| n.has_tag_name((W, "t")) && anchor.xml_range.contains(&n.range().start))
+        .filter_map(|n| n.text())
+        .collect();
+    assert_eq!(letters, ["A", "B", "C", "D"]);
+    assert!(selected.contains("<!-- keep inside -->"));
+    assert!(selected.contains(r#"w:w="500""#) && selected.contains("AABBCC"));
+    assert_eq!(
+        &document[tables[0].rows[0].cells[1].xml_range.clone()],
+        &original[outside]
+    );
+    assert!(writer.merge_table_cells(DOCUMENT, 0, 0..2, 1..3).is_err());
+    assert_eq!(writer.to_bytes().unwrap(), output);
+}

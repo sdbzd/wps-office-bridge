@@ -2,18 +2,13 @@
 
 use std::collections::HashSet;
 
-use crate::format::xml_text;
 use crate::{OoxmlWriter, RelationshipTarget, WpsError, WpsFormatError};
+use crate::{format::xml_text, word_xml::WORD_NAMESPACES};
 
 const STYLE_RELATIONSHIPS: [&str; 2] = [
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
     "http://purl.oclc.org/ooxml/officeDocument/relationships/styles",
 ];
-const WORD_NAMESPACES: [&str; 2] = [
-    "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-    "http://purl.oclc.org/ooxml/wordprocessingml/main",
-];
-
 /// One named WordprocessingML style and its original XML element.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OoxmlStyle {
@@ -88,26 +83,9 @@ impl OoxmlWriter<'_> {
     /// relationship, missing target, malformed XML or duplicate style IDs.
     /// A source with no attached styles returns `None`.
     pub fn read_styles(&self, source: &str) -> Result<Option<OoxmlStyleSheet>, WpsError> {
-        let relationships = self.relationships(Some(source))?;
-        let mut styles = relationships
-            .iter()
-            .filter(|rel| STYLE_RELATIONSHIPS.contains(&rel.relationship_type.as_str()));
-        let Some(rel) = styles.next() else {
+        let Some(part) = self.style_part(source)? else {
             return Ok(None);
         };
-        if styles.next().is_some() {
-            return Err(malformed("multiple OOXML style relationships"));
-        }
-        let RelationshipTarget::Internal {
-            part,
-            fragment: None,
-        } = &rel.target
-        else {
-            return Err(malformed("invalid OOXML style relationship target"));
-        };
-        let part = self
-            .resolve_part_name(part)?
-            .ok_or_else(|| WpsFormatError::MissingStream(part.clone()))?;
         let bytes = self.read_part(part)?;
         let xml = xml_text(&bytes)?;
         let doc = roxmltree::Document::parse(&xml).map_err(|error| malformed(error.to_string()))?;
@@ -155,6 +133,29 @@ impl OoxmlWriter<'_> {
             styles: definitions,
             defaults_xml,
         }))
+    }
+    pub(crate) fn style_part(&self, source: &str) -> Result<Option<&str>, WpsError> {
+        let relationships = self.relationships(Some(source))?;
+        let mut styles = relationships
+            .iter()
+            .filter(|rel| STYLE_RELATIONSHIPS.contains(&rel.relationship_type.as_str()));
+        let Some(rel) = styles.next() else {
+            return Ok(None);
+        };
+        if styles.next().is_some() {
+            return Err(malformed("multiple OOXML style relationships"));
+        }
+        let RelationshipTarget::Internal {
+            part,
+            fragment: None,
+        } = &rel.target
+        else {
+            return Err(malformed("invalid OOXML style relationship target"));
+        };
+        let part = self
+            .resolve_part_name(part)?
+            .ok_or_else(|| WpsFormatError::MissingStream(part.clone()))?;
+        Ok(Some(part))
     }
 }
 

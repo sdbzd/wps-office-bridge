@@ -381,3 +381,23 @@ fn style_chain_preserves_base_order_and_rejects_cycles() {
     sheet.styles[0].istd_base = Some(2);
     assert!(sheet.inheritance_chain(2).is_err());
 }
+
+#[test]
+fn binary_lookups_apply_style_modifiers_then_resolve_relative_character_toggles() {
+    let fixture = fixture(cfb::Version::V3);
+    let mut doc = wpsio::WpsDocument::from_bytes(&fixture).unwrap();
+    let mut stream = doc.container.require("WordDocument").unwrap().to_vec();
+    // The named style supplies bold; direct CHPX inverts that style value.
+    stream[8 * 512 + 503] = 0x81;
+    doc.container.set("WordDocument", stream);
+    let format = doc.resolve_formatting_at(3).unwrap();
+    assert_eq!(format.paragraph_style, 1);
+    let bold: Vec<_> = format
+        .character
+        .iter()
+        .filter(|p| p.opcode == 0x0835)
+        .map(|p| p.operand[0])
+        .collect();
+    assert_eq!(bold, [1, 0]);
+    assert!(doc.resolve_formatting_at(99).is_err());
+}
