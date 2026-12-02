@@ -55,7 +55,7 @@ pub struct FkpEntry {
 /// Returns [`WpsFormatError::Truncated`] when the block is too short to hold
 /// an FC array and a page number.
 pub fn parse_plcf_bte(plc: &[u8]) -> Result<Vec<FkpEntry>, WpsError> {
-    if plc.len() < 8 {
+    if plc.len() < 4 || !(plc.len() - 4).is_multiple_of(8) {
         return Err(WpsFormatError::Truncated("PlcBteChpx".into()).into());
     }
     let count = (plc.len() - 4) / 8;
@@ -171,7 +171,8 @@ pub fn rewrite_fkp_page(
 /// Returns [`WpsFormatError::Truncated`] when the page extends past the end of
 /// the stream.
 pub fn fkp_page(word_document: &[u8], pn: u32) -> Result<&[u8], WpsError> {
-    let start = pn as usize * FKP_PAGE_SIZE;
+    let start = (pn as usize).checked_mul(FKP_PAGE_SIZE)
+        .ok_or_else(|| WpsFormatError::Truncated("FKP page".into()))?;
     let end = start
         .checked_add(FKP_PAGE_SIZE)
         .ok_or_else(|| WpsFormatError::Truncated("FKP page".into()))?;
@@ -307,7 +308,7 @@ pub struct PapxRun {
 ///   `cb * 2 - 3` bytes.
 /// * `cb == 0` — the next byte `cb2` is the length in 2-byte units, `istd`
 ///   is at `papx_off + 2`, the grpprl starts at `papx_off + 4` and is
-///   `cb2 * 2 - 4` bytes.
+///   `cb2 * 2 - 2` bytes.
 ///
 /// Measured against the reference implementation (`G:\ai\wps2md`,
 /// `_read_paragraphs`): `complex2.wps` page 16 yields `istd` 21, 0, 2, 0, 0,
@@ -369,7 +370,7 @@ pub fn parse_papx_fkp_page(page: &[u8]) -> Result<Vec<PapxRun>, WpsError> {
                         .get(at + 2..at + 4)
                         .map(|b| u16::from_le_bytes([b[0], b[1]]) & 0x0fff)
                         .unwrap_or(0);
-                    (at + 4, at + 4 + cb2.saturating_mul(2).saturating_sub(4), istd)
+                    (at + 4, at + 4 + cb2.saturating_mul(2).saturating_sub(2), istd)
                 } else {
                     let istd = page
                         .get(at + 1..at + 3)

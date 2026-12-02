@@ -1,4 +1,4 @@
-﻿//! Read and write WPS Presentation (`.dps`) documents.
+//! Read and write WPS Presentation (`.dps`) documents.
 //!
 //! `.dps` is **not one container**. WPS writes it two ways, and the reader
 //! must look at the magic before assuming either:
@@ -290,6 +290,14 @@ impl Zip {
     /// Returns [`WpsError::Unsupported`] when the central directory is
     /// missing or an entry uses an unsupported method.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, WpsError> {
+        Self::read_entries(bytes, |_| true)
+    }
+
+    /// Index all entry names while loading just the selected payloads.
+    pub(crate) fn read_entries(
+        bytes: &[u8],
+        load: impl Fn(&str) -> bool,
+    ) -> Result<Self, WpsError> {
         let eocd = find_eocd(bytes)
             .ok_or_else(|| WpsError::Unsupported("no ZIP end of central directory".into()))?;
         let count = read_u16(bytes, eocd + 10)? as usize;
@@ -314,15 +322,24 @@ impl Zip {
             )
             .to_string();
             let directory = name.ends_with('/');
-            let payload = local_payload(bytes, local_offset, compressed)?;
-            let bytes_out = match method {
-                0 => payload.to_vec(),
-                8 => inflate(payload, uncompressed)?,
-                other => {
-                    return Err(WpsError::Unsupported(format!(
-                        "ZIP compression method {other}"
-                    )));
+            let bytes_out = if load(&name) {
+                let flags = read_u16(bytes, at + 8)?;
+                if flags & 1 != 0 {
+                    return Err(WpsError::Encrypted(name));
                 }
+                let payload = local_payload(bytes, local_offset, compressed)?;
+                match method {
+                    0 if payload.len() == uncompressed => payload.to_vec(),
+                    0 => return Err(WpsFormatError::Truncated(name).into()),
+                    8 => inflate(payload, uncompressed)?,
+                    other => {
+                        return Err(WpsError::Unsupported(format!(
+                            "ZIP compression method {other}"
+                        )));
+                    }
+                }
+            } else {
+                Vec::new()
             };
             entries.push(ZipEntry {
                 name,
@@ -339,9 +356,10 @@ impl Zip {
 fn find_eocd(bytes: &[u8]) -> Option<usize> {
     let magic = [0x50, 0x4B, 0x05, 0x06];
     let from = bytes.len().saturating_sub(0xFFFF + 22);
-    (from..=bytes.len().saturating_sub(4))
-        .rev()
-        .find(|&at| bytes.get(at..at + 4) == Some(&magic[..]))
+    (from..=bytes.len().saturating_sub(4)).rev().find(|&at| {
+        bytes.get(at..at + 4) == Some(&magic[..])
+            && read_u16(bytes, at + 20).is_ok_and(|len| at + 22 + len as usize == bytes.len())
+    })
 }
 
 /// The compressed payload of a local file entry.
@@ -366,7 +384,7 @@ fn local_payload(bytes: &[u8], local_offset: usize, compressed: usize) -> Result
 /// match it exactly, so a truncated or corrupt stream is reported rather
 /// than silently accepted.
 fn inflate(payload: &[u8], expected: usize) -> Result<Vec<u8>, WpsError> {
-    let out = miniz_oxide::inflate::decompress_to_vec(payload)
+    let out = miniz_oxide::inflate::decompress_to_vec_with_limit(payload, expected)
         .map_err(|e| WpsError::Unsupported(format!("ZIP deflate: {e:?}")))?;
     if out.len() != expected {
         return Err(WpsError::Unsupported(format!(

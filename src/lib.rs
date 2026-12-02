@@ -14,30 +14,30 @@
 //! | L2 | paragraph text, styles, tables and character formatting preserved |
 //! | L3 | byte-exact apart from the intended edit |
 //!
-//! Both **L2** and **L3** are implemented. L3 rewrites the container in place,
-//! so every byte outside the intended edit is preserved: the FAT, DIFAT, the
-//! mini stream and every stream's sector chain stay untouched.
+//! The preserving Writer path is [`WriterSource`]. Binary input exposes
+//! [`Formatting`] and supports length-preserving edits. OOXML input provides
+//! the complete original package for an OOXML engine. The legacy
+//! [`WpsDocument::set_text`] operation can discard structured formatting.
 //!
 //! # Quick start
 //!
 //! ```no_run
-//! use wpsio::WpsDocument;
-//!
 //! // Read the text.
-//! let mut doc = WpsDocument::open("input.wps")?;
-//! println!("{}", doc.text);
-//!
-//! // L3: replace the text with the same number of UTF-16 units.
-//! doc.set_text_in_place("Hello WPS")?;
-//! doc.to_container().write_in_place("output.wps")?;
+//! use wpsio::WriterSource;
+//! let original = std::fs::read("input.wps")?;
+//! if let WriterSource::Binary(mut source) = WriterSource::from_bytes(&original)? {
+//!     println!("{}", source.document().text);
+//!     source.replace_text_range(0..5, "Hello")?;
+//!     std::fs::write("output.wps", source.to_bytes()?.as_ref())?;
+//! }
 //! # Ok::<(), wpsio::WpsError>(())
 //! ```
 //!
 //! # Unknown-record preservation
 //!
-//! Every record that is not understood is retained verbatim together with its
-//! original position and re-emitted in the same order. Understanding a record
-//! is never required to preserve it.
+//! The preserving binary export patches the original compound-file image.
+//! All bytes outside the selected text can be carried through without decoding
+//! the records or WPS extensions that own them.
 //!
 //! # Container rules
 //!
@@ -69,8 +69,12 @@ pub mod subdoc;
 pub mod et;
 pub mod dps;
 pub mod format;
+pub mod formatting;
+pub mod writer;
 
 pub use doc::WpsDocument;
+pub use formatting::{FormatRun, Formatting};
+pub use writer::{BinaryWriter, WriterSource};
 pub use data::{Picture, PictureKind, Picf, pictures};
 pub use errors::{WpsError, WpsFormatError, WpsUnsupportedError, WpsWriteError};
 pub use fonts::{Font, parse as parse_fonts};

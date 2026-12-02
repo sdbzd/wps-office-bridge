@@ -1,180 +1,79 @@
-# 集成指南
+# 接入 Wordcraft
 
-本 crate 设计为可被其他 Rust 项目直接引用。本文说明如何把它接入
-wordcraft 以及其它办公文档工具。
+WPSIO 是独立的 Rust crate。Wordcraft 可以在自己的 Writer 文件入口调用
+`WriterSource::from_bytes`，再按识别出的实际格式处理二进制文档或 OOXML 原包。
+WPS Writer 与 Microsoft Word 写出的同类文档共用这条路径，文件扩展名只用于界面展示。
 
-## 1. 依赖方式
+## Cargo 依赖
 
-### 1.1 从 crates.io
-
-```toml
-[dependencies]
-wpsio = "0.2"
-```
-
-### 1.2 从 git
-
-```toml
-[dependencies]
-wpsio = { git = "https://github.com/wordcraft/wpsio", tag = "v0.2.0" }
-```
-
-### 1.3 从本地路径
+源码和 Wordcraft 位于同一个工作区时，按实际目录填写路径。
 
 ```toml
 [dependencies]
 wpsio = { path = "../wpsio" }
 ```
 
-## 2. 接入 wordcraft
+从 GitHub 引用时，设置为发布仓库和固定的 `rev` 或 tag。WPSIO 自己负责
+CFB 和 ZIP 路由，保留自身的 `cfb 0.15` 依赖即可。Cargo 会在版本要求相容时
+选择共享依赖。最低 Rust 版本见 `Cargo.toml`。
 
-wordcraft 的 `crates/docbin` 基于 `craft-cfb`（`craft-libs` 的 path crate）。
-`wpsio` 当前依赖发布版 `cfb`，两者是同一 [MS-CFB] 格式。
+## 读写入口
 
-### 2.1 替换容器依赖
+```rust,no_run
+use std::borrow::Cow;
+use wpsio::{WriterSource, WpsError};
 
-在 `wpsio/Cargo.toml` 中把：
-
-```toml
-cfb = "0.16"
-```
-
-改为：
-
-```toml
-cfb = { path = "../craft-libs/craft-cfb" }
-```
-
-两者 API 一致，无需改动源码。
-
-### 2.2 作为 workspace 成员
-
-在 wordcraft 的根 `Cargo.toml`：
-
-```toml
-[workspace]
-members = [
-    "crates/docbin",
-    "crates/wpsio",
-]
-```
-
-然后把 `crates/wpsio` 加入 `crates/docbin/Cargo.toml`：
-
-```toml
-[dependencies]
-wpsio = { path = "../wpsio" }
-```
-
-## 3. 常用 API
-
-### 3.1 读取
-
-```rust
-use wpsio::WpsDocument;
-
-let doc = WpsDocument::open("input.wps")?;
-println!("{}", doc.text);
-println!("streams: {}", doc.stream_names().join(", "));
-```
-
-### 3.2 L3 等长替换（推荐）
-
-```rust
-use wpsio::WpsDocument;
-
-let mut doc = WpsDocument::open("input.wps")?;
-doc.set_text_in_place("Hello WPS")?;
-doc.to_container().write_in_place("output.wps")?;
-```
-
-只改文本字节，其余字节全部保留。表格、图片、超链接、字段、页眉页脚、
-脚注、批注全部不动。
-
-### 3.3 L2 变长替换
-
-```rust
-use wpsio::WpsDocument;
-
-let mut doc = WpsDocument::open("input.wps")?;
-doc.set_text("New text\nSecond line")?;
-doc.save("output.wps")?;
-```
-
-会重建容器与 CLX，**表格、图片、超链接、字段会丢失**。
-
-### 3.4 容器层
-
-```rust
-use wpsio::container;
-
-let image = std::fs::read("input.wps")?;
-let offsets = container::locate_stream(&image, "WordDocument");
-```
-
-## 4. 关键约束
-
-| 约束 | 说明 |
-|---|---|
-| `set_text_in_place` 长度 | 必须等于当前文本的 UTF-16 单元数 |
-| 长度基准 | 用片段表 `cp_end`，不是 `ccpText`（后者不含页眉页脚等） |
-| `.wps` 加解密 | 加密文档（`fEncrypted` 非 0）返回 `WpsError::Encrypted` |
-| Word 95 | 返回 `WpsError::Unsupported` |
-| 未知记录 | 原样保留，不解析、不重排 |
-
-## 5. 错误处理
-
-```rust
-use wpsio::{WpsError, WpsFormatError};
-
-match WpsDocument::open("input.wps") {
-    Ok(doc) => { /* ... */ }
-    Err(WpsError::Io(e)) => eprintln!("i/o: {e}"),
-    Err(WpsError::Encrypted(e)) => eprintln!("encrypted: {e}"),
-    Err(WpsError::Unsupported(e)) => eprintln!("unsupported: {e}"),
-    Err(WpsError::Format(e)) => eprintln!("format: {e}"),
-    Err(WpsError::Write(e)) => eprintln!("write: {e}"),
-    Err(WpsError::Container(e)) => eprintln!("container: {e}"),
+fn replace_binary_text(input: &[u8]) -> Result<Cow<'_, [u8]>, WpsError> {
+    match WriterSource::from_bytes(input)? {
+        WriterSource::Binary(mut writer) => {
+            let formatting = writer.document().formatting()?;
+            println!("{} character runs", formatting.characters.len());
+            writer.replace_text_range(0..5, "Hello")?;
+            Ok(Cow::Owned(writer.to_bytes()?.into_owned()))
+        }
+        WriterSource::Ooxml { package, .. } => {
+            // Pass package to Wordcraft's DOCX engine when that engine is available.
+            Ok(Cow::Borrowed(package))
+        }
+    }
 }
 ```
 
-## 6. 特性开关
+- 二进制 `.wps/.wpt/.doc/.dot` 使用 `BinaryWriter`。通过 `document()`
+  读取文本与样式 ID，通过 `formatting()` 读取命名样式、字体和直接格式的
+  UTF-16 区间。读取原始样式表、列表、分节等记录时使用
+  `table_block(FibRgFcLcb 索引)`。`paragraph_properties()` 可展开外置 PAPX。
+- OOXML `.wps/.wpsx/.wptx/.docx/.dotx` 把 `package` 直接传入未来的
+  Wordcraft OOXML 引擎。完整输入包含样式、主题、编号、关系、嵌入对象和
+  厂商扩展，接入方可以按自己的文档模型解释这些部件。
+- `Format::extension()` 返回 WPS 系列的建议扩展名。界面要保留用户选定的
+  `.doc` 或 `.docx` 等扩展名时，从应用层保留原文件名。
+- 批量检查电子表格、演示文件时可调用 `identify`。Writer 接入入口只接收文字文档。
+  加密和旧版 Word 95 二进制文档可能返回 `WpsError`。
 
-当前 crate 无特性开关。所有依赖均为必需：
+## 保真约束
 
-| 依赖 | 用途 |
-|---|---|
-| `thiserror` | 错误类型派生 |
-| `log` | 日志 |
-| `cfb` | OLE2 容器 |
+字符位置使用完整片段表的 UTF-16 单元，从 0 开始。片段表可以包含正文之外的
+页眉、页脚、脚注和批注。只操作正文时，先用 `document().fib.ccp_text` 限制区间。
+从 Rust 字符串选区换算 CP 时应对相应前缀使用 `encode_utf16().count()`。
 
-## 7. 版本策略
+`BinaryWriter::replace_text_range` 要求等长替换，保留段落、表格、字段、对象
+控制码的位置。压缩片段要求替换字符可表示。导出的 CFB 镜像保留原文件布局以及
+未知流、记录和样式，变更只落在目标文字字节。此路径适合原文档中的文字修订。
+版式计算、样式继承和渲染由接入方负责。
 
-| 版本 | 变化 |
-|---|---|
-| `0.1.0` | L2 读写 |
-| `0.2.0` | L3 原地写入；补齐发布元数据与文档 |
+旧的 `WpsDocument::set_text` 是全文重建接口，可能丢失表格、字段与格式。
+入口支持读取 OOXML 原包，OOXML 样式编辑由 Wordcraft 的 OOXML 引擎负责。
 
-遵循语义化版本：`0.x` 阶段次版本号可能含破坏性变更。
-
-## 8. 测试
+## 验证
 
 ```bash
-cargo test
-cargo clippy --all-targets
-cargo package --allow-dirty
+cargo test --locked --all-targets
+cargo test --locked --doc
+cargo clippy --locked --all-targets -- -D warnings
+WPS_SAMPLES=/path/to/wps-samples cargo test --locked --test samples --test format
 ```
 
-示例程序在 `examples/`：
-
-| 示例 | 用途 |
-|---|---|
-| `probe` | 打印流与 FIB |
-| `dump` | 打印 FIB 与片段表 |
-| `locate` | 定位每个流 |
-| `l3` | L3 字节级验证 |
-| `l3same` | 等长替换 |
-| `roundtrip` | L2 往返 |
-| `inplace` | 等长替换 |
-| `chaindiag` | 扇区链诊断 |
-| `apply_diag` | 原地写入诊断 |
+内置回归覆盖 CFB 3/4、嵌套流、多片段、压缩文本、UTF-16 代理对、样式记录
+和 OOXML 模板路由。厂商样式和版本的覆盖率依赖真实 WPS 样本、应用回读和
+页面视觉对照。

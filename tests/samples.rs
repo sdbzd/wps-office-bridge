@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use wpsio::WpsDocument;
+use wpsio::{WpsDocument, WriterSource};
 
 /// The samples directory, or `None` when the variable is unset or empty.
 fn samples_dir() -> Option<std::path::PathBuf> {
@@ -41,7 +41,7 @@ fn samples(dir: &Path) -> Vec<std::path::PathBuf> {
 }
 
 #[test]
-fn every_sample_opens_and_reads_its_paragraphs() {
+fn every_sample_opens_and_exports_without_changes() {
     let Some(dir) = samples_dir() else {
         eprintln!("skipped: set WPS_SAMPLES to the samples directory");
         return;
@@ -52,25 +52,21 @@ fn every_sample_opens_and_reads_its_paragraphs() {
     let mut failures = Vec::new();
     for path in &files {
         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let Ok(bytes) = std::fs::read(path) else {
-            failures.push(format!("{name}: unreadable"));
-            continue;
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                failures.push(format!("{name}: {error}"));
+                continue;
+            }
         };
-        // WPS writes `.wps` in two containers: the OLE2 form this crate
-        // reads, and the ZIP/OOXML form that `SaveAs` produces by default.
-        // `wps_own.wps` is the ZIP form (`50 4b 03 04`), so it is not a
-        // failure of this crate — it is out of scope.
-        if bytes.starts_with(b"PK\x03\x04") {
-            continue;
+        match WriterSource::from_bytes(&bytes) {
+            Ok(WriterSource::Ooxml { package, .. }) => assert_eq!(package, bytes),
+            Ok(WriterSource::Binary(writer)) => match writer.to_bytes() {
+                Ok(output) => assert_eq!(output.as_ref(), bytes, "{name}"),
+                Err(error) => failures.push(format!("{name}: {error}")),
+            },
+            Err(error) => failures.push(format!("{name}: {error}")),
         }
-        let Ok(doc) = WpsDocument::from_bytes(&bytes) else {
-            failures.push(format!("{name}: does not open"));
-            continue;
-        };
-        // The reader walks the FKP pages while building the text; a PAPX it
-        // cannot decode makes the whole document fail, so opening it is
-        // already the check.
-        let _ = &doc.text;
     }
 
     assert!(

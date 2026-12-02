@@ -1,13 +1,13 @@
 //! The `.wps` document: container + FIB + text, with L2 read/write.
 
-use std::path::Path;
+use std::{ops::Range, path::Path};
 
 use crate::container::{self, Container, Stream};
 use crate::errors::{WpsError, WpsFormatError};
 use crate::fib::{Fib, WORD_IDENTIFIER_W95};
+use crate::fkp;
 use crate::piece::Clx;
 use crate::record::{Block, Table};
-use crate::fkp;
 
 /// A WPS Writer document.
 ///
@@ -59,13 +59,12 @@ impl WpsDocument {
     /// documents, and [`WpsError::Encrypted`] when the document is encrypted.
     pub fn from_container(container: Container) -> Result<Self, WpsError> {
         let word_document = container.require(container::STREAM_WORD_DOCUMENT)?;
-        let fib = Fib::parse(word_document)?;
-
-        if fib.word_identifier == WORD_IDENTIFIER_W95 {
+        if word_document.starts_with(&WORD_IDENTIFIER_W95.to_le_bytes()) {
             return Err(WpsError::Unsupported(
                 "Word 95 / WPS legacy documents are not supported".into(),
             ));
         }
+        let fib = Fib::parse(word_document)?;
         if fib.is_encrypted() {
             return Err(WpsError::Encrypted("fEncrypted is set".into()));
         }
@@ -81,7 +80,7 @@ impl WpsDocument {
         );
         let clx_bytes = read_clx(table.bytes(), &fib)?;
         let clx = Clx::parse(&clx_bytes)?;
-        let text = resolve_text(word_document, &clx)?;
+        let text = String::from_utf16_lossy(&resolve_units(word_document, &clx)?);
 
         Ok(Self {
             container,
@@ -141,8 +140,8 @@ impl WpsDocument {
 
     /// Replace the document text.
     ///
-    /// L2 strategy: the text is written as a single piece appended to the
-    /// `WordDocument` stream, the CLX is rebuilt as one `Pcdt`, and the FIB
+    /// L2 strategy: the text is written as a single piece at `fcMin`
+    /// (or appended if `fcMin` is zero), the CLX is rebuilt as one `Pcdt`, and the FIB
     /// `fcMin`/`fcMac`/`fcClx`/`lcbClx` are updated. Every other stream and
     /// every other table block is preserved byte-for-byte.
     ///
@@ -201,7 +200,26 @@ impl WpsDocument {
             units += 1;
         }
         let start = fc as usize;
-        let end = start + encoded.len();
+        let encoded_len = u32::try_from(encoded.len())
+            .map_err(|_| WpsError::Write("replacement text exceeds the FC range".into()))?;
+        let fc_end = fc
+            .checked_add(encoded_len)
+            .ok_or_else(|| WpsError::Write("replacement text exceeds the FC range".into()))?;
+        let end = fc_end as usize;
+        for index in [fkp::RGFCLCB_PLCF_BTE_CHPX, fkp::RGFCLCB_PLCF_BTE_PAPX] {
+            if let Some(block) = self.table_block(index)? {
+                for entry in fkp::parse_plcf_bte(block)? {
+                    let page_start = u64::from(entry.pn) * fkp::FKP_PAGE_SIZE as u64;
+                    if page_start < end as u64
+                        && (start as u64) < page_start + fkp::FKP_PAGE_SIZE as u64
+                    {
+                        return Err(WpsError::Write(
+                            "replacement would overwrite an FKP page".into(),
+                        ));
+                    }
+                }
+            }
+        }
         if end > word_document.len() {
             word_document.resize(end, 0);
         }
@@ -223,33 +241,33 @@ impl WpsDocument {
         // block in place keeps the FIB valid; appending would move the CLX
         // and leave WPS reading an empty document.
         let mut table = self.table.clone();
+        let mut fib = self.fib.clone();
         if clx_bytes.len() == self.fib.lcb_clx as usize {
             table.overwrite(self.fib.fc_clx, &clx_bytes)?;
         } else {
             // The CLX can only grow when the piece table grows. Grow the
             // table arena and move the FIB address, then re-point the FIB.
             let block = table.append(&clx_bytes)?;
-            self.fib
-                .store_clx(&mut word_document, block.fc, block.lcb);
+            fib.store_clx(&mut word_document, block.fc, block.lcb);
         }
         // fcMin/fcMac are the main-text window in *file* coordinates:
         // the shipped template has fcMin=0x800, fcMac=0x802, i.e. the two
         // bytes of one CR. WPS reads the window from these two fields, so
         // both must move together with the text.
-        self.fib.fc_min = fc;
-        self.fib.fc_mac = fc + encoded.len() as u32;
-        self.fib.store_fc_range(&mut word_document);
+        fib.fc_min = fc;
+        fib.fc_mac = fc_end;
+        fib.store_fc_range(&mut word_document);
         // WPS takes the main-document character count from `ccpText`, not
         // from the CLX `cp_end`. Keep it in step or the document reads back
         // empty even though the CLX is correct.
-        self.fib.store_ccp_text(&mut word_document, char_count);
+        fib.store_ccp_text(&mut word_document, char_count);
 
         // WPS walks PlcBteChpx -> FKP page -> CHPX runs to decide which
         // characters are formatted. A longer text leaves the old run table
         // covering only the first characters, so WPS advances by the wrong
         // step and silently drops characters. Rebuild the CHPX run to cover
         // the whole new range.
-        let rg = self.fib.rg_fc_lcb_offset;
+        let rg = fib.rg_fc_lcb_offset;
         let chpx_index = rg + fkp::RGFCLCB_PLCF_BTE_CHPX * 8;
         let fc_chpx = u32::from_le_bytes(
             word_document[chpx_index..chpx_index + 4]
@@ -278,7 +296,7 @@ impl WpsDocument {
                 if page_offset + fkp::FKP_PAGE_SIZE <= word_document.len() {
                     let mut page =
                         word_document[page_offset..page_offset + fkp::FKP_PAGE_SIZE].to_vec();
-                    fkp::rewrite_fkp_page(&mut page, fc, fc + encoded.len() as u32)?;
+                    fkp::rewrite_fkp_page(&mut page, fc, fc_end)?;
                     word_document[page_offset..page_offset + fkp::FKP_PAGE_SIZE]
                         .copy_from_slice(&page);
                 }
@@ -288,11 +306,11 @@ impl WpsDocument {
             let mut rebuilt: Vec<fkp::FkpEntry> = entries;
             if let Some(first) = rebuilt.first_mut() {
                 first.fc_start = fc;
-                first.fc_end = fc + encoded.len() as u32;
+                first.fc_end = fc_end;
             } else {
                 rebuilt.push(fkp::FkpEntry {
                     fc_start: fc,
-                    fc_end: fc + encoded.len() as u32,
+                    fc_end,
                     pn: 0,
                 });
             }
@@ -331,14 +349,14 @@ impl WpsDocument {
                     if page_offset + fkp::FKP_PAGE_SIZE <= word_document.len() {
                         let mut page =
                             word_document[page_offset..page_offset + fkp::FKP_PAGE_SIZE].to_vec();
-                        fkp::rewrite_fkp_page(&mut page, fc, fc + encoded.len() as u32)?;
+                        fkp::rewrite_fkp_page(&mut page, fc, fc_end)?;
                         word_document[page_offset..page_offset + fkp::FKP_PAGE_SIZE]
                             .copy_from_slice(&page);
                     }
                 }
                 if let Some(first) = entries.first_mut() {
                     first.fc_start = fc;
-                    first.fc_end = fc + encoded.len() as u32;
+                    first.fc_end = fc_end;
                 }
                 let new_plc = fkp::build_plcf_bte(&entries);
                 if new_plc.len() == lcb_papx {
@@ -346,13 +364,14 @@ impl WpsDocument {
                 }
             }
         }
-        self.fib.store_fc_range(&mut word_document);
+        fib.store_fc_range(&mut word_document);
 
         self.container
             .set(container::STREAM_WORD_DOCUMENT, word_document);
         self.table = table;
         self.clx = clx;
-        self.text = text.to_string();
+        self.fib = fib;
+        self.text = normalized;
         Ok(())
     }
 
@@ -380,65 +399,112 @@ impl WpsDocument {
     ///
     /// Returns [`WpsFormatError::MissingStream`] when the `WordDocument` stream
     /// is absent, [`WpsError::Write`] when `text` is not the current length or
-    /// when the piece is compressed.
+    /// when the replacement cannot be encoded in the existing pieces.
     pub fn set_text_in_place(&mut self, text: &str) -> Result<(), WpsError> {
-        let mut word_document = self
-            .container
-            .require(container::STREAM_WORD_DOCUMENT)?
-            .to_vec();
-
-        // In-place replacement must not change the length, so the trailing
-        // paragraph mark is only added when the caller's text does not
-        // already account for the current character count.
-        //
-        // The piece table is the authority: it covers the main document plus
-        // every sub-document (headers, footers, footnotes, comments). `ccpText`
-        // is only the main-document share, so it under-counts those documents.
-        let current = self
-            .clx
-            .pieces
-            .last()
-            .map(|piece| piece.cp_end as usize)
-            .unwrap_or(self.fib.ccp_text as usize);
+        let current = self.clx.total_chars();
         let mut normalized = text.replace("\r\n", "\r").replace('\n', "\r");
-        if normalized.encode_utf16().count() + 1 == current && !normalized.ends_with('\r') {
+        if normalized.encode_utf16().count() + 1 == current as usize && !normalized.ends_with('\r')
+        {
             normalized.push('\r');
         }
+        self.replace_units(0..current, &normalized, false)
+    }
 
-        let units: Vec<u16> = normalized.encode_utf16().collect();
-        if units.len() != current {
+    /// Replace a range of UTF-16 character positions while preserving its format.
+    ///
+    /// Positions are relative to the complete piece table, including headers,
+    /// footers and other stories. The replacement has the same UTF-16 length as
+    /// the range. Paragraph, field, table and other control codes must stay at
+    /// their existing positions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid ranges, changes to controls, split surrogate
+    /// pairs, unrepresentable compressed text or conflicting shared pieces.
+    pub fn replace_text_range(&mut self, range: Range<u32>, text: &str) -> Result<(), WpsError> {
+        self.replace_units(range, text, true)
+    }
+
+    fn replace_units(
+        &mut self,
+        range: Range<u32>,
+        text: &str,
+        preserve_controls: bool,
+    ) -> Result<(), WpsError> {
+        let word = self.container.require(container::STREAM_WORD_DOCUMENT)?;
+        let mut units = resolve_units(word, &self.clx)?;
+        let range = range.start as usize..range.end as usize;
+        let Some(previous) = units.get(range.clone()) else {
+            return Err(WpsError::Write(
+                "text range is outside the piece table".into(),
+            ));
+        };
+        let replacement: Vec<u16> = text.encode_utf16().collect();
+        if previous.len() != replacement.len() {
             return Err(WpsError::Write(format!(
-                "in-place replacement needs {current} UTF-16 units, got {}",
-                units.len()
+                "replacement needs {} UTF-16 units, got {}",
+                previous.len(),
+                replacement.len()
             )));
         }
-
-        // Write into the existing piece without touching the piece table.
-        let mut encoded = Vec::with_capacity(units.len() * 2);
-        for unit in &units {
-            encoded.extend_from_slice(&unit.to_le_bytes());
+        if previous == replacement {
+            return Ok(());
+        }
+        for boundary in [range.start, range.end] {
+            if boundary > 0
+                && matches!(units[boundary - 1], 0xd800..=0xdbff)
+                && matches!(units.get(boundary), Some(0xdc00..=0xdfff))
+            {
+                return Err(WpsError::Write("text range splits a surrogate pair".into()));
+            }
+        }
+        if preserve_controls
+            && previous
+                .iter()
+                .zip(&replacement)
+                .any(|(&old, &new)| old != new && (structure_code(old) || structure_code(new)))
+        {
+            return Err(WpsError::Write(
+                "replacement moves or changes a document control code".into(),
+            ));
         }
 
+        units[range.clone()].copy_from_slice(&replacement);
+        let mut updated = word.to_vec();
         for piece in &self.clx.pieces {
-            if piece.compressed {
-                return Err(WpsError::Write(
-                    "compressed pieces cannot be rewritten in place".into(),
-                ));
+            let piece_start = piece.cp_start as usize;
+            let start = range.start.max(piece_start);
+            let end = range.end.min(piece.cp_end as usize);
+            if start >= end {
+                continue;
             }
-            let offset = piece.byte_offset();
-            let expected = piece.byte_len();
-            if expected != encoded.len() {
-                return Err(WpsError::Write(format!(
-                    "piece at {offset:#X} is {expected} bytes, replacement is {}",
-                    encoded.len()
-                )));
+            let width = if piece.compressed { 1 } else { 2 };
+            let offset = piece.byte_offset() + (start - piece_start) * width;
+            for (unit, dest) in units[start..end]
+                .iter()
+                .zip(updated[offset..offset + (end - start) * width].chunks_exact_mut(width))
+            {
+                if piece.compressed {
+                    // Preserve the original byte for unchanged text.
+                    if *unit != decode_compressed(dest[0]) {
+                        dest[0] = encode_compressed(*unit).ok_or_else(|| {
+                            WpsError::Write(format!(
+                                "U+{unit:04X} cannot be stored in a compressed piece"
+                            ))
+                        })?;
+                    }
+                } else {
+                    dest.copy_from_slice(&unit.to_le_bytes());
+                }
             }
-            word_document[offset..offset + expected].copy_from_slice(&encoded);
         }
-
-        self.container
-            .set(container::STREAM_WORD_DOCUMENT, word_document);
-        self.text = normalized;
+        if resolve_units(&updated, &self.clx)? != units {
+            return Err(WpsError::Write(
+                "shared pieces would change other text positions".into(),
+            ));
+        }
+        self.container.set(container::STREAM_WORD_DOCUMENT, updated);
+        self.text = String::from_utf16_lossy(&units);
         Ok(())
     }
 }
@@ -455,31 +521,66 @@ fn read_clx(table: &[u8], fib: &Fib) -> Result<Vec<u8>, WpsError> {
         .ok_or_else(|| WpsFormatError::Truncated("CLX".into()).into())
 }
 
-/// Resolve the piece table into text.
-fn resolve_text(word_document: &[u8], clx: &Clx) -> Result<String, WpsError> {
-    let mut text = String::new();
+/// Resolve the text as UTF-16 units before decoding to preserve surrogate pairs
+/// spanning two pieces and positions in all stories.
+fn resolve_units(word: &[u8], clx: &Clx) -> Result<Vec<u16>, WpsError> {
+    let mut units = Vec::new();
     for piece in &clx.pieces {
-        let length = piece.char_len() as usize;
-        if length == 0 {
-            continue;
+        if piece.cp_start as usize != units.len() || piece.cp_end < piece.cp_start {
+            return Err(WpsFormatError::Inconsistent("non-contiguous piece CPs".into()).into());
         }
         let offset = piece.byte_offset();
+        let width = if piece.compressed { 1 } else { 2 };
+        let end = (piece.char_len() as usize)
+            .checked_mul(width)
+            .and_then(|len| offset.checked_add(len))
+            .ok_or_else(|| WpsFormatError::Truncated("piece text".into()))?;
+        let bytes = word
+            .get(offset..end)
+            .ok_or_else(|| WpsFormatError::Truncated("piece text".into()))?;
         if piece.compressed {
-            let bytes = word_document
-                .get(offset..offset + length)
-                .ok_or_else(|| WpsFormatError::Truncated("piece text".into()))?;
-            text.extend(bytes.iter().map(|&b| b as char));
+            units.extend(bytes.iter().map(|&byte| decode_compressed(byte)));
         } else {
-            let bytes = word_document
-                .get(offset..offset + length * 2)
-                .ok_or_else(|| WpsFormatError::Truncated("piece text".into()))?;
-            for chunk in bytes.as_chunks::<2>().0 {
-                text.push(
-                    char::from_u32(u16::from_le_bytes([chunk[0], chunk[1]]) as u32)
-                        .unwrap_or('\u{FFFD}'),
-                );
-            }
+            units.extend(
+                bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&pair| u16::from_le_bytes(pair)),
+            );
         }
     }
-    Ok(text)
+    Ok(units)
+}
+
+fn structure_code(unit: u16) -> bool {
+    matches!(unit, 0..=0x1f | 0x7f..=0x9f | 0xfffc..=0xfffd)
+}
+
+// [MS-DOC] FcCompressed maps these bytes specially and maps the remaining
+// values to the corresponding Unicode code point.
+const COMPRESSED_SPECIAL: [u16; 32] = [
+    0x20ac, 0x81, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039,
+    0x0152, 0x8d, 0x017d, 0x8f, 0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+    0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x9d, 0x017e, 0x0178,
+];
+
+fn decode_compressed(byte: u8) -> u16 {
+    if (0x80..=0x9f).contains(&byte) {
+        COMPRESSED_SPECIAL[(byte - 0x80) as usize]
+    } else {
+        u16::from(byte)
+    }
+}
+
+fn encode_compressed(unit: u16) -> Option<u8> {
+    if let Ok(byte) = u8::try_from(unit)
+        && decode_compressed(byte) == unit
+    {
+        return Some(byte);
+    }
+    COMPRESSED_SPECIAL
+        .iter()
+        .position(|&mapped| mapped == unit)
+        .map(|index| 0x80 + index as u8)
 }

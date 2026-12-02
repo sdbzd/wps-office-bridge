@@ -113,6 +113,12 @@ pub struct StyleSheet {
 }
 
 impl StyleSheet {
+    /// Resolve the style index stored by a paragraph or character record.
+    #[must_use]
+    pub fn style_by_id(&self, istd: u16) -> Option<&Std> {
+        self.styles.iter().find(|style| style.istd == istd)
+    }
+
     /// The style with this name, if the sheet has one.
     #[must_use]
     pub fn style(&self, name: &str) -> Option<&Std> {
@@ -139,6 +145,14 @@ impl StyleSheet {
 pub fn parse(bytes: &[u8]) -> Result<StyleSheet, WpsError> {
     if bytes.len() < STSHI_SIZE {
         return Err(WpsFormatError::Truncated("STSH".into()).into());
+    }
+    // Standard Word starts with cbStshi, followed by an STSHI whose cstd
+    // counts slots. The measured WPS layout starts directly with cstd.
+    let header_size = read_u16(bytes, 0, "cbStshi or WPS cstd")? as usize;
+    if (18..STD_START - 2).contains(&header_size)
+        && matches!(read_u16_opt(bytes, 4, "cbSTDBaseInFile"), Some(10 | 18))
+    {
+        return parse_word_sheet(bytes, header_size);
     }
     let cstd = read_u16(bytes, 0x00, "cstd")?;
     let cb_std_base_in_file = read_u16(bytes, 0x02, "cbSTDBaseInFile")?;
@@ -197,6 +211,72 @@ pub fn parse(bytes: &[u8]) -> Result<StyleSheet, WpsError> {
     })
 }
 
+/// Parse the counted, length-prefixed STDs of an MS-DOC stylesheet.
+fn parse_word_sheet(bytes: &[u8], header_size: usize) -> Result<StyleSheet, WpsError> {
+    let cstd = read_u16(bytes, 2, "cstd")?;
+    let cb_std_base_in_file = read_u16(bytes, 4, "cbSTDBaseInFile")?;
+    let mut styles = Vec::new();
+    let mut at = 2 + header_size;
+    for istd in 0..cstd {
+        let offset = at;
+        let cb_std = read_u16(bytes, at, "cbStd")?;
+        at += 2;
+        let end = at + cb_std as usize;
+        let record = bytes.get(at..end)
+            .ok_or_else(|| WpsFormatError::Truncated("STD".into()))?;
+        at = end;
+        if record.is_empty() {
+            continue;
+        }
+
+        let base_and_kind = read_u16(record, 2, "STD base style and kind")?;
+        let base = base_and_kind >> 4;
+        let kind = base_and_kind & 0x0f;
+        let count = read_u16(record, 4, "cupx")? & 0x0f;
+        let name_start = cb_std_base_in_file as usize + 2;
+        let name_end = name_start + 2 * read_u16(record, name_start - 2, "style name length")? as usize;
+        let name_bytes = record.get(name_start..name_end)
+            .ok_or_else(|| WpsFormatError::Truncated("STD name".into()))?;
+        if read_u16(record, name_end, "STD name terminator")? != 0 {
+            return Err(WpsFormatError::Inconsistent("unterminated STD name".into()).into());
+        }
+        let name: Vec<u16> = name_bytes.as_chunks::<2>().0.iter()
+            .map(|&pair| u16::from_le_bytes(pair)).collect();
+
+        let mut pos = name_end + 2;
+        let mut grupe = Vec::new();
+        for index in 0..count {
+            let len = read_u16(record, pos, "cbUPX")? as usize;
+            pos += 2;
+            let upx = record.get(pos..pos + len)
+                .ok_or_else(|| WpsFormatError::Truncated("STD UPX".into()))?;
+            // Paragraph styles carry a PAPX with an istd prefix, then CHPX.
+            // Table and numbering styles have distinct UPX structures. The
+            // raw STSH remains available for consumers of those structures.
+            match (kind, index) {
+                (1, 0) if !upx.is_empty() => {
+                    let papx = upx.get(2..).ok_or_else(|| WpsFormatError::Truncated("style PAPX".into()))?;
+                    grupe.extend(sprm::parse(papx)?);
+                }
+                (1, 1) | (2, 0) => grupe.extend(sprm::parse(upx)?),
+                _ => {}
+            }
+            pos += len + len % 2;
+        }
+
+        styles.push(Std {
+            cb_std,
+            offset,
+            name: String::from_utf16_lossy(&name),
+            istd,
+            istd_base: (base != 0x0fff).then_some(base),
+            bch_upe: u8::try_from(read_u16(record, 6, "bchUpe")?).ok(),
+            grupe,
+        });
+    }
+    Ok(StyleSheet { cstd, cb_std_base_in_file, styles })
+}
+
 /// Parse one `STD` record at `at`, or `None` when the bytes are not a record.
 fn parse_std(bytes: &[u8], at: usize) -> Result<Option<Std>, WpsError> {
     let Some(cb_std) = read_u16_opt(bytes, at, "cbStd") else {
@@ -231,7 +311,7 @@ fn parse_std(bytes: &[u8], at: usize) -> Result<Option<Std>, WpsError> {
     let Some(cch) = read_u16_opt(bytes, at + 0x0c, "cch") else {
         return Ok(None);
     };
-    if cch == 0 || cch > 64 {
+    if cch == 0 || cch > 255 {
         return Ok(None);
     }
     let name_at = at + 0x0e;
@@ -261,7 +341,9 @@ fn parse_std(bytes: &[u8], at: usize) -> Result<Option<Std>, WpsError> {
         .iter()
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
         .collect();
-    let name = String::from_utf16_lossy(&units);
+    let Ok(name) = String::from_utf16(&units) else {
+        return Ok(None);
+    };
     if std::env::var_os("STSH_DEBUG").is_some() {
         eprintln!(
             "  try @0x{at:04x}: cb=0x{cb_std:04x} stdf=0x{stdf_base:04x} cch={cch} name={name:?} end={end} name_end={name_end}",

@@ -24,13 +24,9 @@ log = "0.4"
 # the same crate `flate2` already uses in wordcraft's workspace.
 miniz_oxide = "0.9"
 
-# Container layer: CFB reader/writer.
-# Integration target: wordcraft's crates/docbin sits on craft-cfb, which is the
-# craft-libs path crate. Until this crate is vendored into that workspace,
-# the published `cfb` crate is used here; it is the same [MS-CFB] format.
-# Pinned to 0.15 to match wordcraft's workspace, so the two can share one
-# copy of the crate instead of compiling two versions.
+# MS-CFB reader/writer shared with any compatible Wordcraft dependency.
 cfb = "0.15"
+roxmltree = "0.21"
 
 [dev-dependencies]
 serde_json = "1"

@@ -8,25 +8,23 @@ WPS Office（`.wps`）保真读写器，Rust 实现。
 
 ## 快速开始
 
-```toml
-[dependencies]
-wpsio = "0.2"
-```
-
 ```rust
-use wpsio::WpsDocument;
+use wpsio::WriterSource;
 
-// 读取文本
-let mut doc = WpsDocument::open("input.wps")?;
-println!("{}", doc.text);
-
-// L3：原地替换（等长 UTF-16 单元）
-doc.set_text_in_place("Hello WPS")?;
-doc.to_container().write_in_place("output.wps")?;
-
-// L2：变长替换（会重建容器，丢掉表格/图片等结构）
-doc.set_text("New text\nSecond line")?;
-doc.save("output.wps")?;
+let input = std::fs::read("input.wps")?;
+match WriterSource::from_bytes(&input)? {
+    WriterSource::Binary(mut doc) => {
+        println!("{}", doc.document().text);
+        let formatting = doc.document().formatting()?;
+        println!("{} character runs", formatting.characters.len());
+        doc.replace_text_range(0..5, "Hello")?;
+        std::fs::write("output.wps", doc.to_bytes()?.as_ref())?;
+    }
+    WriterSource::Ooxml { package, .. } => {
+        // 保留完整输入，交给已有的 OOXML 引擎。
+        std::fs::write("output.wps", package)?;
+    }
+}
 # Ok::<(), wpsio::WpsError>(())
 ```
 
@@ -34,7 +32,9 @@ doc.save("output.wps")?;
 
 | 类型 | 用途 |
 |---|---|
-| `WpsDocument` | 文档入口：`open` / `from_bytes` / `text` / `save` |
+| `WriterSource` / `BinaryWriter` | 根据内容分流，提供 OOXML 原包与二进制保真编辑 |
+| `Formatting` | 二进制样式、字体、字符与段落的 UTF-16 区间 |
+| `WpsDocument` | 低层二进制接口 |
 | `WpsDocument::set_text_in_place` | **L3 等长替换**，只改文本字节，结构全保留 |
 | `WpsDocument::set_text` | L2 变长替换，重建 CLX 与 FKP 页 |
 | `Container` | OLE2 容器层，`locate_stream` / `write_in_place` |
@@ -46,11 +46,8 @@ doc.save("output.wps")?;
 
 ## 集成
 
-本 crate 是 `no_std` 之外的纯 Rust 实现，无 `unsafe`，只依赖
-`thiserror`、`log` 与 `cfb`（[MS-CFB] 容器实现）。
-
-整合到 wordcraft 时，把 `cfb` 依赖替换为 `craft-cfb` 即可，两者是同一
-[MS-CFB] 格式。
+Wordcraft 可以将 WPSIO 作为独立 Cargo 依赖。对接接口和保真约束见
+[集成指南](INTEGRATION.md)。
 
 ## 许可证
 
@@ -61,10 +58,10 @@ MIT OR Apache-2.0 双许可。
 | 级别 | 定义 | 状态 |
 |---|---|---|
 | L1 | 文本可读，WPS 能打开 | ✅ |
-| L2 | 段落、样式、表格、字符格式保真 | ✅ |
-| **L3** | **除目标改动外逐字节相同** | ✅ |
+| L2 | 变长全文重建 | 可能丢失结构和格式 |
+| **L3** | **除目标改动外逐字节相同** | 等长文字编辑 |
 
-## 已验证
+## 既有 WPS 12.0 样本记录
 
 ```
 L3: IDENTICAL (9728 -> 9728 bytes)
@@ -347,7 +344,8 @@ WPS 的 `.wps` 基于 OLE2 + MS-DOC，但**不是**完全兼容：
 - `WpsCustomData` 专有流
 - 自定义 `nFib` 值
 
-本项目的策略是**原样保留**：不理解的记录不解析、不重排、不丢弃。
+二进制保真编辑按原文件字节导出，OOXML 入口可以传递原包。专有样式的解释和
+页面渲染覆盖率需要按实际样本验证。
 
 ## 参考
 

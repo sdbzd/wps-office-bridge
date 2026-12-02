@@ -4,8 +4,9 @@
 //! container dependency so that the record layer never touches it, and so the
 //! L2 rebuild can later be swapped for an in-place sector writer (L3).
 
+use std::collections::HashSet;
 use std::fs::File;
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use crate::errors::{WpsError, WpsFormatError};
@@ -54,7 +55,7 @@ impl Container {
     /// Returns [`WpsError::Container`] when `data` is not a valid OLE2
     /// compound file.
     pub fn from_bytes(data: &[u8]) -> Result<Self, WpsError> {
-        Self::from_reader(Cursor::new(data.to_vec()))
+        Self::from_reader(Cursor::new(data))
     }
 
     /// Read every stream in directory order.
@@ -125,18 +126,8 @@ impl Container {
     /// Returns [`WpsError::Io`] when the file cannot be created or written, and
     /// [`WpsError::Container`] when the CFB writer rejects a stream.
     pub fn write(&self, path: impl AsRef<Path>) -> Result<(), WpsError> {
-        let path = path.as_ref();
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
-        let file = std::fs::File::create(path)?;
-        let mut cf = cfb::CompoundFile::create(file).map_err(io_error)?;
-        for stream in &self.streams {
-            cf.create_stream(&stream.name).map_err(io_error)?;
-            let mut writer = cf.open_stream(&stream.name).map_err(io_error)?;
-            std::io::Write::write_all(&mut writer, &stream.bytes).map_err(io_error)?;
-        }
-        cf.flush().map_err(io_error)?;
+        let bytes = self.to_bytes()?;
+        std::fs::write(path, bytes)?;
         Ok(())
     }
 
@@ -172,104 +163,74 @@ impl Container {
     /// Returns [`WpsError::Write`] when a stream's length differs from the
     /// container's, or when a stream cannot be located in the image.
     pub fn apply_in_place(&self, bytes: &mut [u8]) -> Result<usize, WpsError> {
-        // Length is checked against the directory first: every stream must
-        // keep its size, so the sector chain stays valid. The check runs on
-        // its own copy so the caller's image is never touched.
-        {
-            let snapshot = bytes.to_vec();
-            let mut cf = cfb::CompoundFile::open(std::io::Cursor::new(snapshot))
-                .map_err(io_error)?;
-            for stream in &self.streams {
-                if stream.bytes.is_empty() {
-                    continue;
-                }
-                let existing = cf.open_stream(&stream.name).map_err(io_error)?;
-                let existing_len = existing.len();
-                if existing_len != stream.bytes.len() as u64 {
-                    return Err(WpsError::Write(format!(
-                        "stream {} is {existing_len} bytes in the container but {} in memory; L3 requires the same length",
-                        stream.name,
-                        stream.bytes.len()
-                    )));
-                }
-            }
-        }
-
-        // Locate every stream BEFORE writing any of them. Writing a stream
-        // changes the image, so a directory walk that runs afterwards would
-        // resolve the next stream against the bytes just written.
-        let mut plan: Vec<(&str, Vec<usize>)> = Vec::new();
+        let mut cf = cfb::CompoundFile::open(Cursor::new(&*bytes)).map_err(io_error)?;
+        let mut patches = Vec::new();
+        let mut rewritten = 0;
+        let sector_size =
+            sector_size(bytes).ok_or_else(|| WpsError::Write("invalid CFB sector size".into()))?;
         for stream in &self.streams {
-            if stream.bytes.is_empty() {
+            let mut existing = cf.open_stream(&stream.name).map_err(io_error)?;
+            if existing.len() != stream.bytes.len() as u64 {
+                return Err(WpsError::Write(format!("{} changed length", stream.name)));
+            }
+            let mut original = Vec::new();
+            existing.read_to_end(&mut original).map_err(io_error)?;
+            rewritten += stream.bytes.len();
+            if original == stream.bytes {
                 continue;
             }
-            let Some(offsets) = locate_stream(bytes, &stream.name) else {
-                return Err(WpsError::Write(format!(
-                    "stream {} is not located in the container image",
-                    stream.name
-                )));
+            let offsets = locate_stream(bytes, &stream.name)
+                .ok_or_else(|| WpsError::Write(format!("cannot locate {}", stream.name)))?;
+            let slot_size = if original.len() < 4096 {
+                64
+            } else {
+                sector_size
             };
-            plan.push((stream.name.as_str(), offsets));
-        }
-
-        let mut rewritten = 0usize;
-        for (name, offsets) in &plan {
-            let stream = self
-                .streams
+            for ((&offset, old), new) in offsets
                 .iter()
-                .find(|s| s.name == *name)
-                .ok_or_else(|| WpsError::Write(format!("stream {name} disappeared")))?;
-            // The chain is a list of 64-byte mini slots (or 512-byte sectors
-            // for a regular stream). The distance between consecutive offsets
-            // is NOT the slot size: the mini stream is a contiguous arena, so
-            // two adjacent slots can be 0x240 apart while each holds 64 bytes.
-            // Each slot is therefore written with its own 64-byte capacity.
-            let slot_size = if stream.bytes.len() < 4096 { 64 } else { 512 };
-            let mut written = 0usize;
-            for &offset in offsets.iter() {
-                if written == stream.bytes.len() {
-                    break;
-                }
-                let chunk = (stream.bytes.len() - written).min(slot_size);
-                let end = offset + chunk;
-                if end > bytes.len() {
+                .zip(original.chunks(slot_size))
+                .zip(stream.bytes.chunks(slot_size))
+            {
+                if bytes.get(offset..offset + old.len()) != Some(old) {
                     return Err(WpsError::Write(format!(
-                        "stream {} runs past the container image",
+                        "cannot verify location of {}",
                         stream.name
                     )));
                 }
-                bytes[offset..end].copy_from_slice(&stream.bytes[written..written + chunk]);
-                written += chunk;
+                patches.push((offset, new));
             }
-            if written != stream.bytes.len() {
-                return Err(WpsError::Write(format!(
-                    "stream {} sector chain covers {written} of {} bytes",
-                    stream.name,
-                    stream.bytes.len()
-                )));
-            }
-            rewritten += written;
+        }
+        drop(cf);
+
+        patches.sort_by_key(|(offset, _)| *offset);
+        if patches.windows(2).any(|w| w[0].0 + w[0].1.len() > w[1].0) {
+            return Err(WpsError::Write("overlapping CFB streams".into()));
+        }
+        for (offset, data) in patches {
+            bytes[offset..offset + data.len()].copy_from_slice(data);
         }
         Ok(rewritten)
     }
 
-    /// Serialise the container into memory.
+    /// Serialise the streams into a new compound file in memory.
     ///
     /// # Errors
     ///
-    /// Returns [`WpsError::Io`] when the temporary file cannot be written or
-    /// read back, and [`WpsError::Container`] when the CFB writer rejects a
-    /// stream.
+    /// Returns an error if the CFB writer rejects a stream or storage name.
     pub fn to_bytes(&self) -> Result<Vec<u8>, WpsError> {
-        let tmp = std::env::temp_dir().join(format!(
-            "wpsio-{}-{}.tmp",
-            std::process::id(),
-            self.streams.len()
-        ));
-        self.write(&tmp)?;
-        let bytes = std::fs::read(&tmp)?;
-        let _ = std::fs::remove_file(&tmp);
-        Ok(bytes)
+        let mut cf = cfb::CompoundFile::create(Cursor::new(Vec::new())).map_err(io_error)?;
+        for stream in &self.streams {
+            if let Some(parent) = Path::new(&stream.name).parent()
+                && !parent.as_os_str().is_empty()
+            {
+                cf.create_storage_all(parent).map_err(io_error)?;
+            }
+            let mut writer = cf.create_stream(&stream.name).map_err(io_error)?;
+            writer.write_all(&stream.bytes).map_err(io_error)?;
+            writer.flush().map_err(io_error)?;
+        }
+        cf.flush().map_err(io_error)?;
+        Ok(cf.into_inner().into_inner())
     }
 }
 
@@ -280,223 +241,196 @@ impl Container {
 /// FAT, whose sectors live inside the Root Entry's own stream.
 #[must_use]
 pub fn locate_stream(image: &[u8], name: &str) -> Option<Vec<usize>> {
-    const SECTOR: usize = 512;
-    const FREESECT: u32 = 0xFFFF_FFFF;
-    const ENDOFCHAIN: u32 = 0xFFFF_FFFE;
+    const END: u32 = 0xffff_fffe;
+    let sector_size = sector_size(image)?;
+    let sector_offset = |id: u32| -> Option<usize> {
+        let offset = (id as usize).checked_add(1)?.checked_mul(sector_size)?;
+        (offset < image.len()).then_some(offset)
+    };
+    let sector = |id| {
+        let offset = sector_offset(id)?;
+        image.get(offset..offset.checked_add(sector_size)?)
+    };
 
-    if image.len() < 512 {
-        return None;
+    // Collect FAT sectors from both the header and the chained DIFAT.
+    let fat_count = word(image, 0x2c)? as usize;
+    let mut fat_sectors = Vec::new();
+    for at in (0x4c..512).step_by(4).take(fat_count) {
+        fat_sectors.push(word(image, at)?);
     }
-    let sector_shift = u16::from_le_bytes([image[0x1E], image[0x1F]]) as usize;
-    let sector_size = 1usize << sector_shift;
-    if sector_size != SECTOR {
-        return None;
+    let mut difat = word(image, 0x44)?;
+    let mut visited = HashSet::new();
+    while fat_sectors.len() < fat_count {
+        if !visited.insert(difat) {
+            return None;
+        }
+        let data = sector(difat)?;
+        let remaining = fat_count - fat_sectors.len();
+        fat_sectors.extend(
+            data[..sector_size - 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .take(remaining)
+                .map(|&pair| u32::from_le_bytes(pair)),
+        );
+        difat = word(data, sector_size - 4)?;
     }
-    let dir_start = u32::from_le_bytes([image[0x30], image[0x31], image[0x32], image[0x33]]) as usize;
-    let mini_cutoff = u32::from_le_bytes([image[0x38], image[0x39], image[0x3A], image[0x3B]]) as usize;
-    let mini_fat_start = u32::from_le_bytes([image[0x3C], image[0x3D], image[0x3E], image[0x3F]]) as usize;
-
-    // Build the FAT from the DIFAT in the header.
     let mut fat = Vec::new();
-    for index in 0..109usize {
-        let at = 0x4C + index * 4;
-        let sector = u32::from_le_bytes([image[at], image[at + 1], image[at + 2], image[at + 3]]);
-        if sector == FREESECT || sector == ENDOFCHAIN {
-            continue;
+    visited.clear();
+    for id in fat_sectors {
+        if !visited.insert(id) {
+            return None;
         }
-        let offset = 512 + sector as usize * SECTOR;
-        for chunk in 0..SECTOR / 4 {
-            let at = offset + chunk * 4;
-            if at + 4 > image.len() {
-                break;
-            }
-            fat.push(u32::from_le_bytes([image[at], image[at + 1], image[at + 2], image[at + 3]]));
-        }
+        fat.extend(
+            sector(id)?
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&pair| u32::from_le_bytes(pair)),
+        );
     }
 
-    // Walk the directory chain. A WPS file can spread its directory over
-    // several sectors, so every entry in every sector is examined.
-    let mut sector = dir_start as u32;
-    let mut guard = 0usize;
-    let mut root_start: Option<usize> = None;
-    let mut root_size: usize = 0;
-    while sector != ENDOFCHAIN && sector != FREESECT && guard < 1024 {
-        let offset = 512 + sector as usize * SECTOR;
-        if offset + SECTOR > image.len() {
-            break;
-        }
-        for entry in 0..SECTOR / 128 {
-            let at = offset + entry * 128;
-            let name_len = u16::from_le_bytes([image[at + 0x40], image[at + 0x41]]) as usize;
-            if name_len == 0 || name_len > 64 {
+    let directory: Vec<_> = sector_chain(&fat, word(image, 0x30)?, None)?
+        .into_iter()
+        .map(sector)
+        .collect::<Option<_>>()?;
+    let entries_per_sector = sector_size / 128;
+    let entry = |id: u32| {
+        let id = id as usize;
+        let offset = id % entries_per_sector * 128;
+        directory
+            .get(id / entries_per_sector)?
+            .get(offset..offset + 128)
+    };
+    let root = entry(0)?;
+    let mut parent = root;
+    for component in name.trim_start_matches('/').split('/') {
+        let mut pending = vec![word(parent, 0x4c)?];
+        let mut seen = HashSet::new();
+        let found = loop {
+            let id = pending.pop()?;
+            if id >= END {
                 continue;
             }
-            let entry_type = image[at + 0x42];
-            if entry_type == 5 {
-                root_start = Some(
-                    u32::from_le_bytes([image[at + 0x74], image[at + 0x75], image[at + 0x76], image[at + 0x77]])
-                        as usize,
-                );
-                root_size = u32::from_le_bytes([
-                    image[at + 0x78],
-                    image[at + 0x79],
-                    image[at + 0x7A],
-                    image[at + 0x7B],
-                ]) as usize;
-                continue;
+            if !seen.insert(id) {
+                return None;
             }
-            if entry_type != 2 {
-                continue;
+            let candidate = entry(id)?;
+            let name_len = u16::from_le_bytes(candidate.get(0x40..0x42)?.try_into().ok()?) as usize;
+            if !(2..=64).contains(&name_len) || !name_len.is_multiple_of(2) {
+                return None;
             }
-            let raw = &image[at..at + name_len - 2];
-            let units: Vec<u16> = raw
+            let units: Vec<u16> = candidate[..name_len - 2]
                 .as_chunks::<2>()
                 .0
                 .iter()
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .map(|&pair| u16::from_le_bytes(pair))
                 .collect();
-            // A stream name is UTF-16 and may be non-ASCII: a Chinese WPS
-            // file can store `\u{4e2d}\u{6587}`-style names. `from_utf16`
-            // rejects a lone surrogate and would drop the entry, so the
-            // lossy form is used here as well.
-            let entry_name = String::from_utf16_lossy(&units);
-            if entry_name != name {
-                continue;
+            if String::from_utf16_lossy(&units) == component {
+                break candidate;
             }
-            let start = u32::from_le_bytes([image[at + 0x74], image[at + 0x75], image[at + 0x76], image[at + 0x77]]) as usize;
-            let size = u32::from_le_bytes([image[at + 0x78], image[at + 0x79], image[at + 0x7A], image[at + 0x7B]]) as usize;
-            if size == 0 {
-                return Some(Vec::new());
-            }
-            // A stream below the mini-stream cutoff is stored in the Root
-            // Entry's mini stream, and its `isectStart` is a 64-byte slot
-            // index there — not a sector number. WPS writes 14 for a 56-byte
-            // stream, which resolves to root + 14 * 64 = 0xB80.
-            if size < mini_cutoff {
-                let root_start = root_start?;
-                let root = chain_offsets(image, &fat, root_start, root_size)?;
-                let mini_fat = chain_offsets(image, &fat, mini_fat_start, mini_fat_start)?;
-                let offsets = mini_offsets(image, &root, &mini_fat, start, size);
-                if offsets_match(image, &offsets, size) {
-                    return Some(offsets);
-                }
-                return None;
-            }
-            let offsets = chain_offsets(image, &fat, start, size)?;
-            if offsets_match(image, &offsets, size) {
-                return Some(offsets);
-            }
-            return None;
-        }
-        sector = fat.get(sector as usize).copied().unwrap_or(ENDOFCHAIN);
-        guard += 1;
+            pending.extend([word(candidate, 0x44)?, word(candidate, 0x48)?]);
+        };
+        parent = found;
     }
-    None
-}
-
-/// True when every offset of a chain lies inside the image.
-///
-/// The chain is produced from the stream's own slot/sector chain, so the only
-/// thing to check is that the last offset is still addressable. A mini-stream
-/// stream is 64-byte slots and a regular stream is 512-byte sectors, so the
-/// final byte may sit anywhere inside the last slot.
-fn offsets_match(image: &[u8], offsets: &[usize], size: usize) -> bool {
+    if parent[0x42] != 2 {
+        return None;
+    }
+    let size_of = |entry: &[u8]| {
+        let value = if sector_size == 512 {
+            word(entry, 0x78)? as u64
+        } else {
+            u64::from_le_bytes(entry.get(0x78..0x80)?.try_into().ok()?)
+        };
+        usize::try_from(value).ok()
+    };
+    let size = size_of(parent)?;
     if size == 0 {
-        return offsets.is_empty();
+        return Some(Vec::new());
     }
-    if offsets.is_empty() {
-        return false;
-    }
+    let first = word(parent, 0x74)?;
+    let (offsets, slot_size) = if size < 4096 {
+        let mini_fat_count = word(image, 0x40)? as usize;
+        let mini_fat: Vec<_> = sector_chain(&fat, word(image, 0x3c)?, Some(mini_fat_count))?
+            .into_iter()
+            .map(sector)
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .flat_map(|data| {
+                data.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&pair| u32::from_le_bytes(pair))
+            })
+            .collect();
+        let root_size = size_of(root)?;
+        let root_chain = sector_chain(
+            &fat,
+            word(root, 0x74)?,
+            Some(root_size.div_ceil(sector_size)),
+        )?;
+        let offsets = sector_chain(&mini_fat, first, Some(size.div_ceil(64)))?
+            .into_iter()
+            .map(|slot| {
+                let offset = (slot as usize).checked_mul(64)?;
+                if offset >= root_size {
+                    return None;
+                }
+                let base = sector_offset(*root_chain.get(offset / sector_size)?)?;
+                base.checked_add(offset % sector_size)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (offsets, 64)
+    } else {
+        let offsets = sector_chain(&fat, first, Some(size.div_ceil(sector_size)))?
+            .into_iter()
+            .map(sector_offset)
+            .collect::<Option<Vec<_>>>()?;
+        (offsets, sector_size)
+    };
     offsets
         .iter()
-        .all(|offset| *offset < image.len())
+        .enumerate()
+        .all(|(slot, &offset)| {
+            let len = (size - slot * slot_size).min(slot_size);
+            offset
+                .checked_add(len)
+                .is_some_and(|end| end <= image.len())
+        })
+        .then_some(offsets)
 }
 
-/// Absolute offsets of the sectors of a regular (non-mini) stream.
-fn chain_offsets(image: &[u8], fat: &[u32], start: usize, size: usize) -> Option<Vec<usize>> {
-    const SECTOR: usize = 512;
-    const ENDOFCHAIN: u32 = 0xFFFF_FFFE;
-    const FREESECT: u32 = 0xFFFF_FFFF;
+fn sector_size(image: &[u8]) -> Option<usize> {
+    if !image.starts_with(&crate::format::OLE2_MAGIC) {
+        return None;
+    }
+    match image.get(0x1e..0x20)? {
+        [9, 0] => Some(512),
+        [12, 0] => Some(4096),
+        _ => None,
+    }
+}
 
-    let needed = size.div_ceil(SECTOR);
-    let mut offsets = Vec::with_capacity(needed);
-    let mut sector = start as u32;
-    let mut guard = 0usize;
-    while sector != ENDOFCHAIN && sector != FREESECT && guard < needed.max(1) {
-        let offset = 512 + sector as usize * SECTOR;
-        // The final sector of a file may be truncated: a 413,226-byte image
-        // ends 42 bytes into sector 806. Only the sector start has to be
-        // addressable; the copy loop stops at the end of the image.
-        if offset >= image.len() {
+fn word(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn sector_chain(fat: &[u32], first: u32, expected: Option<usize>) -> Option<Vec<u32>> {
+    const END: u32 = 0xffff_fffe;
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
+    let mut next = first;
+    while next != END {
+        if expected == Some(chain.len()) || !seen.insert(next) {
             return None;
         }
-        offsets.push(offset);
-        sector = fat.get(sector as usize).copied().unwrap_or(ENDOFCHAIN);
-        guard += 1;
+        chain.push(next);
+        next = *fat.get(next as usize)?;
     }
-    Some(offsets)
-}
-
-/// Absolute offsets of a mini stream's 64-byte slots.
-///
-/// `root` is the Root Entry's sector chain (the mini stream itself), `mini_fat`
-/// is the mini FAT chain. Each slot is 64 bytes inside the root stream.
-fn mini_offsets(
-    image: &[u8],
-    root: &[usize],
-    mini_fat_sectors: &[usize],
-    start: usize,
-    size: usize,
-) -> Vec<usize> {
-    const MINI: usize = 64;
-    const ENDOFCHAIN: u32 = 0xFFFF_FFFE;
-    const FREESECT: u32 = 0xFFFF_FFFF;
-
-    // Flatten the mini FAT into a u32 array.
-    let mut mini_fat = Vec::new();
-    for &sector in mini_fat_sectors {
-        for chunk in 0..512 / 4 {
-            let at = sector + chunk * 4;
-            if at + 4 > image.len() {
-                break;
-            }
-            mini_fat.push(u32::from_le_bytes([
-                image[at],
-                image[at + 1],
-                image[at + 2],
-                image[at + 3],
-            ]));
-        }
-    }
-
-    // `isectStart` for a mini stream is a 64-byte slot index inside the Root
-    // Entry's stream, NOT a sector number. WPS records 14 for a 56-byte
-    // stream, which resolves to root + 14 * 64 = 0xB80.
-    //
-    // The Root Entry stream is itself a chain of 512-byte sectors, so a slot
-    // is mapped to `root[slot * 64 / 512] + (slot * 64 % 512)`. A slot may
-    // cross a sector boundary, so the byte range is split into the pieces that
-    // fall inside each sector.
-    // `size` is the stream length; the number of 64-byte slots it needs is
-    // `size / 64` rounded up. The chain walk stops at the end of the chain
-    // (or at `needed`), so a 2482-byte stream walks 39 slots.
-    let needed = size.div_ceil(MINI);
-    let mut offsets = Vec::with_capacity(needed);
-    let mut current = start as u32;
-    let mut guard = 0usize;
-    while current != ENDOFCHAIN && current != FREESECT && guard < needed {
-        let slot = current as usize;
-        let byte_offset = slot * MINI;
-        let sector_index = byte_offset / 512;
-        let within = byte_offset % 512;
-        let Some(&sector) = root.get(sector_index) else {
-            break;
-        };
-        offsets.push(sector + within);
-        current = mini_fat.get(slot).copied().unwrap_or(ENDOFCHAIN);
-        guard += 1;
-    }
-    offsets
+    expected
+        .is_none_or(|count| count == chain.len())
+        .then_some(chain)
 }
 
 fn io_error(error: std::io::Error) -> WpsError {

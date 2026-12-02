@@ -57,22 +57,25 @@ pub fn parse(table: &[u8]) -> Result<Vec<Font>, WpsError> {
         return Err(WpsFormatError::Truncated("SttbfFfn".into()).into());
     }
     let count = u32::from_le_bytes([table[0], table[1], table[2], table[3]]) as usize;
-    let mut out = Vec::with_capacity(count);
+    let mut out = Vec::with_capacity(count.min(table.len() / FFN_NAME_OFFSET));
     let mut at = 4usize;
     for index in 0..count {
         let Some(&cb) = table.get(at) else {
             break;
         };
-        let cb = cb as usize;
-        if cb == 0 || at + cb > table.len() {
+        if cb == 0 {
             break;
         }
-        let entry = &table[at..at + cb];
+        // cbFfn stores the size excluding its own byte.
+        let size = cb as usize + 1;
+        let Some(entry) = table.get(at..at + size) else {
+            break;
+        };
         let weight = entry
-            .get(4..6)
+            .get(2..4)
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
             .unwrap_or(400);
-        let truetype = entry.get(2).copied().unwrap_or(0) != 0;
+        let truetype = entry[1] & 0x04 != 0;
         let name = read_name(entry);
         out.push(Font {
             index,
@@ -80,9 +83,7 @@ pub fn parse(table: &[u8]) -> Result<Vec<Font>, WpsError> {
             weight,
             truetype,
         });
-        // `cbFfn` is the entry size, its own byte included; the next entry
-        // starts one byte after it.
-        at += cb + 1;
+        at += size;
     }
     Ok(out)
 }
@@ -120,15 +121,15 @@ mod tests {
     #[test]
     fn reads_the_measured_calibri() {
         // The first FFN of `sprm4_font.wps`: count=4, cbFfn=0x37, "Calibri".
-        let mut entry = vec![0u8; 0x37];
+        let mut entry = vec![0u8; 0x38];
         entry[0] = 0x37;
-        entry[2] = 1;
-        entry[4..6].copy_from_slice(&400u16.to_le_bytes());
+        entry[1] = 0x04;
+        entry[2..4].copy_from_slice(&400u16.to_le_bytes());
         for (i, c) in "Calibri".encode_utf16().enumerate() {
             entry[FFN_NAME_OFFSET + i * 2..FFN_NAME_OFFSET + i * 2 + 2]
                 .copy_from_slice(&c.to_le_bytes());
         }
-        let mut table = vec![4u8, 0, 0, 0];
+        let mut table = vec![1u8, 0, 0, 0];
         table.extend_from_slice(&entry);
         let fonts = parse(&table);
         assert!(fonts.is_ok());

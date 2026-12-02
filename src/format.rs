@@ -22,7 +22,9 @@
 //! forms are the binary path. Both are WPS documents, so a reader that
 //! decides by extension alone opens half of them.
 
-use crate::container::{Container as OleContainer, Stream};
+use std::io::{Cursor, Read};
+
+use crate::container::Stream;
 use crate::dps::{ZIP_MAGIC, Zip};
 use crate::errors::{WpsError, WpsFormatError};
 
@@ -123,30 +125,26 @@ pub fn identify(bytes: &[u8]) -> Result<Format, WpsError> {
     match Format::container_of(bytes) {
         Some(Container::Ole2) => identify_ole2(bytes),
         Some(Container::Zip) => identify_zip(bytes),
-        None => Err(WpsError::Unsupported(
-            "not an OLE2 or ZIP container".into(),
-        )),
+        None => Err(WpsError::Unsupported("not an OLE2 or ZIP container".into())),
     }
 }
 
 /// Identify the app from an OLE2 container's main stream.
 fn identify_ole2(bytes: &[u8]) -> Result<Format, WpsError> {
-    let container = OleContainer::from_bytes(bytes)?;
-    let has = |name: &str| container.get(name).is_some();
-
-    if has("WordDocument") {
-        // The FIB's `wIdent` distinguishes a Word document from a template
-        // only through the `nFib` version; the template flag is the
-        // `fDot` bit in `flags`, which is not part of the measured set, so
-        // only the extension caller knows. Report the document form.
+    let mut container = cfb::CompoundFile::open(Cursor::new(bytes))?;
+    if container.is_stream("/WordDocument") {
+        let mut word = container.open_stream("/WordDocument")?;
+        let mut fib_base = [0; 12];
+        word.read_exact(&mut fib_base)?;
+        let template = fib_base[10] & 1 != 0;
         return Ok(Format {
             app: App::Writer,
             container: Container::Ole2,
             payload: Payload::MsDoc,
-            template: false,
+            template,
         });
     }
-    if has("Workbook") {
+    if container.is_stream("/Workbook") {
         return Ok(Format {
             app: App::Spreadsheets,
             container: Container::Ole2,
@@ -154,7 +152,7 @@ fn identify_ole2(bytes: &[u8]) -> Result<Format, WpsError> {
             template: false,
         });
     }
-    if has("PowerPoint Document") {
+    if container.is_stream("/PowerPoint Document") {
         return Ok(Format {
             app: App::Presentation,
             container: Container::Ole2,
@@ -162,35 +160,124 @@ fn identify_ole2(bytes: &[u8]) -> Result<Format, WpsError> {
             template: false,
         });
     }
-    Err(WpsFormatError::MissingStream(
-        "WordDocument, Workbook or PowerPoint Document".into(),
+    Err(
+        WpsFormatError::MissingStream("WordDocument, Workbook or PowerPoint Document".into())
+            .into(),
     )
-    .into())
 }
 
 /// Identify the app from a ZIP archive's OOXML parts.
 fn identify_zip(bytes: &[u8]) -> Result<Format, WpsError> {
-    let zip = Zip::from_bytes(bytes)?;
-    let has = |name: &str| zip.bytes(name).is_some();
+    const MANIFEST: &str = "[Content_Types].xml";
+    let zip = Zip::read_entries(bytes, |name| name == MANIFEST)?;
+    let has = |name: &str| zip.get(name).is_some_and(|entry| !entry.directory);
 
-    let app = if has("word/document.xml") {
-        App::Writer
-    } else if has("xl/workbook.xml") {
-        App::Spreadsheets
-    } else if has("ppt/presentation.xml") {
-        App::Presentation
-    } else {
-        return Err(WpsFormatError::MissingStream(
-            "word/document.xml, xl/workbook.xml or ppt/presentation.xml".into(),
-        )
-        .into());
-    };
+    let mut detected = None;
+    if let Some(manifest) = zip.bytes(MANIFEST) {
+        let xml = manifest_text(manifest)?;
+        let doc = roxmltree::Document::parse(&xml)
+            .map_err(|e| WpsFormatError::Inconsistent(format!("OOXML content types: {e}")))?;
+        for element in doc
+            .root_element()
+            .children()
+            .filter(|n| n.has_tag_name("Override"))
+        {
+            let Some(part) = element
+                .attribute("PartName")
+                .and_then(|name| name.strip_prefix('/'))
+            else {
+                continue;
+            };
+            let Some(kind) = element.attribute("ContentType").and_then(ooxml_kind) else {
+                continue;
+            };
+            if !has(part) {
+                continue;
+            }
+            if detected.is_some_and(|value| value != kind) {
+                return Err(
+                    WpsFormatError::Inconsistent("conflicting OOXML main parts".into()).into(),
+                );
+            }
+            detected = Some(kind);
+        }
+    }
+
+    let (app, template) = detected
+        .or_else(|| {
+            [
+                ("word/document.xml", App::Writer),
+                ("xl/workbook.xml", App::Spreadsheets),
+                ("ppt/presentation.xml", App::Presentation),
+            ]
+            .into_iter()
+            .find_map(|(main, app)| has(main).then_some((app, false)))
+        })
+        .ok_or_else(|| WpsFormatError::MissingStream("OOXML main part".into()))?;
     Ok(Format {
         app,
         container: Container::Zip,
         payload: Payload::Ooxml,
-        template: false,
+        template,
     })
+}
+
+fn manifest_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, WpsError> {
+    let bad_encoding = || WpsFormatError::Inconsistent("OOXML content types XML encoding".into());
+    if let Some(rest) = bytes
+        .strip_prefix(&[0xff, 0xfe])
+        .or_else(|| bytes.strip_prefix(&[0xfe, 0xff]))
+    {
+        let (pairs, remainder) = rest.as_chunks::<2>();
+        if !remainder.is_empty() {
+            return Err(bad_encoding().into());
+        }
+        let big_endian = bytes[0] == 0xfe;
+        let units: Vec<u16> = pairs
+            .iter()
+            .map(|&pair| {
+                if big_endian {
+                    u16::from_be_bytes(pair)
+                } else {
+                    u16::from_le_bytes(pair)
+                }
+            })
+            .collect();
+        return String::from_utf16(&units)
+            .map(Into::into)
+            .map_err(|_| bad_encoding().into());
+    }
+    std::str::from_utf8(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes))
+        .map(Into::into)
+        .map_err(|_| bad_encoding().into())
+}
+
+fn ooxml_kind(content_type: &str) -> Option<(App, bool)> {
+    let tail = content_type.strip_suffix(".main+xml")?;
+    if let Some(tail) = tail.strip_prefix("application/vnd.openxmlformats-officedocument.") {
+        return match tail {
+            "wordprocessingml.document" => Some((App::Writer, false)),
+            "wordprocessingml.template" => Some((App::Writer, true)),
+            "spreadsheetml.sheet" => Some((App::Spreadsheets, false)),
+            "spreadsheetml.template" => Some((App::Spreadsheets, true)),
+            "presentationml.presentation" | "presentationml.slideshow" => {
+                Some((App::Presentation, false))
+            }
+            "presentationml.template" => Some((App::Presentation, true)),
+            _ => None,
+        };
+    }
+    let tail = tail.strip_prefix("application/vnd.ms-")?;
+    let tail = tail.strip_suffix(".macroEnabled")?;
+    match tail {
+        "word.document" => Some((App::Writer, false)),
+        "word.template" => Some((App::Writer, true)),
+        "excel.sheet" => Some((App::Spreadsheets, false)),
+        "excel.template" => Some((App::Spreadsheets, true)),
+        "powerpoint.presentation" | "powerpoint.slideshow" => Some((App::Presentation, false)),
+        "powerpoint.template" => Some((App::Presentation, true)),
+        _ => None,
+    }
 }
 
 /// The extension a `Stream`'s name implies, for callers that only have the
@@ -241,7 +328,11 @@ mod tests {
                 payload,
                 template,
             };
-            assert_eq!(format.extension(), expected, "{app:?} {payload:?} {template}");
+            assert_eq!(
+                format.extension(),
+                expected,
+                "{app:?} {payload:?} {template}"
+            );
         }
     }
 

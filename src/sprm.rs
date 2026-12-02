@@ -21,7 +21,7 @@
 //! | italic | `08 0e 36 08` | `0x080E`, `0x0836` |
 //! | underline | `08 0e 3e 2a` | `0x080E`, `0x2A3E` |
 //! | strike | `08 11 37 08` | `0x080C`(?), `0x0837` |
-//! | colour | `08 14 42 2a` | `0x080C`(?), `0x2A42` |
+//! | colour | `42 2a` / `70 68` | `0x2A42` (indexed), `0x6870` (RGB) |
 //! | size | `08 0f 43 4a` | `0x080C`(?), `0x4A43` |
 //! | caps | `08 11 6f 28` | `0x080C`(?), `0x286F` |
 //! | hidden | `08 0e 3c 08` | `0x080E`, `0x083C` |
@@ -55,14 +55,18 @@ impl Sprm {
                 Some(CharAttr::FontSize(half as f32 / 2.0))
             }
             SPRM_CF_CV => {
-                let v = u32::from_le_bytes([
-                    self.operand.first().copied().unwrap_or(0),
-                    self.operand.get(1).copied().unwrap_or(0),
-                    self.operand.get(2).copied().unwrap_or(0),
-                    self.operand.get(3).copied().unwrap_or(0),
-                ]);
-                // 0x00BBGGRR; the top byte is the `fAuto` flag.
-                win32::Color::from_win32(v).map(CharAttr::Color)
+                const PALETTE: [u32; 16] = [
+                    0x000000, 0xff0000, 0xffff00, 0x00ff00,
+                    0xff00ff, 0x0000ff, 0x00ffff, 0xffffff,
+                    0x800000, 0x808000, 0x008000, 0x800080,
+                    0x000080, 0x008080, 0x808080, 0xc0c0c0,
+                ];
+                let index = self.operand.first()?.checked_sub(1)? as usize;
+                win32::Color::from_win32(*PALETTE.get(index)?).map(CharAttr::Color)
+            }
+            SPRM_CCV => {
+                let bytes = self.operand.first_chunk::<4>()?;
+                win32::Color::from_win32(u32::from_le_bytes(*bytes)).map(CharAttr::Color)
             }
             // `0x286F` is **not** a discriminator: `sprm3_plain.wps` and
             // `sprm4_plain.wps` both carry `6f 28 01`, so WPS writes it as
@@ -254,7 +258,7 @@ impl Sprm {
             0x2441 => Some(ParaAttr::BiDi(first != 0)),
             // `sprmPFNumRMIns` — `0x2443`, 1 byte.
             0x2443 => Some(ParaAttr::NumberRestartInsert(first != 0)),
-            // `sprmPHugePapx` — `0x6646`, 4 bytes: a `WordDocument` offset.
+            // `sprmPHugePapx` refers to a length-prefixed record in the Data stream.
             0x6646 => Some(ParaAttr::HugePapx(i32_at(0))),
             // `sprmPFUsePgsuSettings` — `0x2447`, 1 byte.
             0x2447 => Some(ParaAttr::UsePgsuSettings(first != 0)),
@@ -399,11 +403,10 @@ pub const SPRM_CF_VANISH: u16 = 0x083C;
 /// `0x0837`.
 pub const SPRM_CF_STRIKE: u16 = 0x0837;
 
-/// `sprmCCv` — colour.
-///
-/// Measured: `sprm3_color.wps` has `08 14 42 2a`, whose `0x2A42` is the
-/// colour entry with a 4-byte operand.
+/// `sprmCIco` — indexed colour. This constant retains its original name.
 pub const SPRM_CF_CV: u16 = 0x2A42;
+/// `sprmCCv` — explicit RGB colour with an automatic-colour flag.
+pub const SPRM_CCV: u16 = 0x6870;
 
 /// `sprmCHps` — font size in half-points.
 ///
@@ -667,7 +670,7 @@ pub enum ParaAttr {
     BiDi(bool),
     /// Insert a numbering restart (`sprmPFNumRMIns`).
     NumberRestartInsert(bool),
-    /// A `WordDocument` offset for an oversized PAPX (`sprmPHugePapx`).
+    /// An offset in the `Data` stream for an oversized PAPX (`sprmPHugePapx`).
     HugePapx(i32),
     /// Use the page-setup settings (`sprmPFUsePgsuSettings`).
     UsePgsuSettings(bool),
@@ -848,11 +851,8 @@ pub fn parse(grpprl: &[u8]) -> Result<Vec<Sprm>, WpsError> {
         let opcode = u16::from_le_bytes([grpprl[at], grpprl[at + 1]]);
         let size = match operand_size(opcode) {
             Some(size) => size,
-            // `spra = 6`: the length byte follows the opcode.
-            None => match grpprl.get(at + 2) {
-                Some(&len) => 1 + len as usize,
-                None => return Err(WpsFormatError::Truncated("sprm length".into()).into()),
-            },
+            None => variable_size(opcode, &grpprl[at + 2..])
+                .ok_or_else(|| WpsFormatError::Truncated("sprm length".into()))?,
         };
         let end = at
             .checked_add(2)
@@ -890,6 +890,20 @@ pub fn parse(grpprl: &[u8]) -> Result<Vec<Sprm>, WpsError> {
     Ok(out)
 }
 
+fn variable_size(opcode: u16, bytes: &[u8]) -> Option<usize> {
+    match opcode {
+        // TDefTable and TDefTable10 store the payload size plus one as u16.
+        0xd608 | 0xd606 => Some(1 + u16::from_le_bytes(*bytes.first_chunk::<2>()?) as usize),
+        // PChgTabs uses a sentinel followed by count-prefixed tab arrays.
+        0xc615 if bytes.first() == Some(&255) => {
+            let deleted = *bytes.get(1)? as usize;
+            let added = *bytes.get(2 + 4 * deleted)? as usize;
+            Some(3 + 4 * deleted + 3 * added)
+        }
+        _ => Some(1 + *bytes.first()? as usize),
+    }
+}
+
 /// The character attributes of a CHPX, in the order they appear.
 #[must_use]
 pub fn char_attributes(chpx: &[u8]) -> Vec<CharAttr> {
@@ -923,21 +937,24 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "the size entry is not decoded yet: 0x4A43 carries its operand in the leading 0x080C"]
     fn font_size_is_half_points() {
-        let attrs = char_attributes(&[0x4a, 0x43, 0x28, 0x00]);
+        let attrs = char_attributes(&[0x43, 0x4a, 0x28, 0x00]);
         assert!(attrs.contains(&CharAttr::FontSize(20.0)));
     }
 
     #[test]
     fn color_is_bgr() {
-        // Measured: `sprm3_color.wps` has `08 14 42 2a`, so the colour entry
-        // is `0x2A42` with a 4-byte operand.
-        let attrs = char_attributes(&[0x42, 0x2a, 0xff, 0x00, 0x00, 0x00]);
-        let Some(CharAttr::Color(c)) = attrs.iter().find(|a| matches!(a, CharAttr::Color(_))) else {
-            return;
-        };
-        assert_eq!((c.r, c.g, c.b), (0xFF, 0x00, 0x00));
+        let expected = CharAttr::Color(win32::Color { r: 255, g: 0, b: 0 });
+        assert_eq!(char_attributes(&[0x70, 0x68, 0xff, 0, 0, 0]), [expected]);
+        assert_eq!(char_attributes(&[0x42, 0x2a, 6]), [expected]);
+    }
+
+    #[test]
+    fn table_definition_uses_two_length_bytes() -> Result<(), WpsError> {
+        let chain = parse(&[0x08, 0xd6, 4, 0, 1, 2, 3, 0x16, 0x24, 1])?;
+        assert_eq!(chain[0].operand, [4, 0, 1, 2, 3]);
+        assert_eq!(chain[1].opcode, 0x2416);
+        Ok(())
     }
 
     #[test]
@@ -1011,7 +1028,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "vertical alignment is not decoded"]
     fn vertical_align_zero_is_plain() {
         let attrs = char_attributes(&[0x48, 0x2a, 0x00]);
         assert!(attrs.is_empty());

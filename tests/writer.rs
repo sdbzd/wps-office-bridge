@@ -1,0 +1,281 @@
+//! Self-contained compatibility fixtures independent of WPS_SAMPLES.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{Cursor, Write};
+
+use wpsio::container::{Container, locate_stream};
+use wpsio::fkp::{FkpEntry, build_plcf_bte};
+use wpsio::{Clx, Piece, WriterSource, Zip, ZipEntry};
+
+fn u16_at(bytes: &mut [u8], at: usize, value: u16) {
+    bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn u32_at(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn fixture(version: cfb::Version) -> Vec<u8> {
+    let mut word = vec![0; 6144];
+    u16_at(&mut word, 0, 0xa5ec);
+    u16_at(&mut word, 2, 0xc1);
+    u16_at(&mut word, 0x0a, 0x0201); // fDot and 1Table
+    u32_at(&mut word, 0x18, 0x800);
+    u32_at(&mut word, 0x1c, 0x901);
+    u16_at(&mut word, 0x20, 14);
+    u16_at(&mut word, 0x3e, 22);
+    u32_at(&mut word, 0x4c, 5);
+    u16_at(&mut word, 0x98, 93);
+    let mut table = Vec::new();
+    let mut block = |index: usize, bytes: &[u8]| {
+        u32_at(&mut word, 0x9a + index * 8, table.len() as u32);
+        u32_at(&mut word, 0x9e + index * 8, bytes.len() as u32);
+        table.extend_from_slice(bytes);
+    };
+
+    let mut style = vec![0; 20];
+    u16_at(&mut style, 0, 18);
+    u16_at(&mut style, 2, 2);
+    u16_at(&mut style, 4, 10);
+    style.extend_from_slice(&[0, 0]); // empty slot 0
+    let mut definition = vec![0; 10];
+    u16_at(&mut definition, 2, 0xfff1); // paragraph, no parent
+    u16_at(&mut definition, 4, 2);
+    definition.extend_from_slice(&1_u16.to_le_bytes());
+    definition.extend_from_slice(&('标' as u16).to_le_bytes());
+    definition.extend_from_slice(&[0, 0, 2, 0, 1, 0, 3, 0, 0x35, 0x08, 1]);
+    style.extend_from_slice(&(definition.len() as u16).to_le_bytes());
+    style.extend_from_slice(&definition);
+    block(1, &style);
+
+    for (index, pn) in [(12, 8), (13, 9)] {
+        block(
+            index,
+            &build_plcf_bte(&[FkpEntry {
+                fc_start: 0x800,
+                fc_end: 0x901,
+                pn,
+            }]),
+        );
+    }
+    let clx = Clx {
+        prcs: vec![],
+        pieces: vec![
+            Piece {
+                cp_start: 0,
+                cp_end: 1,
+                fc: 0x1200,
+                compressed: true,
+            },
+            Piece {
+                cp_start: 1,
+                cp_end: 2,
+                fc: 0x800,
+                compressed: false,
+            },
+            Piece {
+                cp_start: 2,
+                cp_end: 5,
+                fc: 0x820,
+                compressed: false,
+            },
+        ],
+    };
+    block(33, &clx.to_bytes());
+
+    word[0x900] = 0x80; // compressed Euro sign
+    let encoded: Vec<_> = "😀好\r".encode_utf16().collect();
+    u16_at(&mut word, 0x800, encoded[0]);
+    for (index, unit) in encoded[1..].iter().enumerate() {
+        u16_at(&mut word, 0x820 + index * 2, *unit);
+    }
+
+    for pn in [8, 9] {
+        let page = &mut word[pn * 512..(pn + 1) * 512];
+        u32_at(page, 0, 0x800);
+        u32_at(page, 4, 0x901);
+        page[8] = 250;
+        page[511] = 1;
+        if pn == 8 {
+            page[500..504].copy_from_slice(&[3, 0x35, 0x08, 1]); // bold
+        } else {
+            page[500..506].copy_from_slice(&[3, 1, 0, 0x03, 0x24, 1]); // style + alignment
+        }
+    }
+
+    let mut cf = cfb::CompoundFile::create_with_version(version, Cursor::new(Vec::new())).unwrap();
+    cf.create_storage("/ObjectPool").unwrap();
+    for (name, bytes) in [
+        ("/WordDocument", word.as_slice()),
+        ("/1Table", table.as_slice()),
+        ("/ObjectPool/WordDocument", b"nested document"),
+        ("/WpsCustomData", b"unknown WPS extension"),
+    ] {
+        let mut stream = cf.create_stream(name).unwrap();
+        stream.write_all(bytes).unwrap();
+        stream.flush().unwrap();
+    }
+    cf.flush().unwrap();
+    cf.into_inner().into_inner()
+}
+
+#[test]
+fn binary_writer_preserves_formatting_and_extensions_in_both_cfb_versions() {
+    for version in [cfb::Version::V3, cfb::Version::V4] {
+        let input = fixture(version);
+        let WriterSource::Binary(mut source) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("expected binary Writer");
+        };
+        assert_eq!(source.document().text, "€😀好\r");
+        assert_eq!(source.to_bytes().unwrap().as_ref(), input);
+
+        let format = source.document().formatting().unwrap();
+        assert_eq!(format.styles.as_ref().unwrap().styles[0].istd, 1);
+        assert_eq!(format.styles.as_ref().unwrap().styles[0].name, "标");
+        assert_eq!(
+            format.styles.as_ref().unwrap().styles[0].grupe[0].opcode,
+            0x0835
+        );
+        let ranges: Vec<_> = format.characters.iter().map(|run| run.cp.clone()).collect();
+        assert_eq!(ranges, [0..1, 1..2, 2..5]);
+        assert!(format.paragraphs.iter().all(|run| run.record.istd == 1));
+
+        assert!(source.replace_text_range(0..1, "字").is_err()); // compressed piece
+        assert!(source.replace_text_range(1..2, "X").is_err()); // half a surrogate pair
+        assert!(source.replace_text_range(4..5, "!").is_err()); // paragraph mark
+        assert_eq!(source.to_bytes().unwrap().as_ref(), input);
+
+        source.replace_text_range(0..4, "£😃新").unwrap();
+        let output = source.to_bytes().unwrap();
+        let WriterSource::Binary(reopened) = WriterSource::from_bytes(&output).unwrap() else {
+            panic!("expected binary Writer");
+        };
+        assert_eq!(reopened.document().text, "£😃新\r");
+        assert_eq!(reopened.document().formatting().unwrap(), format);
+        assert_eq!(output.len(), input.len());
+
+        let slots = locate_stream(&input, "WordDocument").unwrap();
+        let sector_size = match version {
+            cfb::Version::V3 => 512,
+            cfb::Version::V4 => 4096,
+        };
+        let file_offset = |fc: usize| slots[fc / sector_size] + fc % sector_size;
+        let actual: Vec<_> = input
+            .iter()
+            .zip(output.iter())
+            .enumerate()
+            .filter_map(|(i, (old, new))| (old != new).then_some(i))
+            .collect();
+        let mut expected = [
+            file_offset(0x820),
+            file_offset(0x822),
+            file_offset(0x823),
+            file_offset(0x900),
+        ];
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn nested_stream_edits_are_exact_and_failures_leave_the_image_unchanged() {
+    let original = fixture(cfb::Version::V4);
+    let mut container = Container::from_bytes(&original).unwrap();
+    container.set("ObjectPool/WordDocument", b"Nested document".to_vec());
+    let mut output = original.clone();
+    container.apply_in_place(&mut output).unwrap();
+    let expected = locate_stream(&original, "ObjectPool/WordDocument").unwrap()[0];
+    assert_eq!(output[expected], b'N');
+    output[expected] = original[expected];
+    assert_eq!(output, original);
+
+    container.set("WpsCustomData", Vec::new());
+    assert!(container.apply_in_place(&mut output).is_err());
+    assert_eq!(output, original);
+
+    let rebuilt = Container::from_bytes(&original)
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    let reopened = Container::from_bytes(&rebuilt).unwrap();
+    assert_eq!(
+        reopened.require("ObjectPool/WordDocument").unwrap(),
+        b"nested document"
+    );
+}
+
+#[test]
+fn ooxml_template_routes_by_manifest_and_keeps_original_package() {
+    let content = r#"<?xml version="1.0" encoding="UTF-16"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/custom/main.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml"/></Types>"#;
+    let xml = [
+        vec![0xff, 0xfe],
+        content.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+    ]
+    .concat();
+    let zip = Zip {
+        entries: [
+            ("[Content_Types].xml", xml),
+            ("custom/main.xml", b"<document/>".to_vec()),
+            ("word/styles.xml", b"<styles/>".to_vec()),
+            ("wps/unknown.bin", vec![1, 2, 3]),
+        ]
+        .into_iter()
+        .map(|(name, bytes)| ZipEntry {
+            name: name.into(),
+            bytes,
+            directory: false,
+        })
+        .collect(),
+    };
+    let bytes = zip.to_bytes();
+    let source = WriterSource::from_bytes(&bytes).unwrap();
+    assert_eq!(source.format().extension(), "wptx");
+    let WriterSource::Ooxml { package, .. } = source else {
+        panic!("expected OOXML Writer");
+    };
+    assert_eq!(package.as_ptr(), bytes.as_ptr());
+    assert_eq!(package, bytes);
+}
+
+#[test]
+fn cfb_v3_patches_a_stream_using_chained_difat() {
+    let mut cf =
+        cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new())).unwrap();
+    {
+        let mut stream = cf.create_stream("/Large").unwrap();
+        stream.write_all(&vec![0x41; 8 * 1024 * 1024]).unwrap();
+        stream.flush().unwrap();
+    }
+    let original = cf.into_inner().into_inner();
+    assert_ne!(&original[0x48..0x4c], &[0; 4]);
+
+    let mut patch = Container::from_bytes(&original).unwrap();
+    patch.streams[0].bytes[8 * 1024 * 1024 - 1] = 0x42;
+    let mut output = original.clone();
+    patch.apply_in_place(&mut output).unwrap();
+    assert_eq!(
+        original.iter().zip(&output).filter(|(a, b)| a != b).count(),
+        1
+    );
+    assert_eq!(Container::from_bytes(&output).unwrap(), patch);
+}
+
+#[test]
+fn paragraph_properties_resolve_the_data_stream_payload() {
+    let original = fixture(cfb::Version::V3);
+    let mut container = Container::from_bytes(&original).unwrap();
+    container.set("Data", vec![0, 0, 3, 0, 0x16, 0x24, 1]);
+    let document = wpsio::WpsDocument::from_container(container).unwrap();
+    let mut run = wpsio::PapxRun {
+        fc_start: 0,
+        fc_end: 1,
+        istd: 1,
+        papx: vec![0x46, 0x66, 2, 0, 0, 0],
+    };
+    assert_eq!(
+        document.paragraph_properties(&run).unwrap().as_ref(),
+        [0x16, 0x24, 1]
+    );
+    run.papx[2] = 100;
+    assert!(document.paragraph_properties(&run).is_err());
+}
