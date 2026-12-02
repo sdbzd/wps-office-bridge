@@ -34,7 +34,7 @@ match WriterSource::from_bytes(&input)? {
 |---|---|
 | `WriterSource` / `BinaryWriter` | 根据内容分流，提供 OOXML 原包与二进制保真编辑 |
 | `Formatting` | 二进制样式、字体、字符与段落的 UTF-16 区间 |
-| `OoxmlWriter` | 现有 OOXML 部件的保真读写和局部 XML 编辑 |
+| `OoxmlWriter` | OOXML 部件的保真读写、局部 XML 编辑和关联部件增删 |
 | `SectionLayout` / `TableRowProperties` | 二进制分节和表行的直接属性 |
 | `WpsDocument` | 低层二进制接口 |
 | `WpsDocument::set_text_in_place` | **L3 等长替换**，只改文本字节，结构全保留 |

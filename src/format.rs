@@ -252,7 +252,7 @@ pub(crate) fn xml_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, WpsErr
         .map_err(|_| bad_encoding().into())
 }
 
-fn ooxml_kind(content_type: &str) -> Option<(App, bool)> {
+pub(crate) fn ooxml_kind(content_type: &str) -> Option<(App, bool)> {
     let tail = content_type.strip_suffix(".main+xml")?;
     if let Some(tail) = tail.strip_prefix("application/vnd.openxmlformats-officedocument.") {
         return match tail {

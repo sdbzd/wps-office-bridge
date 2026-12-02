@@ -121,57 +121,13 @@ impl Zip {
         let mut out = Vec::new();
         let mut central = Vec::new();
         for entry in &self.entries {
-            let name = entry.name.as_bytes();
-            let crc = crc32(&entry.bytes);
-            let uncompressed = entry.bytes.len() as u32;
-            let (method, payload) = if entry.directory || entry.bytes.is_empty() {
-                (0u16, entry.bytes.clone())
-            } else {
-                let deflated = miniz_oxide::deflate::compress_to_vec(&entry.bytes, 6);
-                // Stored is smaller when the data does not compress; keep
-                // whichever is shorter so the archive stays small.
-                if deflated.len() < entry.bytes.len() {
-                    (8u16, deflated)
-                } else {
-                    (0u16, entry.bytes.clone())
-                }
-            };
-            let compressed = payload.len() as u32;
-            let offset = out.len() as u32;
-            // Local file header, no extra field.
-            out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
-            out.extend_from_slice(&20u16.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes()); // flags
-            out.extend_from_slice(&method.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes()); // time
-            out.extend_from_slice(&0u16.to_le_bytes()); // date
-            out.extend_from_slice(&crc.to_le_bytes());
-            out.extend_from_slice(&compressed.to_le_bytes());
-            out.extend_from_slice(&uncompressed.to_le_bytes());
-            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(name);
-            out.extend_from_slice(&payload);
-
-            // Central directory entry.
-            central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
-            central.extend_from_slice(&20u16.to_le_bytes());
-            central.extend_from_slice(&20u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes()); // flags
-            central.extend_from_slice(&method.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes()); // time
-            central.extend_from_slice(&0u16.to_le_bytes()); // date
-            central.extend_from_slice(&crc.to_le_bytes());
-            central.extend_from_slice(&compressed.to_le_bytes());
-            central.extend_from_slice(&uncompressed.to_le_bytes());
-            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u16.to_le_bytes());
-            central.extend_from_slice(&0u32.to_le_bytes());
-            central.extend_from_slice(&offset.to_le_bytes());
-            central.extend_from_slice(name);
+            append_zip_entry(
+                &mut out,
+                &mut central,
+                &entry.name,
+                &entry.bytes,
+                entry.directory,
+            );
         }
         let central_offset = out.len() as u32;
         let central_size = central.len() as u32;
@@ -187,6 +143,67 @@ impl Zip {
         out.extend_from_slice(&0u16.to_le_bytes());
         out
     }
+}
+
+/// Append an entry using the crate's classic ZIP encoding.
+pub(crate) fn append_zip_entry(
+    out: &mut Vec<u8>,
+    central: &mut Vec<u8>,
+    name: &str,
+    bytes: &[u8],
+    directory: bool,
+) {
+    let name = name.as_bytes();
+    let crc = crc32(bytes);
+    let uncompressed = bytes.len() as u32;
+    let (method, payload) = if directory || bytes.is_empty() {
+        (0u16, std::borrow::Cow::Borrowed(bytes))
+    } else {
+        let deflated = miniz_oxide::deflate::compress_to_vec(bytes, 6);
+        // Stored is smaller when the data does not compress; keep
+        // whichever is shorter so the archive stays small.
+        if deflated.len() < bytes.len() {
+            (8u16, std::borrow::Cow::Owned(deflated))
+        } else {
+            (0u16, std::borrow::Cow::Borrowed(bytes))
+        }
+    };
+    let compressed = payload.len() as u32;
+    let offset = out.len() as u32;
+    // Local file header, no extra field.
+    out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // flags
+    out.extend_from_slice(&method.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // time
+    out.extend_from_slice(&0u16.to_le_bytes()); // date
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&compressed.to_le_bytes());
+    out.extend_from_slice(&uncompressed.to_le_bytes());
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(name);
+    out.extend_from_slice(&payload);
+
+    // Central directory entry.
+    central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+    central.extend_from_slice(&20u16.to_le_bytes());
+    central.extend_from_slice(&20u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes()); // flags
+    central.extend_from_slice(&method.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes()); // time
+    central.extend_from_slice(&0u16.to_le_bytes()); // date
+    central.extend_from_slice(&crc.to_le_bytes());
+    central.extend_from_slice(&compressed.to_le_bytes());
+    central.extend_from_slice(&uncompressed.to_le_bytes());
+    central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u32.to_le_bytes());
+    central.extend_from_slice(&offset.to_le_bytes());
+    central.extend_from_slice(name);
 }
 
 /// CRC-32 (the ZIP polynomial), for the rebuilt archive's headers.

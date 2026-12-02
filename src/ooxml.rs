@@ -1,8 +1,13 @@
 //! Updates to an OOXML Writer package without re-encoding unrelated entries.
 
-use std::{borrow::Cow, collections::HashMap, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    sync::Arc,
+};
 
-use crate::dps::{crc32, find_eocd, inflate, read_u16, read_u32};
+use crate::dps::{append_zip_entry, crc32, find_eocd, inflate, read_u16, read_u32};
 use crate::format::xml_text;
 use crate::{App, Payload, WpsError, WpsFormatError, identify};
 
@@ -13,7 +18,13 @@ struct Part<'a> {
     data_start: usize,
 }
 
-/// An OOXML Writer package with its original entries and pending replacements.
+#[derive(Debug, Clone)]
+pub(crate) enum PartChange {
+    Put(Arc<[u8]>),
+    Remove,
+}
+
+/// An OOXML Writer package with its original entries and pending changes.
 ///
 /// Part names are package paths such as `word/styles.xml`, without a leading
 /// slash. Custom paths are available through [`Self::part_names`].
@@ -24,7 +35,7 @@ pub struct OoxmlWriter<'a> {
     parts: Vec<(&'a str, Part<'a>)>,
     names: HashMap<&'a str, usize>,
     local_order: Vec<usize>,
-    changes: HashMap<usize, Vec<u8>>,
+    pub(crate) changes: BTreeMap<String, PartChange>,
 }
 
 impl<'a> OoxmlWriter<'a> {
@@ -141,13 +152,21 @@ impl<'a> OoxmlWriter<'a> {
             parts,
             names,
             local_order,
-            changes: HashMap::new(),
+            changes: BTreeMap::new(),
         })
     }
 
-    /// Names of the original package entries in central-directory order.
-    pub fn part_names(&self) -> impl Iterator<Item = &'a str> + '_ {
-        self.parts.iter().map(|(name, _)| *name)
+    /// Names in package order, followed by additions in lexical order.
+    pub fn part_names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.parts
+            .iter()
+            .filter_map(|(name, _)| {
+                (!matches!(self.changes.get(*name), Some(PartChange::Remove))).then_some(*name)
+            })
+            .chain(self.changes.iter().filter_map(|(name, change)| {
+                (matches!(change, PartChange::Put(_)) && !self.names.contains_key(name.as_str()))
+                    .then_some(name.as_str())
+            }))
     }
 
     /// Read a part's current bytes, decompressing only that part if necessary.
@@ -157,11 +176,11 @@ impl<'a> OoxmlWriter<'a> {
     /// Returns an error for a missing part, an unsupported compression method,
     /// encryption or a size/checksum discrepancy.
     pub fn read_part(&self, name: &str) -> Result<Cow<'_, [u8]>, WpsError> {
-        let index = self.index(name)?;
-        if let Some(updated) = self.changes.get(&index) {
-            return Ok(Cow::Borrowed(updated));
+        match self.changes.get(name) {
+            Some(PartChange::Put(updated)) => Ok(Cow::Borrowed(updated)),
+            Some(PartChange::Remove) => Err(WpsFormatError::MissingStream(name.into()).into()),
+            None => self.read_original(name),
         }
-        self.read_original(index)
     }
 
     /// Replace the payload of an existing part. The caller supplies its format.
@@ -171,23 +190,72 @@ impl<'a> OoxmlWriter<'a> {
     /// Returns an error for signed packages, missing parts, directory entries,
     /// or a target that cannot be read and verified.
     pub fn replace_part(&mut self, name: &str, payload: Vec<u8>) -> Result<(), WpsError> {
-        let index = self.index(name)?;
         if name.ends_with('/') {
             return Err(WpsError::Write("cannot replace a directory entry".into()));
         }
-        if self.read_original(index)?.as_ref() == payload {
-            self.changes.remove(&index);
+        if self.read_part(name)?.as_ref() == payload {
             return Ok(());
         }
-        let manifest = self.read_original(self.index("[Content_Types].xml")?)?;
-        if xml_text(&manifest)?.contains("openxmlformats-package.digital-signature") {
+        self.require_unsigned()?;
+        self.stage_part(name, payload)
+    }
+
+    pub(crate) fn require_unsigned(&self) -> Result<(), WpsError> {
+        const SIGNATURE: &str = "openxmlformats-package.digital-signature";
+        let manifest = self.read_original("[Content_Types].xml")?;
+        let signed_manifest = xml_text(&manifest)?
+            .to_ascii_lowercase()
+            .contains(SIGNATURE);
+        let mut signed_relationships = false;
+        for name in self
+            .names
+            .keys()
+            .filter(|name| name.eq_ignore_ascii_case("_rels/.rels"))
+        {
+            if xml_text(&self.read_original(name)?)?
+                .contains("/relationships/digital-signature/origin")
+            {
+                signed_relationships = true;
+                break;
+            }
+        }
+        if signed_manifest || signed_relationships {
             return Err(WpsError::Write(
                 "editing would invalidate the OOXML signature".into(),
             ));
         }
-        let _ = classic_size(payload.len())?;
-        self.changes.insert(index, payload);
         Ok(())
+    }
+
+    pub(crate) fn stage_part(&mut self, name: &str, payload: Vec<u8>) -> Result<(), WpsError> {
+        let _ = classic_size(payload.len())?;
+        if self.names.contains_key(name) && self.read_original(name)?.as_ref() == payload {
+            self.changes.remove(name);
+        } else {
+            self.changes
+                .insert(name.into(), PartChange::Put(payload.into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn stage_removal(&mut self, name: &str) {
+        if self.names.contains_key(name) {
+            self.changes.insert(name.into(), PartChange::Remove);
+        } else {
+            self.changes.remove(name);
+        }
+    }
+
+    pub(crate) fn exists(&self, name: &str) -> bool {
+        match self.changes.get(name) {
+            Some(PartChange::Put(_)) => true,
+            Some(PartChange::Remove) => false,
+            None => self.names.contains_key(name),
+        }
+    }
+
+    pub(crate) fn has_original(&self, name: &str) -> bool {
+        self.names.contains_key(name)
     }
 
     /// Select one XML element using its parsed namespace, name and context,
@@ -225,25 +293,7 @@ impl<'a> OoxmlWriter<'a> {
         let mut updated = source.into_owned();
         updated.replace_range(range, &replacement);
         roxmltree::Document::parse(&updated).map_err(xml_error)?;
-        let payload = if original.starts_with(&[0xff, 0xfe]) || original.starts_with(&[0xfe, 0xff])
-        {
-            let mut payload = original[..2].to_vec();
-            let big_endian = original[0] == 0xfe;
-            for unit in updated.encode_utf16() {
-                let bytes = if big_endian {
-                    unit.to_be_bytes()
-                } else {
-                    unit.to_le_bytes()
-                };
-                payload.extend_from_slice(&bytes);
-            }
-            payload
-        } else if original.starts_with(&[0xef, 0xbb, 0xbf]) {
-            [&original[..3], updated.as_bytes()].concat()
-        } else {
-            updated.into_bytes()
-        };
-        self.replace_part(part, payload)
+        self.replace_part(part, encode_xml(&original, updated))
     }
 
     /// Export the package, copying untouched local records verbatim.
@@ -266,10 +316,15 @@ impl<'a> OoxmlWriter<'a> {
             .map(|(_, part)| part.central.to_vec())
             .collect();
         for &index in &self.local_order {
-            let part = &self.parts[index].1;
+            let (name, part) = &self.parts[index];
+            let change = self.changes.get(*name);
+            if matches!(change, Some(PartChange::Remove)) {
+                central[index].clear();
+                continue;
+            }
             let record = &mut central[index];
             set_u32(record, 42, classic_size(output.len())?);
-            if let Some(payload) = self.changes.get(&index) {
+            if let Some(PartChange::Put(payload)) = change {
                 let mut header = self.input[part.local.start..part.data_start].to_vec();
                 let flags = read_u16(record, 8)? & !8; // sizes now in the header
                 record[8..10].copy_from_slice(&flags.to_le_bytes());
@@ -293,29 +348,44 @@ impl<'a> OoxmlWriter<'a> {
                 output.extend_from_slice(&self.input[part.local.clone()]);
             }
         }
+        let mut added_central = Vec::new();
+        for (name, change) in &self.changes {
+            if self.names.contains_key(name.as_str()) {
+                continue;
+            }
+            if let PartChange::Put(payload) = change {
+                let _ = classic_size(output.len())?;
+                append_zip_entry(&mut output, &mut added_central, name, payload, false);
+            }
+        }
         let directory_at = classic_size(output.len())?;
         for record in central {
             output.extend(record);
         }
+        output.extend(added_central);
         let size = classic_size(output.len())? - directory_at;
         let mut eocd = self.input[self.eocd..].to_vec();
+        let count = u16::try_from(self.part_names().count())
+            .ok()
+            .filter(|&n| n < u16::MAX)
+            .ok_or_else(|| WpsError::Write("export would require ZIP64".into()))?;
+        eocd[8..10].copy_from_slice(&count.to_le_bytes());
+        eocd[10..12].copy_from_slice(&count.to_le_bytes());
         set_u32(&mut eocd, 12, size);
         set_u32(&mut eocd, 16, directory_at);
         output.extend(eocd);
         Ok(Cow::Owned(output))
     }
 
-    fn index(&self, name: &str) -> Result<usize, WpsError> {
-        self.names
+    fn read_original(&self, name: &str) -> Result<Cow<'a, [u8]>, WpsError> {
+        let index = self
+            .names
             .get(name)
             .copied()
-            .ok_or_else(|| WpsFormatError::MissingStream(name.into()).into())
-    }
-
-    fn read_original(&self, index: usize) -> Result<Cow<'a, [u8]>, WpsError> {
-        let (name, part) = &self.parts[index];
+            .ok_or_else(|| WpsFormatError::MissingStream(name.into()))?;
+        let part = &self.parts[index].1;
         if read_u16(part.central, 8)? & 1 != 0 {
-            return Err(WpsError::Encrypted((*name).into()));
+            return Err(WpsError::Encrypted(name.into()));
         }
         let compressed = read_u32(part.central, 20)? as usize;
         let size = read_u32(part.central, 24)? as usize;
@@ -334,6 +404,26 @@ impl<'a> OoxmlWriter<'a> {
             return Err(WpsFormatError::Inconsistent(format!("CRC mismatch for {name}")).into());
         }
         Ok(payload)
+    }
+}
+
+pub(crate) fn encode_xml(original: &[u8], updated: String) -> Vec<u8> {
+    if original.starts_with(&[0xff, 0xfe]) || original.starts_with(&[0xfe, 0xff]) {
+        let mut payload = original[..2].to_vec();
+        let big_endian = original[0] == 0xfe;
+        for unit in updated.encode_utf16() {
+            let bytes = if big_endian {
+                unit.to_be_bytes()
+            } else {
+                unit.to_le_bytes()
+            };
+            payload.extend_from_slice(&bytes);
+        }
+        payload
+    } else if original.starts_with(&[0xef, 0xbb, 0xbf]) {
+        [&original[..3], updated.as_bytes()].concat()
+    } else {
+        updated.into_bytes()
     }
 }
 
