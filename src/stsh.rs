@@ -119,6 +119,32 @@ impl StyleSheet {
         self.styles.iter().find(|style| style.istd == istd)
     }
 
+    /// Resolve explicitly stored base-style links in base-to-derived order.
+    ///
+    /// The chain retains all original modifiers. Their application order
+    /// relative to direct formatting depends on the document context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a missing style or a cycle in the base links.
+    pub fn inheritance_chain(&self, istd: u16) -> Result<Vec<&Std>, WpsError> {
+        let mut ids = std::collections::HashSet::new();
+        let mut chain = Vec::new();
+        let mut next = Some(istd);
+        while let Some(id) = next.filter(|&id| id != 0x0fff) {
+            if !ids.insert(id) {
+                return Err(WpsFormatError::Inconsistent(format!("style inheritance cycle at {id}")).into());
+            }
+            let style = self.style_by_id(id).ok_or_else(|| {
+                WpsFormatError::Inconsistent(format!("undefined style index {id}"))
+            })?;
+            chain.push(style);
+            next = style.istd_base;
+        }
+        chain.reverse();
+        Ok(chain)
+    }
+
     /// The style with this name, if the sheet has one.
     #[must_use]
     pub fn style(&self, name: &str) -> Option<&Std> {

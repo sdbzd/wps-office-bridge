@@ -190,7 +190,7 @@ impl Zip {
 }
 
 /// CRC-32 (the ZIP polynomial), for the rebuilt archive's headers.
-fn crc32(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &byte in bytes {
         crc ^= byte as u32;
@@ -353,7 +353,7 @@ impl Zip {
 }
 
 /// Find the end-of-central-directory record.
-fn find_eocd(bytes: &[u8]) -> Option<usize> {
+pub(crate) fn find_eocd(bytes: &[u8]) -> Option<usize> {
     let magic = [0x50, 0x4B, 0x05, 0x06];
     let from = bytes.len().saturating_sub(0xFFFF + 22);
     (from..=bytes.len().saturating_sub(4)).rev().find(|&at| {
@@ -383,7 +383,7 @@ fn local_payload(bytes: &[u8], local_offset: usize, compressed: usize) -> Result
 /// `expected` is the central directory's uncompressed size; the output must
 /// match it exactly, so a truncated or corrupt stream is reported rather
 /// than silently accepted.
-fn inflate(payload: &[u8], expected: usize) -> Result<Vec<u8>, WpsError> {
+pub(crate) fn inflate(payload: &[u8], expected: usize) -> Result<Vec<u8>, WpsError> {
     let out = miniz_oxide::inflate::decompress_to_vec_with_limit(payload, expected)
         .map_err(|e| WpsError::Unsupported(format!("ZIP deflate: {e:?}")))?;
     if out.len() != expected {
@@ -395,7 +395,7 @@ fn inflate(payload: &[u8], expected: usize) -> Result<Vec<u8>, WpsError> {
     Ok(out)
 }
 
-fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, WpsError> {
+pub(crate) fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, WpsError> {
     let end = offset
         .checked_add(2)
         .ok_or_else(|| WpsFormatError::Truncated("ZIP".into()))?;
@@ -405,7 +405,7 @@ fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, WpsError> {
     Ok(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
-fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, WpsError> {
+pub(crate) fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, WpsError> {
     let end = offset
         .checked_add(4)
         .ok_or_else(|| WpsFormatError::Truncated("ZIP".into()))?;

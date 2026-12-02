@@ -1,0 +1,228 @@
+//! Table row layout carried by binary paragraph formatting.
+
+use crate::{FormatRun, PapxRun, Sprm, WpsDocument, WpsError, WpsFormatError, sprm};
+
+/// Direct row properties as stored in a binary document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableRowProperties {
+    /// Horizontal depth in the table hierarchy, starting at 1.
+    pub depth: u32,
+    /// Logical column boundaries in twips from the initial TDefTable.
+    pub column_boundaries: Option<Vec<i16>>,
+    /// Explicit header-row value when present.
+    pub repeat_header: Option<bool>,
+    /// Explicit keep-row-together value when present.
+    pub cannot_split: Option<bool>,
+    /// Direct row height in twips. Negative values represent exact heights.
+    pub height: Option<i16>,
+    /// Original property modifiers, including later overrides and extensions.
+    pub modifiers: Vec<Sprm>,
+}
+
+impl WpsDocument {
+    /// Read table rows whose format and text both identify a row terminator.
+    ///
+    /// Each CP range describes the row terminator run, which can be used to
+    /// locate the editable inline properties. The range can be shorter than
+    /// the row's text. All stories are included.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unreadable PAPX or malformed row definition.
+    pub fn table_rows(&self) -> Result<Vec<FormatRun<TableRowProperties>>, WpsError> {
+        let units: Vec<_> = self.text.encode_utf16().collect();
+        let mut rows = Vec::new();
+        for run in self.paragraph_runs()? {
+            let marker = units.get(run.cp.end.saturating_sub(1) as usize);
+            if matches!(marker, Some(7 | 13))
+                && let Some(record) = self.table_row_properties(&run.record)?
+                && (marker == Some(&7) || record.depth > 1)
+            {
+                rows.push(FormatRun { cp: run.cp, record });
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Read the initial layout and direct modifiers of a table row terminator.
+    ///
+    /// Use the PAPX records provided by [`Self::formatting`]. Returns `None`
+    /// for ordinary paragraphs and cell terminators. Conditional table
+    /// styles and later column operations are represented by their source
+    /// modifiers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unreadable external PAPX or malformed row
+    /// geometry.
+    pub fn table_row_properties(
+        &self,
+        run: &PapxRun,
+    ) -> Result<Option<TableRowProperties>, WpsError> {
+        let properties = self.paragraph_properties(run)?;
+        let modifiers = sprm::parse(&properties)?;
+        let value = |opcode| {
+            modifiers
+                .iter()
+                .rev()
+                .find(|entry| entry.opcode == opcode)
+                .map(|entry| entry.operand.as_slice())
+        };
+        let boolean = |opcode| {
+            value(opcode)
+                .and_then(|bytes| bytes.first())
+                .and_then(|value| match value {
+                    0 => Some(false),
+                    1 => Some(true),
+                    _ => None,
+                })
+        };
+        let inner = boolean(0x244c) == Some(true);
+        if !inner && boolean(0x2417) != Some(true) {
+            return Ok(None);
+        }
+        let depth = value(0x6649)
+            .and_then(|bytes| bytes.first_chunk::<4>())
+            .copied()
+            .map(u32::from_le_bytes)
+            .filter(|&value| value != 0)
+            .unwrap_or(if inner { 2 } else { 1 });
+        let height = value(0x9407)
+            .and_then(|bytes| bytes.first_chunk::<2>())
+            .copied()
+            .map(i16::from_le_bytes);
+        let column_boundaries = value(0xd608).map(column_boundaries).transpose()?;
+        Ok(Some(TableRowProperties {
+            depth,
+            column_boundaries,
+            repeat_header: boolean(0x3404),
+            cannot_split: boolean(0x3466).or_else(|| boolean(0x3403)),
+            height,
+            modifiers,
+        }))
+    }
+}
+
+fn column_boundaries(operand: &[u8]) -> Result<Vec<i16>, WpsError> {
+    let Some(&count) = operand.get(2).filter(|&&value| value <= 63) else {
+        return Err(WpsFormatError::Inconsistent("invalid TDefTable column count".into()).into());
+    };
+    let bytes = operand
+        .get(3..3 + (usize::from(count) + 1) * 2)
+        .ok_or_else(|| WpsFormatError::Truncated("TDefTable column edges".into()))?;
+    let values: Vec<_> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(i16::from_le_bytes)
+        .collect();
+    if values.windows(2).any(|pair| pair[0] > pair[1]) {
+        return Err(WpsFormatError::Inconsistent("unordered TDefTable column edges".into()).into());
+    }
+    Ok(values)
+}
+
+impl WpsDocument {
+    pub(crate) fn replace_row_operand(
+        &mut self,
+        cp: u32,
+        opcode: u16,
+        operand: &[u8],
+    ) -> Result<(), WpsError> {
+        let valid = match opcode {
+            0x3403 | 0x3404 | 0x3466 => matches!(operand, [0 | 1]),
+            0x9407 => operand.len() == 2,
+            _ => false,
+        };
+        if !valid {
+            return Err(WpsError::Write(
+                "invalid or unsupported table row operand".into(),
+            ));
+        }
+        let piece = self
+            .clx
+            .pieces
+            .iter()
+            .find(|piece| (piece.cp_start..piece.cp_end).contains(&cp))
+            .ok_or_else(|| WpsError::Write("table row CP outside piece table".into()))?;
+        let width = if piece.compressed { 1 } else { 2 };
+        let fc = piece.byte_offset() as u64 + u64::from(cp - piece.cp_start) * width;
+        let fc = u32::try_from(fc).map_err(|_| WpsError::Write("table row FC overflow".into()))?;
+
+        use crate::fkp::{self, FKP_PAGE_SIZE};
+        let block = self
+            .table_block(fkp::RGFCLCB_PLCF_BTE_PAPX)?
+            .ok_or_else(|| WpsError::Write("missing PAPX index".into()))?;
+        let entries = fkp::parse_plcf_bte(block)?;
+        let mut matching = entries
+            .iter()
+            .filter(|entry| (entry.fc_start..entry.fc_end).contains(&fc));
+        let entry = matching
+            .next()
+            .ok_or_else(|| WpsError::Write("CP has no PAPX page".into()))?;
+        if matching.next().is_some()
+            || entries.iter().filter(|item| item.pn == entry.pn).count() != 1
+        {
+            return Err(WpsError::Write(
+                "PAPX index has overlapping or shared entries".into(),
+            ));
+        }
+        let word = self
+            .container
+            .require(crate::container::STREAM_WORD_DOCUMENT)?;
+        let page = fkp::fkp_page(word, entry.pn)?;
+        let runs = fkp::parse_papx_fkp_page(page)?;
+        let mut matching = runs
+            .iter()
+            .enumerate()
+            .filter(|(_, run)| (run.fc_start..run.fc_end).contains(&fc));
+        let (index, run) = matching
+            .next()
+            .ok_or_else(|| WpsError::Write("CP has no PAPX run".into()))?;
+        if matching.next().is_some() {
+            return Err(WpsError::Write("CP has overlapping PAPX runs".into()));
+        }
+        let (record_start, payload) = fkp::papx_payload(page, index)
+            .ok_or_else(|| WpsError::Write("PAPX has no inline properties".into()))?;
+        for other in (0..runs.len()).filter(|&other| other != index) {
+            if let Some((start, range)) = fkp::papx_payload(page, other)
+                && start < payload.end
+                && record_start < range.end
+            {
+                return Err(WpsError::Write("shared inline PAPX properties".into()));
+            }
+        }
+        if matches!(
+            run.papx.first_chunk::<2>().copied().map(u16::from_le_bytes),
+            Some(0x6645 | 0x6646 | 0x646b)
+        ) {
+            return Err(WpsError::Write(
+                "editing external table modifiers is unsupported".into(),
+            ));
+        }
+        let properties = self
+            .table_row_properties(run)?
+            .ok_or_else(|| WpsError::Write("selected PAPX is not a table row".into()))?;
+        let mut at = payload.start;
+        let mut found = None;
+        for entry in properties.modifiers {
+            if entry.opcode == opcode
+                && (entry.operand.len() != operand.len() || found.replace(at + 2).is_some())
+            {
+                return Err(WpsError::Write(
+                    "table modifier is incomplete or repeated".into(),
+                ));
+            }
+            at += 2 + entry.operand.len();
+        }
+        let at = found
+            .ok_or_else(|| WpsError::Write(format!("table modifier {opcode:#06x} is absent")))?;
+        let at = entry.pn as usize * FKP_PAGE_SIZE + at;
+        let mut edited = word.to_vec();
+        edited[at..at + operand.len()].copy_from_slice(operand);
+        self.container
+            .set(crate::container::STREAM_WORD_DOCUMENT, edited);
+        Ok(())
+    }
+}

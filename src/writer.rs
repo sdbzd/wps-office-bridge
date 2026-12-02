@@ -77,7 +77,92 @@ impl BinaryWriter<'_> {
         self.document.replace_text_range(range, replacement)
     }
 
-    /// Export using the original CFB image. Only the text stream needs patching.
+    /// Replace a fixed-width modifier already stored in a standard MS-DOC section.
+    ///
+    /// See [`WpsDocument::layout_sections`] for the indexed section records
+    /// and the original operands. Page dimensions and horizontal margins use
+    /// little-endian twips, for example opcode `0xB021` for the left margin.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for absent, ambiguous or nonstandard records and
+    /// when the supplied operand does not match the fixed width.
+    pub fn replace_section_operand(
+        &mut self,
+        index: usize,
+        opcode: u16,
+        operand: &[u8],
+    ) -> Result<(), WpsError> {
+        self.document
+            .replace_section_operand(index, opcode, operand)
+    }
+
+    /// Replace an existing inline table row setting in the PAPX containing `cp`.
+    ///
+    /// Accepts header repetition (`0x3404`), row splitting (`0x3403` or
+    /// `0x3466`) and row height (`0x9407`). Supply one byte for a boolean
+    /// or two little-endian signed bytes for a height in twips.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the row property is absent, external or shared,
+    /// the CP does not select a row terminator run, or the value is invalid.
+    pub fn replace_table_row_operand(
+        &mut self,
+        cp: u32,
+        opcode: u16,
+        operand: &[u8],
+    ) -> Result<(), WpsError> {
+        self.document.replace_row_operand(cp, opcode, operand)
+    }
+
+    /// Replace the raw binary STSH while retaining its range and style slots.
+    ///
+    /// Use `document().table_block(1)` to read the original payload. The
+    /// caller supplies an edited STSH carrying any proprietary bytes it needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the style sheet is absent, cannot be parsed, or
+    /// the replacement would move its record or alter referenced style slots.
+    pub fn replace_style_sheet(&mut self, bytes: &[u8]) -> Result<(), WpsError> {
+        let original = self
+            .document
+            .table_block(1)?
+            .ok_or_else(|| WpsError::Write("missing binary style sheet".into()))?;
+        if original == bytes {
+            return Ok(());
+        }
+        if original.len() != bytes.len() {
+            return Err(WpsError::Write(
+                "binary STSH must keep its original length".into(),
+            ));
+        }
+        let before = crate::stsh::parse(original)?;
+        let after = crate::stsh::parse(bytes)?;
+        let same_slots = before
+            .styles
+            .iter()
+            .map(|style| (style.istd, style.offset, style.cb_std))
+            .eq(after
+                .styles
+                .iter()
+                .map(|style| (style.istd, style.offset, style.cb_std)));
+        if before.styles.is_empty()
+            || !same_slots
+            || before.cstd != after.cstd
+            || before.cb_std_base_in_file != after.cb_std_base_in_file
+        {
+            return Err(WpsError::Write(
+                "binary STSH must keep its style slots".into(),
+            ));
+        }
+        self.document
+            .table
+            .overwrite(self.document.fib.fc_stshf, bytes)
+    }
+
+    /// Export using the original CFB image. Only changed stream bytes are patched.
     ///
     /// # Errors
     ///
@@ -87,18 +172,27 @@ impl BinaryWriter<'_> {
         use crate::container::{Container, STREAM_WORD_DOCUMENT};
 
         let mut source = cfb::CompoundFile::open(std::io::Cursor::new(self.original))?;
-        let mut word = source.open_stream(STREAM_WORD_DOCUMENT)?;
-        let mut original = Vec::new();
-        std::io::Read::read_to_end(&mut word, &mut original)?;
-        let updated = self.document.container.require(STREAM_WORD_DOCUMENT)?;
-        if original == updated {
-            return Ok(Cow::Borrowed(self.original));
-        }
-        let mut output = self.original.to_vec();
         let mut patch = Container {
             streams: Vec::new(),
         };
-        patch.set(STREAM_WORD_DOCUMENT, updated.to_vec());
+        for (name, updated) in [
+            (
+                STREAM_WORD_DOCUMENT,
+                self.document.container.require(STREAM_WORD_DOCUMENT)?,
+            ),
+            (&self.document.table_name, self.document.table.bytes()),
+        ] {
+            let mut stream = source.open_stream(name)?;
+            let mut original = Vec::new();
+            std::io::Read::read_to_end(&mut stream, &mut original)?;
+            if original != updated {
+                patch.set(name, updated.to_vec());
+            }
+        }
+        if patch.streams.is_empty() {
+            return Ok(Cow::Borrowed(self.original));
+        }
+        let mut output = self.original.to_vec();
         patch.apply_in_place(&mut output)?;
         Ok(Cow::Owned(output))
     }

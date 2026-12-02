@@ -13,17 +13,17 @@
 //! `2月6.wps` writes both `0x8411` and `0x8460` for the first-line indent.
 //! A parser that only knows one of them silently drops the other.
 //!
-//! The class is encoded in the opcode's high bits:
+//! The property group is encoded in bits 10–12 (`sgc`).
 //!
-//! | class | `sgc` | high bits |
-//! |---|---|---|
-//! | `sprmChr` | 2 | `0x0000`–`0x2FFF` |
-//! | `sprmPar` | 1 | `0x2000`–`0x4FFF` |
-//! | `sprmTbl` | 4 | `0x4000`–`0x7FFF` |
-//! | `sprmSec` | 5 | `0x8000`–`0xBFFF` |
-//! | `sprmPic` | 6 | `0xC000`–`0xFFFF` |
+//! | class | `sgc` |
+//! |---|---|
+//! | paragraph | 1 |
+//! | character | 2 |
+//! | picture | 3 |
+//! | section | 4 |
+//! | table | 5 |
 //!
-//! The operand size is `spra` in bits 13—5:
+//! The operand size is encoded in bits 13–15 (`spra`).
 //!
 //! | `spra` | meaning | bytes |
 //! |---|---|---|
@@ -553,15 +553,14 @@ pub const PARAGRAPH_PROPERTIES: &[Property] = &[
     },
 ];
 
-/// The class of an opcode, from its high bits.
+/// The property group from the opcode's sgc field.
 #[must_use]
 pub fn classify(opcode: u16) -> SpraClass {
-    match opcode >> 13 {
-        0 => SpraClass::Character,
+    match (opcode >> 10) & 7 {
         1 => SpraClass::Paragraph,
-        2 => SpraClass::Table,
-        3 => SpraClass::Section,
-        4 => SpraClass::Picture,
+        3 => SpraClass::Picture,
+        4 => SpraClass::Section,
+        5 => SpraClass::Table,
         _ => SpraClass::Character,
     }
 }
@@ -639,7 +638,7 @@ mod tests {
         assert_eq!(classify(0x0835), SpraClass::Character);
         assert_eq!(classify(0x2461), SpraClass::Paragraph);
         assert_eq!(classify(0x5400), SpraClass::Table);
-        assert_eq!(classify(0x6000), SpraClass::Section);
-        assert_eq!(classify(0x8000), SpraClass::Picture);
+        assert_eq!(classify(0xb021), SpraClass::Section);
+        assert_eq!(classify(0x6c03), SpraClass::Picture);
     }
 }

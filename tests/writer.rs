@@ -48,6 +48,11 @@ fn fixture(version: cfb::Version) -> Vec<u8> {
     style.extend_from_slice(&definition);
     block(1, &style);
 
+    let mut sed = [0; 20];
+    u32_at(&mut sed, 4, 6); // The final CP includes the document terminator.
+    u32_at(&mut sed, 10, 0xa00);
+    block(6, &sed);
+
     for (index, pn) in [(12, 8), (13, 9)] {
         block(
             index,
@@ -83,6 +88,7 @@ fn fixture(version: cfb::Version) -> Vec<u8> {
     };
     block(33, &clx.to_bytes());
 
+    word[0xa00..0xa0a].copy_from_slice(&[8, 0, 0x1f, 0xb0, 0xd0, 0x2f, 0x21, 0xb0, 0xa0, 5]);
     word[0x900] = 0x80; // compressed Euro sign
     let encoded: Vec<_> = "😀好\r".encode_utf16().collect();
     u16_at(&mut word, 0x800, encoded[0]);
@@ -99,7 +105,9 @@ fn fixture(version: cfb::Version) -> Vec<u8> {
         if pn == 8 {
             page[500..504].copy_from_slice(&[3, 0x35, 0x08, 1]); // bold
         } else {
-            page[500..506].copy_from_slice(&[3, 1, 0, 0x03, 0x24, 1]); // style + alignment
+            // Style slot 1, row terminator flag and a disabled repeating header.
+            page[500..509].copy_from_slice(&[0, 4, 1, 0, 0x17, 0x24, 1, 0x04, 0x34]);
+            page[509] = 0;
         }
     }
 
@@ -278,4 +286,98 @@ fn paragraph_properties_resolve_the_data_stream_payload() {
     );
     run.papx[2] = 100;
     assert!(document.paragraph_properties(&run).is_err());
+}
+
+#[test]
+fn binary_style_and_section_edits_keep_their_physical_records() {
+    let input = fixture(cfb::Version::V3);
+    let WriterSource::Binary(mut writer) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    let sections = writer.document().layout_sections().unwrap();
+    assert_eq!(sections[0].cp, 0..5);
+    assert_eq!(sections[0].modifiers[1].operand, 1440_u16.to_le_bytes());
+
+    let mut style = writer.document().table_block(1).unwrap().unwrap().to_vec();
+    let size = style.len();
+    assert!(writer.replace_style_sheet(&style[..size - 1]).is_err());
+    assert!(writer.replace_section_operand(0, 0xb024, &[0, 0]).is_err());
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+
+    style[size - 1] = 0; // Normalise the named style's stored bold flag.
+    writer.replace_style_sheet(&style).unwrap();
+    writer
+        .replace_section_operand(0, 0xb021, &720_u16.to_le_bytes())
+        .unwrap();
+    writer.replace_table_row_operand(4, 0x3404, &[1]).unwrap();
+    let output = writer.to_bytes().unwrap();
+    let WriterSource::Binary(reopened) = WriterSource::from_bytes(&output).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    assert_eq!(
+        reopened.document().table_block(1).unwrap(),
+        Some(style.as_slice())
+    );
+    let sections = reopened.document().layout_sections().unwrap();
+    assert_eq!(sections[0].modifiers[1].operand, 720_u16.to_le_bytes());
+    let properties = reopened.document().formatting().unwrap();
+    let row = reopened
+        .document()
+        .table_row_properties(&properties.paragraphs[0].record)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.repeat_header, Some(true));
+    assert_eq!(reopened.document().text, "€😀好\r");
+    assert_eq!(
+        input
+            .iter()
+            .zip(output.iter())
+            .filter(|(before, after)| before != after)
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn binary_table_row_exposes_direct_geometry_and_repeat_header() {
+    let input = fixture(cfb::Version::V3);
+    let doc = wpsio::WpsDocument::from_bytes(&input).unwrap();
+    let row = wpsio::PapxRun {
+        fc_start: 0,
+        fc_end: 5,
+        istd: 1,
+        papx: vec![
+            0x17, 0x24, 1, // row terminator
+            0x04, 0x34, 1, // repeat header
+            0x66, 0x34, 1, // avoid splitting across pages
+            0x08, 0xd6, 8, 0, 2, 0, 0, 0xD0, 2, 0xA0, 5, // two columns
+            0x07, 0x94, 0xD4, 0xFE, // exact height of 300 twips
+        ],
+    };
+    let props = doc.table_row_properties(&row).unwrap().unwrap();
+    assert_eq!(props.column_boundaries, Some(vec![0, 720, 1440]));
+    assert_eq!(props.repeat_header, Some(true));
+    assert_eq!(props.cannot_split, Some(true));
+    assert_eq!(props.height, Some(-300));
+}
+
+#[test]
+fn style_chain_preserves_base_order_and_rejects_cycles() {
+    let input = fixture(cfb::Version::V3);
+    let doc = wpsio::WpsDocument::from_bytes(&input).unwrap();
+    let mut sheet = doc.formatting().unwrap().styles.unwrap();
+    let mut derived = sheet.styles[0].clone();
+    derived.istd = 2;
+    derived.istd_base = Some(1);
+    sheet.styles.push(derived);
+    let ids: Vec<_> = sheet
+        .inheritance_chain(2)
+        .unwrap()
+        .iter()
+        .map(|style| style.istd)
+        .collect();
+    assert_eq!(ids, [1, 2]);
+
+    sheet.styles[0].istd_base = Some(2);
+    assert!(sheet.inheritance_chain(2).is_err());
 }

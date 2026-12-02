@@ -70,10 +70,16 @@ pub mod et;
 pub mod dps;
 pub mod format;
 pub mod formatting;
+pub mod ooxml;
+pub mod layout;
+pub mod table_layout;
 pub mod writer;
 
 pub use doc::WpsDocument;
 pub use formatting::{FormatRun, Formatting};
+pub use ooxml::OoxmlWriter;
+pub use layout::SectionLayout;
+pub use table_layout::TableRowProperties;
 pub use writer::{BinaryWriter, WriterSource};
 pub use data::{Picture, PictureKind, Picf, pictures};
 pub use errors::{WpsError, WpsFormatError, WpsUnsupportedError, WpsWriteError};

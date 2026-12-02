@@ -341,53 +341,12 @@ pub fn parse_papx_fkp_page(page: &[u8]) -> Result<Vec<PapxRun>, WpsError> {
     for index in 0..crun {
         let fc_start = read_u32(page, FKP_RGFC_OFFSET + index * 4, "PAPX FKP rgfc")?;
         let fc_end = read_u32(page, FKP_RGFC_OFFSET + (index + 1) * 4, "PAPX FKP rgfc")?;
-        // `bOffset` is a **13-byte-stride** array, and only the first byte of
-        // each 13-byte group is the offset. Measured on `complex2.wps` page 16
-        // (`cpara=12`, `rgbx_off=52`):
-        //
-        //   stride 13: 238, 235, 232, 229, 226, 223, 220, 217, 214, 197, 166, 135
-        //   stride  1: 238, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-        //
-        // A 1-byte stride leaves every run but the first at zero, which is
-        // why the earlier layout produced no PAPX for most paragraphs. The
-        // reference implementation (`G:\ai\wps2md`, `_read_paragraphs`) uses
-        // `fkp[rgbx_off + i * 13]` and resolves the same paragraphs.
-        let boffset = fkp_boffset(page, rgfc_end, index)?;
-        let (istd, papx) = if boffset == 0 {
-            (0, Vec::new())
-        } else {
-            let at = boffset * 2;
-            if at >= FKP_PAGE_SIZE {
-                (0, Vec::new())
-            } else {
-                // `cb` counts 2-byte units, and `cb == 0` selects a different
-                // header layout. See the type-level docs for the measured
-                // evidence.
-                let cb = page[at] as usize;
-                let (start, end, istd) = if cb == 0 {
-                    let cb2 = page.get(at + 1).copied().unwrap_or(0) as usize;
-                    let istd = page
-                        .get(at + 2..at + 4)
-                        .map(|b| u16::from_le_bytes([b[0], b[1]]) & 0x0fff)
-                        .unwrap_or(0);
-                    (at + 4, at + 4 + cb2.saturating_mul(2).saturating_sub(2), istd)
-                } else {
-                    let istd = page
-                        .get(at + 1..at + 3)
-                        .map(|b| u16::from_le_bytes([b[0], b[1]]) & 0x0fff)
-                        .unwrap_or(0);
-                    (at + 3, at + cb.saturating_mul(2), istd)
-                };
-                if end <= FKP_PAGE_SIZE {
-                    (
-                        istd,
-                        page.get(start..end).map(<[u8]>::to_vec).unwrap_or_default(),
-                    )
-                } else {
-                    (istd, Vec::new())
-                }
-            }
-        };
+        let (istd, papx) = papx_payload(page, index)
+            .map(|(_, range)| {
+                let istd = u16::from_le_bytes([page[range.start - 2], page[range.start - 1]]);
+                (istd & 0x0fff, page[range].to_vec())
+            })
+            .unwrap_or_default();
         runs.push(PapxRun {
             fc_start,
             fc_end,
@@ -398,22 +357,27 @@ pub fn parse_papx_fkp_page(page: &[u8]) -> Result<Vec<PapxRun>, WpsError> {
     Ok(runs)
 }
 
-/// Byte offset of run `index` in a PAPX FKP's `bOffset` array.
-///
-/// The array is 13 bytes per run: only the first byte is the offset, the
-/// other 12 are padding. `rgfc_end` is the byte offset where the array
-/// starts, so run `index` starts at `rgfc_end + index * 13`.
-///
-/// # Errors
-///
-/// Returns [`WpsFormatError::Truncated`] when the entry is past the page.
-fn fkp_boffset(page: &[u8], rgfc_end: usize, index: usize) -> Result<usize, WpsError> {
-    let at = rgfc_end
-        .checked_add(index * 13)
-        .ok_or_else(|| WpsFormatError::Truncated("PAPX FKP bOffset".into()))?;
-    page.get(at)
-        .map(|byte| *byte as usize)
-        .ok_or_else(|| WpsFormatError::Truncated("PAPX FKP bOffset".into()).into())
+/// Header offset and modifier range for a PAPX FKP record.
+pub(crate) fn papx_payload(
+    page: &[u8],
+    index: usize,
+) -> Option<(usize, std::ops::Range<usize>)> {
+    let count = *page.get(FKP_CRUN_OFFSET)? as usize;
+    if index >= count {
+        return None;
+    }
+    let rgfc_end = (count + 1) * 4;
+    let offset = *page.get(rgfc_end + index * 13)? as usize * 2;
+    if offset < rgfc_end + count * 13 {
+        return None;
+    }
+    let length = *page.get(offset)? as usize;
+    let (start, end) = if length == 0 {
+        (offset + 4, offset + 2 + 2 * *page.get(offset + 1)? as usize)
+    } else {
+        (offset + 3, offset + 2 * length)
+    };
+    (start <= end && end <= FKP_CRUN_OFFSET).then_some((offset, start..end))
 }
 
 fn read_u32(bytes: &[u8], offset: usize, field: &str) -> Result<u32, WpsError> {

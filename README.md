@@ -34,6 +34,8 @@ match WriterSource::from_bytes(&input)? {
 |---|---|
 | `WriterSource` / `BinaryWriter` | 根据内容分流，提供 OOXML 原包与二进制保真编辑 |
 | `Formatting` | 二进制样式、字体、字符与段落的 UTF-16 区间 |
+| `OoxmlWriter` | 现有 OOXML 部件的保真读写和局部 XML 编辑 |
+| `SectionLayout` / `TableRowProperties` | 二进制分节和表行的直接属性 |
 | `WpsDocument` | 低层二进制接口 |
 | `WpsDocument::set_text_in_place` | **L3 等长替换**，只改文本字节，结构全保留 |
 | `WpsDocument::set_text` | L2 变长替换，重建 CLX 与 FKP 页 |
@@ -46,7 +48,7 @@ match WriterSource::from_bytes(&input)? {
 
 ## 集成
 
-Wordcraft 可以将 WPSIO 作为独立 Cargo 依赖。对接接口和保真约束见
+Wordcraft 可以将 WPSIO 作为独立 Cargo 依赖。对接接口、WPS Writer 功能清单和保真验收范围见
 [集成指南](INTEGRATION.md)。
 
 ## 许可证

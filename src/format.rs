@@ -174,7 +174,7 @@ fn identify_zip(bytes: &[u8]) -> Result<Format, WpsError> {
 
     let mut detected = None;
     if let Some(manifest) = zip.bytes(MANIFEST) {
-        let xml = manifest_text(manifest)?;
+        let xml = xml_text(manifest)?;
         let doc = roxmltree::Document::parse(&xml)
             .map_err(|e| WpsFormatError::Inconsistent(format!("OOXML content types: {e}")))?;
         for element in doc
@@ -222,8 +222,8 @@ fn identify_zip(bytes: &[u8]) -> Result<Format, WpsError> {
     })
 }
 
-fn manifest_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, WpsError> {
-    let bad_encoding = || WpsFormatError::Inconsistent("OOXML content types XML encoding".into());
+pub(crate) fn xml_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, WpsError> {
+    let bad_encoding = || WpsFormatError::Inconsistent("OOXML XML encoding".into());
     if let Some(rest) = bytes
         .strip_prefix(&[0xff, 0xfe])
         .or_else(|| bytes.strip_prefix(&[0xfe, 0xff]))

@@ -82,11 +82,13 @@ impl WpsDocument {
                 fkp::parse_fkp_page,
                 |r| r.fc_start..r.fc_end,
             )?,
-            paragraphs: self.project_runs(
-                fkp::RGFCLCB_PLCF_BTE_PAPX,
-                fkp::parse_papx_fkp_page,
-                |r| r.fc_start..r.fc_end,
-            )?,
+            paragraphs: self.paragraph_runs()?,
+        })
+    }
+
+    pub(crate) fn paragraph_runs(&self) -> Result<Vec<FormatRun<PapxRun>>, WpsError> {
+        self.project_runs(fkp::RGFCLCB_PLCF_BTE_PAPX, fkp::parse_papx_fkp_page, |r| {
+            r.fc_start..r.fc_end
         })
     }
 
