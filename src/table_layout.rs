@@ -4,7 +4,153 @@ use crate::float_layout::{
     AnchorOffset, AnchorPosition, EmuRect, PlacedFloat, WrapInsets, WrapMode, WrapSide, position,
 };
 use crate::page_layout::EMU_PER_TWIP;
-use crate::{FormatRun, PapxRun, Sprm, WpsDocument, WpsError, WpsFormatError, sprm};
+use crate::{BinaryRow, FormatRun, PapxRun, Sprm, WpsDocument, WpsError, WpsFormatError, sprm};
+
+/// Stored row height constraint, in twips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowHeight {
+    Auto,
+    AtLeast(u16),
+    Exact(u16),
+}
+
+/// Preferred table or cell width from a binary table modifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreferredWidth {
+    Nil,
+    Auto,
+    /// Units of one fiftieth of a percentage point.
+    Percent(u16),
+    Twips(u16),
+    Other {
+        unit: u8,
+        value: u16,
+    },
+}
+
+/// Effective direct cell margins, in twips, in source cell order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellMargins {
+    pub top: u16,
+    pub left: u16,
+    pub bottom: u16,
+    pub right: u16,
+}
+
+/// Geometry requested by a binary source cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BinaryCellGeometry {
+    pub margins: CellMargins,
+    pub preferred_width: Option<PreferredWidth>,
+}
+
+/// Direct row and cell geometry for measuring a binary WPS table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryRowGeometry {
+    pub height: RowHeight,
+    pub preferred_table_width: Option<PreferredWidth>,
+    pub cells: Vec<BinaryCellGeometry>,
+}
+
+impl BinaryRow {
+    /// Interpret the stored row defaults and per-cell width and padding overrides.
+    /// The preferred widths coexist with the grid edges in the table structure.
+    #[must_use]
+    pub fn geometry(&self) -> BinaryRowGeometry {
+        let mut defaults = CellMargins {
+            top: 0,
+            left: 108,
+            bottom: 0,
+            right: 108,
+        };
+        let mut preferred_table_width = None;
+        for modifier in &self.properties.modifiers {
+            match (modifier.opcode, modifier.operand.as_slice()) {
+                (0xd634, [6, _, _, sides, unit, low, high]) => {
+                    defaults.apply(*sides, *unit, u16::from_le_bytes([*low, *high]));
+                }
+                (0xf614, [unit, low, high]) => {
+                    preferred_table_width = Some(preferred_width(*unit, [*low, *high]));
+                }
+                _ => {}
+            }
+        }
+        let mut cells = vec![
+            BinaryCellGeometry {
+                margins: defaults,
+                preferred_width: None,
+            };
+            self.cells.len()
+        ];
+        for modifier in &self.properties.modifiers {
+            let (first, limit) = match (modifier.opcode, modifier.operand.as_slice()) {
+                (0xd632, [6, first, limit, ..]) | (0xd635, [5, first, limit, ..]) => {
+                    (usize::from(*first), usize::from(*limit).min(cells.len()))
+                }
+                _ => continue,
+            };
+            let Some(selected) = cells.get_mut(first..limit) else {
+                continue;
+            };
+            match modifier.operand.as_slice() {
+                [6, _, _, sides, unit, low, high] => {
+                    for cell in selected {
+                        cell.margins
+                            .apply(*sides, *unit, u16::from_le_bytes([*low, *high]));
+                    }
+                }
+                [5, _, _, unit, low, high] => {
+                    let width = preferred_width(*unit, [*low, *high]);
+                    for cell in selected {
+                        cell.preferred_width = Some(width);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let height = match self.properties.height.unwrap_or_default() {
+            0 => RowHeight::Auto,
+            value if value < 0 => RowHeight::Exact(value.unsigned_abs()),
+            value => RowHeight::AtLeast(value.unsigned_abs()),
+        };
+        BinaryRowGeometry {
+            height,
+            preferred_table_width,
+            cells,
+        }
+    }
+}
+
+impl CellMargins {
+    fn apply(&mut self, sides: u8, unit: u8, value: u16) {
+        let value = match unit {
+            0 => 0,
+            3 if value <= 31680 => value,
+            _ => return,
+        };
+        for (side, margin) in [1u8, 2, 4, 8].into_iter().zip([
+            &mut self.top,
+            &mut self.left,
+            &mut self.bottom,
+            &mut self.right,
+        ]) {
+            if sides & side != 0 {
+                *margin = value;
+            }
+        }
+    }
+}
+
+fn preferred_width(unit: u8, bytes: [u8; 2]) -> PreferredWidth {
+    let value = u16::from_le_bytes(bytes);
+    match unit {
+        0 => PreferredWidth::Nil,
+        1 => PreferredWidth::Auto,
+        2 => PreferredWidth::Percent(value),
+        3 => PreferredWidth::Twips(value),
+        _ => PreferredWidth::Other { unit, value },
+    }
+}
 
 /// A floating table's resolved anchor and text distances in EMU.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -321,20 +467,21 @@ impl WpsDocument {
                 return Err(WpsError::Write("shared inline PAPX properties".into()));
             }
         }
-        if matches!(
-            run.papx.first_chunk::<2>().copied().map(u16::from_le_bytes),
-            Some(0x6645 | 0x6646 | 0x646b)
-        ) {
-            return Err(WpsError::Write(
-                "editing external table modifiers is unsupported".into(),
-            ));
-        }
+        let external = self.external_papx(run)?;
+        let resolved = self.paragraph_properties(run)?;
         let properties = self
             .table_row_properties(run)?
             .ok_or_else(|| WpsError::Write("selected PAPX is not a table row".into()))?;
-        let mut at = payload.start;
+        let mut at = 0;
         let mut found = None;
         for entry in properties.modifiers {
+            if resolved.get(at..at + 2) != Some(&entry.opcode.to_le_bytes())
+                || resolved.get(at + 2..at + 2 + entry.operand.len()) != Some(&entry.operand)
+            {
+                return Err(WpsError::Write(
+                    "table modifier offsets are ambiguous".into(),
+                ));
+            }
             if entry.opcode == opcode
                 && (entry.operand.len() != operand.len() || found.replace(at + 2).is_some())
             {
@@ -346,11 +493,43 @@ impl WpsDocument {
         }
         let at = found
             .ok_or_else(|| WpsError::Write(format!("table modifier {opcode:#06x} is absent")))?;
-        let at = entry.pn as usize * FKP_PAGE_SIZE + at;
-        let mut edited = word.to_vec();
+        use crate::container::{STREAM_DATA, STREAM_WORD_DOCUMENT};
+        let (stream, at) = if let Some((range, _)) = external {
+            if at < range.len() {
+                if at + operand.len() > range.len() {
+                    return Err(WpsError::Write(
+                        "modifier crosses the external PAPX boundary".into(),
+                    ));
+                }
+                for item in &entries {
+                    let other = fkp::fkp_page(word, item.pn)?;
+                    for (other_index, other) in fkp::parse_papx_fkp_page(other)?.iter().enumerate()
+                    {
+                        if (item.pn, other_index) != (entry.pn, index)
+                            && let Some((other, _)) = self.external_papx(other)?
+                            && range.start - 2 < other.end
+                            && other.start - 2 < range.end
+                        {
+                            return Err(WpsError::Write("shared external PAPX properties".into()));
+                        }
+                    }
+                }
+                (STREAM_DATA, range.start + at)
+            } else {
+                (
+                    STREAM_WORD_DOCUMENT,
+                    entry.pn as usize * FKP_PAGE_SIZE + payload.start + 6 + at - range.len(),
+                )
+            }
+        } else {
+            (
+                STREAM_WORD_DOCUMENT,
+                entry.pn as usize * FKP_PAGE_SIZE + payload.start + at,
+            )
+        };
+        let mut edited = self.container.require(stream)?.to_vec();
         edited[at..at + operand.len()].copy_from_slice(operand);
-        self.container
-            .set(crate::container::STREAM_WORD_DOCUMENT, edited);
+        self.container.set(stream, edited);
         Ok(())
     }
 }

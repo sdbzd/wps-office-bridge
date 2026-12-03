@@ -97,7 +97,7 @@ impl BinaryWriter<'_> {
             .replace_section_operand(index, opcode, operand)
     }
 
-    /// Replace an existing inline table row setting in the PAPX containing `cp`.
+    /// Replace an existing table row setting in the PAPX containing `cp`.
     ///
     /// Accepts header repetition (`0x3404`), row splitting (`0x3403` or
     /// `0x3466`) and row height (`0x9407`). Supply one byte for a boolean
@@ -105,7 +105,7 @@ impl BinaryWriter<'_> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the row property is absent, external or shared,
+    /// Returns an error if the row property is absent or shared,
     /// the CP does not select a row terminator run, or the value is invalid.
     pub fn replace_table_row_operand(
         &mut self,
@@ -169,7 +169,7 @@ impl BinaryWriter<'_> {
     /// Returns an error if the original stream's physical offsets cannot be
     /// validated for an exact-length write.
     pub fn to_bytes(&self) -> Result<Cow<'_, [u8]>, WpsError> {
-        use crate::container::{Container, STREAM_WORD_DOCUMENT};
+        use crate::container::{Container, STREAM_DATA, STREAM_WORD_DOCUMENT};
 
         let mut source = cfb::CompoundFile::open(std::io::Cursor::new(self.original))?;
         let mut patch = Container {
@@ -178,10 +178,20 @@ impl BinaryWriter<'_> {
         for (name, updated) in [
             (
                 STREAM_WORD_DOCUMENT,
-                self.document.container.require(STREAM_WORD_DOCUMENT)?,
+                Some(self.document.container.require(STREAM_WORD_DOCUMENT)?),
             ),
-            (&self.document.table_name, self.document.table.bytes()),
+            (&self.document.table_name, Some(self.document.table.bytes())),
+            (
+                STREAM_DATA,
+                self.document
+                    .container
+                    .get(STREAM_DATA)
+                    .map(|stream| stream.bytes.as_slice()),
+            ),
         ] {
+            let Some(updated) = updated else {
+                continue;
+            };
             let mut stream = source.open_stream(name)?;
             let mut original = Vec::new();
             std::io::Read::read_to_end(&mut stream, &mut original)?;

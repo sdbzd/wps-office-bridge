@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/wpsio/badge.svg)](https://docs.rs/wpsio)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-WPS Office（`.wps`）保真读写器，Rust 实现。
+金山 WPS Writer（`.wps`）保真读写器，Rust 实现。原生二进制样本和复现命令见[接入说明](INTEGRATION.md#原生二进制-wps-表格和验证)。
 
 ## 快速开始
 

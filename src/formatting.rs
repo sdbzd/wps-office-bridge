@@ -102,12 +102,27 @@ impl WpsDocument {
     /// Returns an error if the Data stream or a referenced payload is missing.
     pub fn paragraph_properties<'a>(&'a self, run: &'a PapxRun) -> Result<Cow<'a, [u8]>, WpsError> {
         let raw = run.papx.as_slice();
-        let Some(&opcode) = raw.first_chunk::<2>() else {
+        let Some((range, append_inline)) = self.external_papx(run)? else {
             return Ok(Cow::Borrowed(raw));
+        };
+        let payload = &self.container.require(container::STREAM_DATA)?[range];
+        if append_inline {
+            return Ok(Cow::Owned([payload, &raw[6..]].concat()));
+        }
+        Ok(Cow::Borrowed(payload))
+    }
+
+    pub(crate) fn external_papx(
+        &self,
+        run: &PapxRun,
+    ) -> Result<Option<(Range<usize>, bool)>, WpsError> {
+        let raw = run.papx.as_slice();
+        let Some(&opcode) = raw.first_chunk::<2>() else {
+            return Ok(None);
         };
         let opcode = u16::from_le_bytes(opcode);
         if !matches!(opcode, 0x6645 | 0x6646 | 0x646b) {
-            return Ok(Cow::Borrowed(raw));
+            return Ok(None);
         }
         let data = self.container.require(container::STREAM_DATA)?;
         let at = read_u32(raw, 2)? as usize;
@@ -119,13 +134,9 @@ impl WpsDocument {
                 .first_chunk::<2>()
                 .ok_or_else(|| WpsFormatError::Truncated("external PAPX length".into()))?,
         ) as usize;
-        let payload = tail
-            .get(2..2 + len)
+        tail.get(2..2 + len)
             .ok_or_else(|| WpsFormatError::Truncated("external PAPX".into()))?;
-        if opcode == 0x646b {
-            return Ok(Cow::Owned([payload, &raw[6..]].concat()));
-        }
-        Ok(Cow::Borrowed(payload))
+        Ok(Some((at + 2..at + 2 + len, opcode == 0x646b)))
     }
 
     fn project_runs<T: Clone>(
