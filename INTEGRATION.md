@@ -175,7 +175,7 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   OOXML 和二进制手动分页与分栏符。二进制分节位置从段落流中的手动分页剔除。
   `page_layout::paginate` 输入已测量的行高、段前段后间距和手动换页换栏信息，
   输出页码、分栏和每行坐标。第一个物理页为奇数页。连续分节可在页面几何不变时
-  接着排，跨几何变化会开始新页。脚注和分栏平衡仍需测量及重排。
+  接着排，跨几何变化会开始新页。分栏平衡仍需测量及重排。
 - `page_layout::paginate_blocks` 在同一版心内按源顺序排段落和行内表格。
   `MeasuredTableRow::from_binary` 读取原生 WPS 行的重复标题行及禁止跨页断行标记。
   调用方提供横跨各单元格、可断开的测量带高度，包含行高约束、留白和边框。
@@ -197,6 +197,17 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   多页浮动表格拆分、浮动对象碰撞重排和 VML 组内变换仍需处理。
   [OOXML 浮动表格定位](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/4175e818-958f-4b4f-b6f7-17003f1721b5) ·
   [MS-DOC 表格属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/b39a6648-501c-4361-8366-4f042f579469)
+
+### 原生二进制 WPS 脚注
+
+- `read_binary_footnotes` 配对正文引用和脚注正文的全局 UTF-16 CP，并区分自动编号和自定义标记。
+  `replace_footnote_text` 用相对 CP 做定长替换，保留引用位置和结构字符。
+  [二进制脚注引用表](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/3ed81d85-ea74-4790-8579-ab7f8eb651f7) ·
+  [二进制脚注正文表](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/b30472e7-569e-4c9c-a8ca-07fd5432f365)
+- 用 `paginate_blocks_with_footnotes` 将已测量的脚注绑定到正文段落的行。每页为实际出现的
+  脚注及一条分隔线预留空间，引用和脚注可一起移页。输出正文、表格及脚注的页面坐标。
+  当前覆盖单栏页底整条脚注，调用方提供正文、脚注和分隔线的测量高度。
+  跨页续注、多栏脚注和表格单元格中的脚注引用仍待实现。
 
 ### 原生二进制 WPS 表格和验证
 

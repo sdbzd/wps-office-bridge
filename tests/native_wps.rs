@@ -29,6 +29,12 @@ fn public_native_wps_layout_and_round_trip() {
         let headers = doc.section_headers().unwrap();
         let breaks = doc.read_binary_flow_breaks().unwrap();
         let anchors = doc.read_binary_floating_anchors().unwrap();
+        let notes = doc.read_binary_footnotes().unwrap();
+        assert!(
+            notes
+                .iter()
+                .all(|note| note.reference_cp < doc.fib.ccp_text)
+        );
         assert_eq!(sections.len(), headers.len(), "{name}");
         doc.formatting()
             .unwrap_or_else(|error| panic!("{name}: {error}"));

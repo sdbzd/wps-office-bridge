@@ -1011,3 +1011,178 @@ fn binary_tables_repeat_leading_headers_between_columns_and_pages() {
     assert_eq!(result.table_rows[1].bands, 0..1);
     assert_eq!(result.table_rows[2].bands, 1..2);
 }
+
+#[test]
+fn binary_footnotes_keep_reference_and_text_ranges_after_preserving_edit() {
+    let fixture = fixture(cfb::Version::V3);
+    let mut container = Container::from_bytes(&fixture).unwrap();
+    let mut word = container.require("WordDocument").unwrap().to_vec();
+    let mut table = container.require("1Table").unwrap().to_vec();
+    let file = wpsio::WpsDocument::from_bytes(&fixture).unwrap();
+    let mut clx = file.clx;
+    let note_text = "\u{2}注😀\r※中\r\r\r";
+    let units: Vec<_> = note_text.encode_utf16().collect();
+    clx.pieces.push(Piece {
+        cp_start: 5,
+        cp_end: 5 + units.len() as u32,
+        fc: 0x840,
+        compressed: false,
+    });
+    for (index, unit) in units.iter().copied().enumerate() {
+        u16_at(&mut word, 0x840 + index * 2, unit);
+    }
+    word[0x900] = 2;
+    u32_at(&mut word, 0x50, units.len() as u32 - 1); // ccpFtn, excluding final document guard
+    let mut references: Vec<_> = [0_u32, 3, u32::MAX]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    references.extend([1, 0, 0, 0]);
+    let text_bounds: Vec<_> = [0_u32, 5, 8, u32::MAX]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    for (index, payload) in [(2, references), (3, text_bounds), (33, clx.to_bytes())] {
+        u32_at(&mut word, 0x9a + index * 8, table.len() as u32);
+        u32_at(&mut word, 0x9e + index * 8, payload.len() as u32);
+        table.extend(payload);
+    }
+    container.set("WordDocument", word);
+    container.set("1Table", table);
+    let input = container.to_bytes().unwrap();
+    let WriterSource::Binary(mut source) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    let notes = [
+        wpsio::BinaryFootnote {
+            reference_cp: 0,
+            automatic: true,
+            body: 5..10,
+        },
+        wpsio::BinaryFootnote {
+            reference_cp: 3,
+            automatic: false,
+            body: 10..13,
+        },
+    ];
+    assert_eq!(source.document().read_binary_footnotes().unwrap(), notes);
+    assert_eq!(source.to_bytes().unwrap().as_ref(), input);
+    assert!(source.replace_footnote_text(2, 0..1, "试").is_err());
+    assert!(source.replace_footnote_text(0, 1..6, "跨越脚注界").is_err());
+    assert!(source.replace_footnote_text(0, 2..3, "试").is_err()); // split surrogate
+    source.replace_footnote_text(0, 1..2, "试").unwrap();
+
+    let output = source.to_bytes().unwrap();
+    let WriterSource::Binary(reopened) = WriterSource::from_bytes(&output).unwrap() else {
+        panic!("expected binary Writer after editing");
+    };
+    assert_eq!(reopened.document().read_binary_footnotes().unwrap(), notes);
+    assert_eq!(reopened.document().text, "\u{2}😀好\r\u{2}试😀\r※中\r\r\r");
+    for stream in ["1Table", "WpsCustomData", "ObjectPool/WordDocument"] {
+        assert_eq!(
+            reopened.document().container.get(stream),
+            container.get(stream)
+        );
+    }
+}
+
+#[test]
+fn measured_footnotes_move_with_references_and_reduce_space_for_tables() {
+    use wpsio::page_layout::{
+        MeasuredBlock, MeasuredBlockSection, MeasuredFootnote, MeasuredLine, MeasuredParagraph,
+        MeasuredTableRow, PageColumns, PageMargins, paginate_blocks,
+        paginate_blocks_with_footnotes,
+    };
+
+    let input = fixture(cfb::Version::V3);
+    let doc = wpsio::WpsDocument::from_bytes(&input).unwrap();
+    let mut setup = doc.read_binary_page_sections().unwrap().remove(0).setup;
+    setup.width = 20;
+    setup.height = 20;
+    setup.margins = PageMargins {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+        header: 0,
+        footer: 0,
+        gutter: 0,
+    };
+    setup.columns = PageColumns::Equal { count: 1, space: 0 };
+    let paragraph = |height| MeasuredParagraph {
+        lines: vec![MeasuredLine {
+            height,
+            break_before: None,
+        }],
+        flow: Default::default(),
+        before: 0,
+        after: 0,
+    };
+    let first = paragraph(6);
+    let anchor = paragraph(8);
+    let tail = paragraph(4);
+    let rows = [MeasuredTableRow {
+        bands: &[8],
+        repeat_header: false,
+        cannot_split: true,
+    }];
+    let blocks = [
+        MeasuredBlock::Paragraph(&first),
+        MeasuredBlock::Paragraph(&anchor),
+        MeasuredBlock::Table(&rows),
+        MeasuredBlock::Paragraph(&tail),
+    ];
+    let sections = [MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }];
+    let note = MeasuredFootnote {
+        section: 0,
+        block: 1,
+        line: 0,
+        reference_cp: 3,
+        height: 4,
+    };
+    let notes = [
+        note,
+        MeasuredFootnote {
+            reference_cp: 0,
+            height: 5,
+            ..note
+        },
+    ];
+    let layout = paginate_blocks_with_footnotes(&sections, &notes, 2).unwrap();
+    assert_eq!(layout.body.pages.len(), 3);
+    assert_eq!(layout.body.pages[0].lines[0].paragraph, 0);
+    assert_eq!(layout.body.pages[1].lines[0].paragraph, 1);
+    assert_eq!(layout.body.pages[2].lines[0].paragraph, 3);
+    assert_eq!(layout.body.table_rows[0].page, 2);
+    assert_eq!(
+        layout
+            .footnotes
+            .iter()
+            .map(|note| (
+                note.page,
+                note.reference_cp,
+                note.rect.top,
+                note.rect.bottom
+            ))
+            .collect::<Vec<_>>(),
+        [(1, 0, 11, 16), (1, 3, 16, 20)]
+    );
+    assert_eq!(
+        paginate_blocks_with_footnotes(&sections, &[], 2)
+            .unwrap()
+            .body,
+        paginate_blocks(&sections).unwrap()
+    );
+    assert!(
+        paginate_blocks_with_footnotes(&sections, &[MeasuredFootnote { height: 11, ..note }], 2)
+            .is_err()
+    );
+    assert!(
+        paginate_blocks_with_footnotes(&sections, &[MeasuredFootnote { block: 2, ..note }], 2)
+            .is_err()
+    );
+    assert!(paginate_blocks_with_footnotes(&sections, &[note, note], 2).is_err());
+}

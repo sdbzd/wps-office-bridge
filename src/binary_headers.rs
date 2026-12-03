@@ -10,21 +10,13 @@ use crate::{
 
 impl WpsDocument {
     pub(crate) fn header_story_range(&self) -> Result<Range<u32>, WpsError> {
-        let word = self.container.require(STREAM_WORD_DOCUMENT)?;
-        let long_words = crate::fib::FIB_CSW_OFFSET + 4 + usize::from(self.fib.csw) * 2;
-        let cp = |index: usize, name| {
-            word.get(long_words + index * 4..)
-                .and_then(<[u8]>::first_chunk::<4>)
-                .map(|bytes| u32::from_le_bytes(*bytes))
-                .ok_or_else(|| truncated(name))
-        };
         let offset = self
             .fib
             .ccp_text
-            .checked_add(cp(4, "ccpFtn")?)
+            .checked_add(self.story_length(4, "ccpFtn")?)
             .ok_or_else(|| malformed("header document CP overflow"))?;
         let end = offset
-            .checked_add(cp(5, "ccpHdd")?)
+            .checked_add(self.story_length(5, "ccpHdd")?)
             .filter(|end| *end <= self.clx.total_chars())
             .ok_or_else(|| malformed("header document exceeds the piece table"))?;
         Ok(offset..end)

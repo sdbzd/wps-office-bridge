@@ -1,6 +1,9 @@
 //! Page geometry, paragraph flow rules, and pagination of measured lines.
 
-use std::ops::Range;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 use roxmltree::{Document, Node};
 
@@ -243,6 +246,33 @@ pub struct PositionedTableRow {
 pub struct PlannedBlockFlow {
     pub pages: Vec<PlannedPage>,
     pub table_rows: Vec<PositionedTableRow>,
+}
+
+/// A measured page-bottom footnote anchored to a paragraph line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeasuredFootnote {
+    pub section: usize,
+    pub block: usize,
+    pub line: usize,
+    /// Source reference CP returned by `WpsDocument::read_binary_footnotes`.
+    pub reference_cp: u32,
+    /// Total measured note height in EMU, excluding the shared separator.
+    pub height: i64,
+}
+
+/// Footnote position on the physical page containing its reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionedFootnote {
+    pub reference_cp: u32,
+    pub page: usize,
+    pub rect: EmuRect,
+}
+
+/// Paragraphs, inline tables and page-bottom notes in one layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedFootnoteFlow {
+    pub body: PlannedBlockFlow,
+    pub footnotes: Vec<PositionedFootnote>,
 }
 
 /// A positioned line in reading order.
@@ -589,7 +619,10 @@ pub fn paginate(sections: &[MeasuredSection<'_>]) -> Result<Vec<PlannedPage>, Wp
                 paragraph,
                 section.setup,
                 item,
-                section.paragraphs[paragraph..].iter(),
+                &[],
+                section.paragraphs[paragraph..]
+                    .iter()
+                    .map(|item| (item, &[][..])),
             )?;
         }
     }
@@ -604,10 +637,67 @@ pub fn paginate(sections: &[MeasuredSection<'_>]) -> Result<Vec<PlannedPage>, Wp
 pub fn paginate_blocks(
     sections: &[MeasuredBlockSection<'_>],
 ) -> Result<PlannedBlockFlow, WpsError> {
-    let mut cursor = FlowCursor::default();
+    paginate_flow(sections, &BTreeMap::new(), 0).map(|layout| layout.body)
+}
+
+/// Reserve page-bottom space for measured notes and keep each note on the
+/// page of its reference. The separator height is charged once per note page.
+/// # Errors
+/// Returns an error for invalid measurements, duplicate or missing reference
+/// positions, references in multicolumn sections, or a note group that cannot
+/// fit on an empty page alongside its reference line.
+pub fn paginate_blocks_with_footnotes(
+    sections: &[MeasuredBlockSection<'_>],
+    notes: &[MeasuredFootnote],
+    separator_height: i64,
+) -> Result<PlannedFootnoteFlow, WpsError> {
+    if separator_height < 0 {
+        return Err(invalid("negative footnote separator height"));
+    }
+    let mut refs = BTreeSet::new();
+    let mut by_block = BTreeMap::<_, Vec<_>>::new();
+    for &note in notes {
+        let section = sections
+            .get(note.section)
+            .ok_or_else(|| invalid("invalid footnote section"))?;
+        let Some(MeasuredBlock::Paragraph(paragraph)) = section.blocks.get(note.block) else {
+            return Err(invalid(
+                "footnote reference must be in a measured paragraph",
+            ));
+        };
+        if note.height <= 0 || note.line >= paragraph.lines.len() || !refs.insert(note.reference_cp)
+        {
+            return Err(invalid("invalid footnote measurement or reference"));
+        }
+        if section.setup.column_rectangles(true)?.len() != 1 {
+            return Err(invalid(
+                "page-bottom footnotes require a single-column section",
+            ));
+        }
+        by_block
+            .entry((note.section, note.block))
+            .or_default()
+            .push(note);
+    }
+    for notes in by_block.values_mut() {
+        notes.sort_by_key(|note| (note.line, note.reference_cp));
+    }
+    paginate_flow(sections, &by_block, separator_height)
+}
+
+fn paginate_flow(
+    sections: &[MeasuredBlockSection<'_>],
+    notes: &BTreeMap<(usize, usize), Vec<MeasuredFootnote>>,
+    separator_height: i64,
+) -> Result<PlannedFootnoteFlow, WpsError> {
+    let mut cursor = FlowCursor {
+        separator_height,
+        ..FlowCursor::default()
+    };
     let mut table_rows = Vec::new();
     for (index, section) in sections.iter().enumerate() {
         cursor.start_section(index, section.setup)?;
+        let in_block = |block| notes.get(&(index, block)).map_or(&[][..], Vec::as_slice);
         for (block, item) in section.blocks.iter().enumerate() {
             match item {
                 MeasuredBlock::Paragraph(item) => cursor.flow_paragraph(
@@ -615,12 +705,15 @@ pub fn paginate_blocks(
                     block,
                     section.setup,
                     item,
-                    section.blocks[block..]
-                        .iter()
-                        .map_while(|block| match block {
-                            MeasuredBlock::Paragraph(paragraph) => Some(*paragraph),
+                    in_block(block),
+                    section.blocks[block..].iter().enumerate().map_while(
+                        |(offset, item)| match item {
+                            MeasuredBlock::Paragraph(paragraph) => {
+                                Some((*paragraph, in_block(block + offset)))
+                            }
                             MeasuredBlock::Table(_) => None,
-                        }),
+                        },
+                    ),
                 )?,
                 MeasuredBlock::Table(rows) => {
                     cursor.table(index, block, section.setup, rows, &mut table_rows)?
@@ -628,9 +721,21 @@ pub fn paginate_blocks(
             }
         }
     }
-    Ok(PlannedBlockFlow {
-        pages: cursor.pages,
-        table_rows,
+    let mut next_bottom = None;
+    for note in cursor.footnotes.iter_mut().rev() {
+        let bottom = next_bottom
+            .filter(|(page, _)| *page == note.page)
+            .map_or(note.rect.bottom, |(_, above)| above);
+        note.rect.top = bottom - (note.rect.bottom - note.rect.top);
+        note.rect.bottom = bottom;
+        next_bottom = Some((note.page, note.rect.top));
+    }
+    Ok(PlannedFootnoteFlow {
+        body: PlannedBlockFlow {
+            pages: cursor.pages,
+            table_rows,
+        },
+        footnotes: cursor.footnotes,
     })
 }
 
@@ -641,6 +746,9 @@ struct FlowCursor {
     column: usize,
     y: i64,
     next_number: i64,
+    footnotes: Vec<PositionedFootnote>,
+    footnote_height: i64,
+    separator_height: i64,
 }
 
 impl FlowCursor {
@@ -694,6 +802,7 @@ impl FlowCursor {
         self.columns = setup.column_rectangles(self.pages.len().is_multiple_of(2))?;
         self.column = 0;
         self.y = self.frame().top;
+        self.footnote_height = 0;
         self.pages.push(PlannedPage {
             section: index,
             width: setup.width,
@@ -733,7 +842,10 @@ impl FlowCursor {
     }
 
     fn remaining(&self) -> i64 {
-        self.frame().bottom.saturating_sub(self.y)
+        self.frame()
+            .bottom
+            .saturating_sub(self.y)
+            .saturating_sub(self.footnote_height)
     }
 
     fn flow_paragraph<'a>(
@@ -742,7 +854,8 @@ impl FlowCursor {
         paragraph: usize,
         setup: &PageSection,
         item: &MeasuredParagraph,
-        chain: impl Iterator<Item = &'a MeasuredParagraph>,
+        notes: &[MeasuredFootnote],
+        chain: impl Iterator<Item = (&'a MeasuredParagraph, &'a [MeasuredFootnote])>,
     ) -> Result<(), WpsError> {
         if item.before < 0 || item.after < 0 || item.lines.iter().any(|line| line.height <= 0) {
             return Err(invalid("invalid line height or paragraph spacing"));
@@ -753,17 +866,27 @@ impl FlowCursor {
         if item.flow.break_before && (self.column != 0 || !self.at_top()) {
             self.page(section, setup)?;
         }
-        let keep_height = if item.flow.keep_with_next {
+        let (keep_height, has_notes) = if item.flow.keep_with_next {
             kept_height(chain)
         } else if item.flow.keep_lines {
-            indivisible_height(item)
+            kept_height(std::iter::once((item, notes)))
         } else {
-            0
+            (0, false)
         };
-        if keep_height > self.remaining() && keep_height <= self.capacity() && !self.at_top() {
+        let fresh_height = if has_notes {
+            keep_height.saturating_add(self.separator_height)
+        } else {
+            keep_height
+        };
+        let current_height = if self.footnote_height == 0 {
+            fresh_height
+        } else {
+            keep_height
+        };
+        if current_height > self.remaining() && fresh_height <= self.capacity() && !self.at_top() {
             self.advance(FlowBreak::Column, section, setup)?;
         }
-        self.paragraph(section, paragraph, setup, item)
+        self.paragraph(section, paragraph, setup, item, notes)
     }
 
     fn table(
@@ -873,6 +996,7 @@ impl FlowCursor {
         paragraph: usize,
         setup: &PageSection,
         item: &MeasuredParagraph,
+        mut notes: &[MeasuredFootnote],
     ) -> Result<(), WpsError> {
         let mut index = 0;
         while index < item.lines.len() {
@@ -888,11 +1012,24 @@ impl FlowCursor {
             while index < segment {
                 let before = if index == 0 { item.before } else { 0 };
                 let budget = self.remaining().saturating_sub(before);
-                let mut height = 0i64;
+                let mut height = 0i128;
                 let mut fit = 0;
-                for line in &item.lines[index..segment] {
-                    height = height.saturating_add(line.height);
-                    if height > budget {
+                let mut trial = notes;
+                let mut needs_separator = self.footnote_height == 0;
+                for (offset, line) in item.lines[index..segment].iter().enumerate() {
+                    height += i128::from(line.height);
+                    while let Some((note, rest)) = trial.split_first() {
+                        if note.line != index + offset {
+                            break;
+                        }
+                        if needs_separator {
+                            height += i128::from(self.separator_height);
+                            needs_separator = false;
+                        }
+                        height += i128::from(note.height);
+                        trial = rest;
+                    }
+                    if height > i128::from(budget) {
                         break;
                     }
                     fit += 1;
@@ -910,11 +1047,32 @@ impl FlowCursor {
                     self.advance(FlowBreak::Column, section, setup)?;
                     continue;
                 }
+                if fit == 0 && notes.first().is_some_and(|note| note.line == index) {
+                    return Err(invalid("footnote and reference line exceed an empty page"));
+                }
                 // A line or an orphan-control pair can exceed an empty frame.
                 let end = index + fit.max(1);
                 self.y = self.y.saturating_add(before);
                 for line in index..end {
                     let frame = self.frame();
+                    while let Some((note, rest)) = notes.split_first() {
+                        if note.line != line {
+                            break;
+                        }
+                        if self.footnote_height == 0 {
+                            self.footnote_height = self.separator_height;
+                        }
+                        self.footnote_height += note.height;
+                        self.footnotes.push(PositionedFootnote {
+                            reference_cp: note.reference_cp,
+                            page: self.pages.len() - 1,
+                            rect: EmuRect {
+                                top: frame.bottom - note.height,
+                                ..frame
+                            },
+                        });
+                        notes = rest;
+                    }
                     let bottom = self.y.saturating_add(item.lines[line].height);
                     let page = self
                         .pages
@@ -973,18 +1131,25 @@ impl MeasuredTableRow<'_> {
     }
 }
 
-fn kept_height<'a>(paragraphs: impl Iterator<Item = &'a MeasuredParagraph>) -> i64 {
+fn kept_height<'a>(
+    paragraphs: impl Iterator<Item = (&'a MeasuredParagraph, &'a [MeasuredFootnote])>,
+) -> (i64, bool) {
     let mut sum = 0i64;
-    for (index, paragraph) in paragraphs.enumerate() {
+    let mut has_notes = false;
+    for (index, (paragraph, notes)) in paragraphs.enumerate() {
         if index != 0 && paragraph.flow.break_before {
             break;
         }
         sum = sum.saturating_add(indivisible_height(paragraph));
+        has_notes |= !notes.is_empty();
+        for note in notes {
+            sum = sum.saturating_add(note.height);
+        }
         if !paragraph.flow.keep_with_next {
             break;
         }
     }
-    sum
+    (sum, has_notes)
 }
 
 fn parse_section(
