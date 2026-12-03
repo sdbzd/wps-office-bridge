@@ -1317,3 +1317,109 @@ fn long_notes_continue_before_later_notes_and_reserve_space_for_inline_tables() 
     };
     assert!(paginate_blocks_with_footnote_bands(&sections, &[too_tall], 2, 3).is_err());
 }
+
+#[test]
+fn table_footnotes_follow_their_bands_and_repeat_headers_only_as_rows() {
+    use wpsio::page_layout::{
+        AnchoredFootnote, MeasuredBlock, MeasuredBlockSection, MeasuredFootnoteAnchor::TableBand,
+        MeasuredTableRow, paginate_blocks_with_anchored_footnotes,
+    };
+
+    let setup = footnote_test_page();
+    let rows = [
+        MeasuredTableRow {
+            bands: &[3],
+            repeat_header: true,
+            cannot_split: true,
+        },
+        MeasuredTableRow {
+            bands: &[7, 7],
+            repeat_header: false,
+            cannot_split: false,
+        },
+        MeasuredTableRow {
+            bands: &[8],
+            repeat_header: false,
+            cannot_split: true,
+        },
+    ];
+    let blocks = [MeasuredBlock::Table(&rows)];
+    let sections = [MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }];
+    let header = AnchoredFootnote {
+        section: 0,
+        block: 0,
+        anchor: TableBand { row: 0, band: 0 },
+        reference_cp: 3,
+        bands: &[2],
+    };
+    let body = AnchoredFootnote {
+        anchor: TableBand { row: 1, band: 1 },
+        reference_cp: 20,
+        bands: &[4, 8],
+        ..header
+    };
+    let last = AnchoredFootnote {
+        anchor: TableBand { row: 2, band: 0 },
+        reference_cp: 40,
+        bands: &[3],
+        ..header
+    };
+    let plan =
+        paginate_blocks_with_anchored_footnotes(&sections, &[last, header, body], 2, 3).unwrap();
+    assert_eq!(plan.body.pages.len(), 4);
+    assert_eq!(
+        plan.body
+            .table_rows
+            .iter()
+            .map(|row| (row.page, row.row, row.bands.clone(), row.repeated))
+            .collect::<Vec<_>>(),
+        [
+            (0, 0, 0..1, false),
+            (0, 1, 0..1, false),
+            (1, 0, 0..1, true),
+            (1, 1, 1..2, false),
+            (3, 0, 0..1, true),
+            (3, 2, 0..1, false)
+        ]
+    );
+    assert_eq!(
+        plan.footnotes
+            .iter()
+            .map(|note| (note.page, note.reference_cp, note.bands.clone()))
+            .collect::<Vec<_>>(),
+        [(0, 3, 0..1), (1, 20, 0..1), (2, 20, 1..2), (3, 40, 0..1)]
+    );
+    assert!(plan.footnotes.iter().all(|note| {
+        plan.body
+            .table_rows
+            .iter()
+            .all(|row| row.page != note.page || row.rect.bottom + 2 <= note.rect.top)
+    }));
+    assert!(
+        paginate_blocks_with_anchored_footnotes(
+            &sections,
+            &[AnchoredFootnote {
+                bands: &[18],
+                ..body
+            }],
+            2,
+            3,
+        )
+        .is_err()
+    );
+    assert!(
+        paginate_blocks_with_anchored_footnotes(
+            &sections,
+            &[AnchoredFootnote {
+                anchor: TableBand { row: 3, band: 0 },
+                ..last
+            }],
+            2,
+            3,
+        )
+        .is_err()
+    );
+}

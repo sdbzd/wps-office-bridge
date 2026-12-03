@@ -287,6 +287,29 @@ pub struct MeasuredFootnoteBands<'a> {
     pub bands: &'a [i64],
 }
 
+/// Position of a footnote reference within a measured body block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MeasuredFootnoteAnchor {
+    ParagraphLine(usize),
+    /// Band index within the source table row containing the reference.
+    TableBand {
+        row: usize,
+        band: usize,
+    },
+}
+
+/// A measured footnote referenced by a paragraph or an inline table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnchoredFootnote<'a> {
+    pub section: usize,
+    pub block: usize,
+    pub anchor: MeasuredFootnoteAnchor,
+    /// Global UTF-16 position returned by the binary footnote reader.
+    pub reference_cp: u32,
+    /// Measured footnote band heights in EMU, excluding the separator.
+    pub bands: &'a [i64],
+}
+
 /// One footnote fragment in physical page coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PositionedFootnoteFragment {
@@ -680,18 +703,22 @@ pub fn paginate_blocks_with_footnotes(
     notes: &[MeasuredFootnote],
     separator_height: i64,
 ) -> Result<PlannedFootnoteFlow, WpsError> {
-    let bands: Vec<_> = notes
+    let anchored: Vec<_> = notes
         .iter()
-        .map(|note| MeasuredFootnoteBands {
+        .map(|note| AnchoredFootnote {
             section: note.section,
             block: note.block,
-            line: note.line,
+            anchor: MeasuredFootnoteAnchor::ParagraphLine(note.line),
             reference_cp: note.reference_cp,
             bands: std::slice::from_ref(&note.height),
         })
         .collect();
-    let plan =
-        paginate_blocks_with_footnote_bands(sections, &bands, separator_height, separator_height)?;
+    let plan = paginate_blocks_with_anchored_footnotes(
+        sections,
+        &anchored,
+        separator_height,
+        separator_height,
+    )?;
     Ok(PlannedFootnoteFlow {
         body: plan.body,
         footnotes: plan
@@ -719,26 +746,64 @@ pub fn paginate_blocks_with_footnote_bands(
     separator_height: i64,
     continuation_separator_height: i64,
 ) -> Result<PlannedFootnoteFragments, WpsError> {
+    let notes: Vec<_> = notes
+        .iter()
+        .map(|note| AnchoredFootnote {
+            section: note.section,
+            block: note.block,
+            anchor: MeasuredFootnoteAnchor::ParagraphLine(note.line),
+            reference_cp: note.reference_cp,
+            bands: note.bands,
+        })
+        .collect();
+    paginate_blocks_with_anchored_footnotes(
+        sections,
+        &notes,
+        separator_height,
+        continuation_separator_height,
+    )
+}
+
+/// Paginate single-column page-bottom footnotes anchored to paragraph lines
+/// or source table bands. Repeated table headers preserve their rendered
+/// reference marks while the footnote itself is allocated only once.
+/// # Errors
+/// Returns an error for invalid measurements or anchors, or a footnote that
+/// cannot start alongside its reference on an empty page.
+pub fn paginate_blocks_with_anchored_footnotes(
+    sections: &[MeasuredBlockSection<'_>],
+    notes: &[AnchoredFootnote<'_>],
+    separator_height: i64,
+    continuation_separator_height: i64,
+) -> Result<PlannedFootnoteFragments, WpsError> {
     let flow = FootnoteFlow::new(separator_height, continuation_separator_height)?;
     let mut refs = BTreeSet::new();
+    let mut checked_sections = BTreeSet::new();
     let mut by_block = BTreeMap::<_, Vec<_>>::new();
     for &note in notes {
         let section = sections
             .get(note.section)
             .ok_or_else(|| invalid("invalid footnote section"))?;
-        let Some(MeasuredBlock::Paragraph(paragraph)) = section.blocks.get(note.block) else {
-            return Err(invalid(
-                "footnote reference must be in a measured paragraph",
-            ));
+        let valid_position = match (section.blocks.get(note.block), note.anchor) {
+            (
+                Some(MeasuredBlock::Paragraph(paragraph)),
+                MeasuredFootnoteAnchor::ParagraphLine(line),
+            ) => line < paragraph.lines.len(),
+            (Some(MeasuredBlock::Table(rows)), MeasuredFootnoteAnchor::TableBand { row, band }) => {
+                rows.get(row).is_some_and(|row| band < row.bands.len())
+            }
+            _ => false,
         };
         if note.bands.is_empty()
             || note.bands.iter().any(|&height| height <= 0)
-            || note.line >= paragraph.lines.len()
+            || !valid_position
             || !refs.insert(note.reference_cp)
         {
             return Err(invalid("invalid footnote measurement or reference"));
         }
-        if section.setup.column_rectangles(true)?.len() != 1 {
+        if checked_sections.insert(note.section)
+            && section.setup.column_rectangles(true)?.len() != 1
+        {
             return Err(invalid(
                 "page-bottom footnotes require a single-column section",
             ));
@@ -749,14 +814,14 @@ pub fn paginate_blocks_with_footnote_bands(
             .push(note);
     }
     for notes in by_block.values_mut() {
-        notes.sort_by_key(|note| (note.line, note.reference_cp));
+        notes.sort_by_key(|note| (note.anchor, note.reference_cp));
     }
     paginate_flow(sections, &by_block, flow)
 }
 
 fn paginate_flow<'a>(
     sections: &[MeasuredBlockSection<'_>],
-    notes: &BTreeMap<(usize, usize), Vec<MeasuredFootnoteBands<'a>>>,
+    notes: &BTreeMap<(usize, usize), Vec<AnchoredFootnote<'a>>>,
     footnotes: FootnoteFlow<'a>,
 ) -> Result<PlannedFootnoteFragments, WpsError> {
     let mut cursor = FlowCursor {
@@ -786,9 +851,14 @@ fn paginate_flow<'a>(
                         },
                     ),
                 )?,
-                MeasuredBlock::Table(rows) => {
-                    cursor.table(index, block, section.setup, rows, &mut table_rows)?
-                }
+                MeasuredBlock::Table(rows) => cursor.table(
+                    index,
+                    block,
+                    section.setup,
+                    rows,
+                    in_block(block),
+                    &mut table_rows,
+                )?,
             }
         }
     }
@@ -945,14 +1015,22 @@ impl<'a> FlowCursor<'a> {
             .saturating_sub(self.footnotes.reserved())
     }
 
+    fn note_separator(&self) -> i64 {
+        if self.footnotes.reserved() == 0 {
+            self.footnotes.first_separator()
+        } else {
+            0
+        }
+    }
+
     fn flow_paragraph<'p>(
         &mut self,
         section: usize,
         paragraph: usize,
         setup: &PageSection,
         item: &MeasuredParagraph,
-        notes: &[MeasuredFootnoteBands<'a>],
-        chain: impl Iterator<Item = (&'p MeasuredParagraph, &'p [MeasuredFootnoteBands<'a>])>,
+        notes: &[AnchoredFootnote<'a>],
+        chain: impl Iterator<Item = (&'p MeasuredParagraph, &'p [AnchoredFootnote<'a>])>,
     ) -> Result<(), WpsError>
     where
         'a: 'p,
@@ -995,53 +1073,106 @@ impl<'a> FlowCursor<'a> {
         block: usize,
         setup: &PageSection,
         rows: &[MeasuredTableRow<'_>],
+        mut notes: &[AnchoredFootnote<'a>],
         output: &mut Vec<PositionedTableRow>,
     ) -> Result<(), WpsError> {
+        use MeasuredFootnoteAnchor::TableBand;
+
         if rows
             .iter()
             .any(|row| row.bands.is_empty() || row.bands.iter().any(|&height| height <= 0))
         {
             return Err(invalid("invalid measured table bands"));
         }
-        let capacity = self.capacity();
+        let capacity = i128::from(self.capacity());
+        let separator = self.footnotes.first_separator();
         let headers = rows.iter().take_while(|row| row.repeat_header).count();
         let header_height = rows[..headers]
             .iter()
-            .flat_map(|row| row.bands)
-            .copied()
+            .map(MeasuredTableRow::height)
             .fold(0, i64::saturating_add);
         if headers > 0 {
-            let first_body = rows.get(headers).map_or(0, |row| row.minimum(capacity));
-            let start_height = header_height.saturating_add(first_body);
-            while start_height <= capacity
-                && start_height > self.remaining()
+            let header_end = notes.partition_point(|note| {
+                note.anchor
+                    < TableBand {
+                        row: headers,
+                        band: 0,
+                    }
+            });
+            let body_end = notes_through(
+                notes,
+                TableBand {
+                    row: headers,
+                    band: usize::MAX,
+                },
+            );
+            let body_notes = &notes[header_end..body_end];
+            let (body_height, body_notes) = rows.get(headers).map_or((0, &[][..]), |row| {
+                let full = row.height();
+                if row.cannot_split && note_demand(full, body_notes, separator) <= capacity {
+                    (full, body_notes)
+                } else {
+                    let first = notes_through(
+                        body_notes,
+                        TableBand {
+                            row: headers,
+                            band: 0,
+                        },
+                    );
+                    (row.bands[0], &body_notes[..first])
+                }
+            });
+            let start_height = |separator| {
+                let after_header_separator = if header_end == 0 { separator } else { 0 };
+                note_demand(header_height, &notes[..header_end], separator)
+                    + note_demand(body_height, body_notes, after_header_separator)
+            };
+            while start_height(separator) <= capacity
+                && start_height(self.note_separator()) > i128::from(self.remaining())
                 && (!self.at_top() || self.footnotes.reserved() > 0)
             {
                 self.advance(FlowBreak::Column, section, setup)?;
             }
         }
+
         for (row, item) in rows.iter().enumerate() {
+            let (mut row_notes, rest) = notes.split_at(notes_through(
+                notes,
+                TableBand {
+                    row,
+                    band: usize::MAX,
+                },
+            ));
+            notes = rest;
             let row_height = item.height();
+            let row_fits = note_demand(row_height, row_notes, separator) <= capacity;
+            let keep = item.cannot_split || row < headers;
             let mut start = 0;
             while start < item.bands.len() {
-                let minimum =
-                    if start == 0 && (item.cannot_split || row < headers) && row_height <= capacity
-                    {
-                        row_height
+                let initial_notes = notes_through(row_notes, TableBand { row, band: start });
+                let minimum = |separator| {
+                    if start == 0 && keep && row_fits {
+                        note_demand(row_height, row_notes, separator)
                     } else {
-                        item.bands[start]
-                    };
+                        note_demand(item.bands[start], &row_notes[..initial_notes], separator)
+                    }
+                };
                 let oversized_kept_row =
-                    item.cannot_split && row_height > capacity && (headers == 0 || row != headers);
-                if (!self.at_top()
-                    && (start > 0 || minimum > self.remaining() || oversized_kept_row))
-                    || (self.footnotes.reserved() > 0 && minimum > self.remaining())
+                    item.cannot_split && !row_fits && (headers == 0 || row != headers);
+                let fits = |cursor: &Self| {
+                    minimum(cursor.note_separator()) <= i128::from(cursor.remaining())
+                };
+                if (!self.at_top() && (start > 0 || !fits(self) || oversized_kept_row))
+                    || (self.footnotes.reserved() > 0 && !fits(self))
                 {
                     self.advance(FlowBreak::Column, section, setup)?;
-                    while self.footnotes.reserved() > 0 && minimum > self.remaining() {
+                    while self.footnotes.reserved() > 0 && !fits(self) {
                         self.advance(FlowBreak::Column, section, setup)?;
                     }
-                    if row >= headers && minimum <= self.remaining().saturating_sub(header_height) {
+                    if row >= headers
+                        && minimum(self.note_separator())
+                            <= i128::from(self.remaining().saturating_sub(header_height))
+                    {
                         for (row, header) in rows[..headers].iter().enumerate() {
                             output.push(self.row_fragment(
                                 section,
@@ -1054,16 +1185,42 @@ impl<'a> FlowCursor<'a> {
                         }
                     }
                 }
-                let mut height = item.bands[start];
-                let mut end = start + 1;
-                while let Some(&band) = item.bands.get(end) {
-                    let next = height.saturating_add(band);
-                    if next > self.remaining() {
+                let mut height = 0i64;
+                let mut demand = 0i128;
+                let mut trial_notes = row_notes;
+                let mut separator = self.note_separator();
+                let mut end = start;
+                for (band, &body_height) in item.bands.iter().enumerate().skip(start) {
+                    let (band_notes, rest) =
+                        trial_notes.split_at(notes_through(trial_notes, TableBand { row, band }));
+                    demand += note_demand(body_height, band_notes, separator);
+                    if demand > i128::from(self.remaining()) {
                         break;
                     }
-                    height = next;
+                    if !band_notes.is_empty() {
+                        separator = 0;
+                    }
+                    trial_notes = rest;
+                    height = height.saturating_add(body_height);
+                    end = band + 1;
+                }
+                if end == start {
+                    if initial_notes != 0 {
+                        return Err(invalid(
+                            "footnote and reference table band exceed an empty page",
+                        ));
+                    }
+                    // Preserve the existing overflow behavior for an overheight band.
+                    height = item.bands[start];
                     end += 1;
                 }
+                let (placed_notes, rest) =
+                    row_notes.split_at(notes_through(row_notes, TableBand { row, band: end - 1 }));
+                let frame = self.frame();
+                for &note in placed_notes {
+                    self.footnotes.reference(note, self.pages.len() - 1, frame);
+                }
+                row_notes = rest;
                 output.push(self.row_fragment(section, block, row, start..end, height, false));
                 start = end;
             }
@@ -1104,7 +1261,7 @@ impl<'a> FlowCursor<'a> {
         paragraph: usize,
         setup: &PageSection,
         item: &MeasuredParagraph,
-        mut notes: &[MeasuredFootnoteBands<'a>],
+        mut notes: &[AnchoredFootnote<'a>],
     ) -> Result<(), WpsError> {
         let mut index = 0;
         while index < item.lines.len() {
@@ -1127,7 +1284,7 @@ impl<'a> FlowCursor<'a> {
                 for (offset, line) in item.lines[index..segment].iter().enumerate() {
                     height += i128::from(line.height);
                     while let Some((note, rest)) = trial.split_first() {
-                        if note.line != index + offset {
+                        if note.anchor != MeasuredFootnoteAnchor::ParagraphLine(index + offset) {
                             break;
                         }
                         if needs_separator {
@@ -1155,7 +1312,11 @@ impl<'a> FlowCursor<'a> {
                     self.advance(FlowBreak::Column, section, setup)?;
                     continue;
                 }
-                if fit == 0 && notes.first().is_some_and(|note| note.line == index) {
+                if fit == 0
+                    && notes.first().is_some_and(|note| {
+                        note.anchor == MeasuredFootnoteAnchor::ParagraphLine(index)
+                    })
+                {
                     return Err(invalid("footnote and reference line exceed an empty page"));
                 }
                 // A line or an orphan-control pair can exceed an empty frame.
@@ -1164,7 +1325,7 @@ impl<'a> FlowCursor<'a> {
                 for line in index..end {
                     let frame = self.frame();
                     while let Some((note, rest)) = notes.split_first() {
-                        if note.line != line {
+                        if note.anchor != MeasuredFootnoteAnchor::ParagraphLine(line) {
                             break;
                         }
                         self.footnotes.reference(*note, self.pages.len() - 1, frame);
@@ -1217,19 +1378,25 @@ impl MeasuredTableRow<'_> {
     fn height(&self) -> i64 {
         self.bands.iter().copied().fold(0, i64::saturating_add)
     }
+}
 
-    fn minimum(&self, capacity: i64) -> i64 {
-        let height = self.height();
-        if self.cannot_split && height <= capacity {
-            height
+fn notes_through(notes: &[AnchoredFootnote<'_>], anchor: MeasuredFootnoteAnchor) -> usize {
+    notes.partition_point(|note| note.anchor <= anchor)
+}
+
+fn note_demand(body: i64, notes: &[AnchoredFootnote<'_>], separator: i64) -> i128 {
+    let note_height: i128 = notes.iter().map(|note| i128::from(note.bands[0])).sum();
+    i128::from(body)
+        + note_height
+        + if notes.is_empty() {
+            0
         } else {
-            self.bands[0]
+            i128::from(separator)
         }
-    }
 }
 
 fn kept_height<'a, 'b: 'a>(
-    paragraphs: impl Iterator<Item = (&'a MeasuredParagraph, &'a [MeasuredFootnoteBands<'b>])>,
+    paragraphs: impl Iterator<Item = (&'a MeasuredParagraph, &'a [AnchoredFootnote<'b>])>,
 ) -> (i64, bool) {
     let mut sum = 0i64;
     let mut has_notes = false;

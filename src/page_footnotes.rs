@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use crate::float_layout::EmuRect;
-use crate::page_layout::{MeasuredFootnoteBands, PositionedFootnoteFragment};
+use crate::page_layout::{AnchoredFootnote, PositionedFootnoteFragment};
 use crate::{WpsError, WpsFormatError};
 
 #[derive(Default)]
@@ -16,7 +16,7 @@ pub(crate) struct FootnoteFlow<'a> {
 }
 
 struct PendingFootnote<'a> {
-    note: MeasuredFootnoteBands<'a>,
+    note: AnchoredFootnote<'a>,
     fragment: usize,
     next_band: usize,
 }
@@ -52,12 +52,7 @@ impl<'a> FootnoteFlow<'a> {
     }
 
     /// The reference placement has already budgeted for the first band.
-    pub(crate) fn reference(
-        &mut self,
-        note: MeasuredFootnoteBands<'a>,
-        page: usize,
-        frame: EmuRect,
-    ) {
+    pub(crate) fn reference(&mut self, note: AnchoredFootnote<'a>, page: usize, frame: EmuRect) {
         if self.reserved == 0 {
             self.reserved = self.first_separator;
         }

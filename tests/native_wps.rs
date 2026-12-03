@@ -136,7 +136,9 @@ fn public_native_wps_layout_and_round_trip() {
 
 fn check_measured_pagination(table: &wpsio::BinaryTable, source: &wpsio::page_layout::PageSection) {
     use wpsio::page_layout::{
-        EMU_PER_TWIP, MeasuredBlock, MeasuredBlockSection, MeasuredTableRow, paginate_blocks,
+        AnchoredFootnote, EMU_PER_TWIP, MeasuredBlock, MeasuredBlockSection,
+        MeasuredFootnoteAnchor, MeasuredTableRow, paginate_blocks,
+        paginate_blocks_with_anchored_footnotes,
     };
 
     // Use the stored heights as a floor and a controlled viewport to exercise
@@ -190,4 +192,50 @@ fn check_measured_pagination(table: &wpsio::BinaryTable, source: &wpsio::page_la
         assert_eq!(header.row, 0);
         assert!(page_rows.any(|row| !row.repeated));
     }
+
+    let (cell_index, cell) = table.rows[0]
+        .cells
+        .iter()
+        .enumerate()
+        .find(|(_, cell)| !cell.text.is_empty())
+        .unwrap();
+    let reference_cp = cell.text.start;
+    assert_eq!(table.cell_at(reference_cp), Some((0, cell_index)));
+    assert_eq!(table.cell_at(cell.mark), None);
+    let note = AnchoredFootnote {
+        section: 0,
+        block: 0,
+        anchor: MeasuredFootnoteAnchor::TableBand { row: 0, band: 0 },
+        reference_cp,
+        bands: &[400 * EMU_PER_TWIP],
+    };
+    let with_note = paginate_blocks_with_anchored_footnotes(
+        &[MeasuredBlockSection {
+            setup: &setup,
+            blocks: &[MeasuredBlock::Table(&rows)],
+        }],
+        &[note],
+        80 * EMU_PER_TWIP,
+        100 * EMU_PER_TWIP,
+    )
+    .unwrap();
+    assert_eq!(with_note.footnotes.len(), 1);
+    assert_eq!(with_note.footnotes[0].reference_cp, reference_cp);
+    assert_eq!(with_note.footnotes[0].page, 0);
+    assert_eq!(
+        with_note
+            .body
+            .table_rows
+            .iter()
+            .filter(|row| row.page == 0)
+            .count(),
+        3
+    );
+    assert!(
+        with_note
+            .body
+            .table_rows
+            .iter()
+            .any(|row| row.row == 0 && row.repeated)
+    );
 }

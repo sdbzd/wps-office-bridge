@@ -41,6 +41,18 @@ pub struct BinaryTable {
     pub rows: Vec<BinaryRow>,
 }
 
+impl BinaryTable {
+    /// Locate a global UTF-16 character position within a source row and cell.
+    /// The final cell mark is outside the cell's text range.
+    #[must_use]
+    pub fn cell_at(&self, cp: u32) -> Option<(usize, usize)> {
+        let row = self.rows.partition_point(|row| row.cp.end <= cp);
+        let cells = &self.rows.get(row)?.cells;
+        let cell = cells.iter().position(|cell| cell.text.contains(&cp))?;
+        Some((row, cell))
+    }
+}
+
 struct Marker {
     at: u32,
     depth: u32,

@@ -211,8 +211,13 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   原顺序排入下一页。同页的正文和表格使用扣除脚注后的空间。输出包含每个片段的
   源测量段范围，调用方可用起始下标判断是否续注。
 - `read_binary_footnote_stories` 提供普通分隔符、续注分隔符和续注提示的源范围。
-  多栏脚注、表格单元格中的脚注引用及续注提示的摆放仍待实现。
+  多栏脚注及续注提示的摆放仍待实现。
   [二进制分隔符故事](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/8465bee7-6c79-45a9-812e-58b0c5fd6cdc)
+- 表格内引用先用 `BinaryTable::cell_at(reference_cp)` 定位源行和单元格，记录引用落在
+  该行哪个测量段，再传入 `MeasuredFootnoteAnchor::TableBand`。调用
+  `paginate_blocks_with_anchored_footnotes` 可混排正文和行内表格脚注。脚注跟随
+  引用所在段，重复表头保留引用记号，脚注正文只排一次。当前覆盖单栏页底布局。
+  [重复表头中的脚注引用](https://www.wps.com/office-quick-solution/document-file-issues/stop-footnote-references-repeating-in-word-table-headers/)
 
 ### 原生二进制 WPS 表格和验证
 
