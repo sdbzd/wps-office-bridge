@@ -100,18 +100,36 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   [MS-DOC 表格规则](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/5b45f0e7-7760-4fdb-af88-0146de2feb4c)
 - OOXML 的 `resolve_formatting(source, story)` 给出段落、文字和所在单元格的
   有效属性。覆盖文档默认值、表格样式及常用位置条件、编号级别的段落格式、
-  命名段落和字符样式、直接格式。编号标记格式通过 `numbering_mark` 单独返回。
+  命名段落和字符样式、直接格式。显式 `cnfStyle` 可覆盖推导的行、单元格和段落条件。
+  普通位置通过表格网格推导，段落条件只作用于文字。编号级联支持 `numStyleLink`、
+  `styleLink`、样式绑定的级别和显式级别覆盖，标记格式通过 `numbering_mark` 返回。
   `read_theme_fonts(source)` 读取主题字体和 `themeFontLang`，然后用
   `ThemeFonts::resolve_run(&run.properties)` 得到 ASCII、西文、东亚和复杂文字
-  四个字体槽的家族名。实际字形选择、显式 `cnfStyle`、编号样式链接和分页渲染
-  仍待实现。
+  四个字体槽的家族名。编号计数、实际字形选择和分页由排版层处理。
   [主题字体语言](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.themefontlanguages?view=openxml-3.0.1)
   [WordprocessingML 样式层级](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.runstyle?view=openxml-3.0.1) ·
   [Word 表格样式优先级](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/14452bbe-be4d-4dbb-90e6-3d23ae9361bc)
-- 二进制的 `resolve_formatting_at(cp)` 组合显式命名样式、PAPX 与 CHPX，
-  解析常规字符相对开关。重复查询可先读取 `formatting()`，再调用
-  `Formatting::resolve_at`。二进制条件表样式、列表实例和 CLX 片段属性还需参与级联。
+- 二进制的 `resolve_formatting_at(cp)` 组合显式命名样式、PAPX、CHPX 和 CLX
+  片段修饰。段落修饰取段落结束位置，字符修饰取当前字符。可以用
+  `piece_modifier_word(cp)` 或 `piece_modifiers(cp)` 查看原始修饰或已解码操作。
+  重复查询可先读取 `formatting()`，再调用 `Formatting::resolve_at`。
+  二进制条件表样式和列表实例的求值仍待实现。
   [MS-DOC 属性求值](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/4e918665-c4da-41d8-aed5-615c2e96c216)
+
+## 分节页眉页脚
+
+- OOXML 用 `read_section_headers(main_part)` 读取各节声明和继承的六个槽。
+  `for_page(is_first_in_section, is_even_page_number)` 根据调用方提供的分页信息选择
+  实际故事。通过 `insert_section_header` 原子创建部件及引用，通过
+  `set_section_header` 绑定现有关系或恢复继承。原共享部件、关系及其媒体保留。
+  `set_first_page_headers` 和 `set_even_page_headers` 启用或停用不同页面的故事。
+  读取到故事路径后，可调用普通 XML、表格、样式接口处理页眉页脚内容。
+  [OOXML 页眉引用](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.headerreference)
+- 二进制用 `document().section_headers()` 读取全局 UTF-16 故事区间及跨节继承，
+  区间排除用于分隔故事的保护段落。用 `replace_section_header_text` 按故事
+  相对区间修改本节明确定义的文字，要求 UTF-16 长度相等，保留字段控制码、分节和
+  格式记录。新增、复制和改长二进制页眉页脚仍需同步重建分节及片段索引。
+  [MS-DOC Headers](https://learn.microsoft.com/nl-nl/openspecs/office_file_formats/ms-doc/8465bee7-6c79-45a9-812e-58b0c5fd6cdc)
 
 ## WPS Writer 功能清单
 
@@ -121,7 +139,7 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
 | 字符和多语言版式 | 中西文字体、字号、颜色、高亮、粗斜体、下划线、删除线、上下标、间距、缩放、字距微调、字形效果、语言和双向文字。拼音、竖排、双行合一、合字、带圈字符和着重号。 | OOXML 可编辑现有 XML，二进制提供直接格式记录。厂商专有属性和字体整形待验证。 |
 | 段落和编号 | 对齐、缩进、制表位、行距和段前段后、边框底纹、首字下沉、分页控制、大纲级别、项目符号、多级编号、重启和标题绑定。 | OOXML 可新增和移除编号部件，并读写编号元素。二进制保留原有记录并暴露原始属性。完整编号及行布局求值待实现。 |
 | 表格 | 行列和单元格、宽高及自动调整、网格、合并拆分、嵌套、边框底纹、位置和文字方向、表头重复、跨页和条件样式。 | OOXML 支持逻辑网格、嵌套、横纵合并读取、直接表行增删、显式网格列编辑及矩形单元格合并拆分。二进制能读取单元格、嵌套、初始网格及合并标志，可修改已存储的内联表头、断行和行高。 |
-| 分节和页面布局 | 纸张方向、页边距、装订线、栏、版心、分节符、页眉页脚、首页及奇偶页、页码、页边框、行号、文档网格和公文版式。 | OOXML 支持现有部件和元素修改。二进制支持读取标准 SEPX 和修改已有定长属性。页面重排和视觉比对待验证。 |
+| 分节和页面布局 | 纸张方向、页边距、装订线、栏、版心、分节符、页眉页脚、首页及奇偶页、页码、页边框、行号、文档网格和公文版式。 | OOXML 支持分节页眉页脚引用、首页及奇偶页设置和跨节继承。二进制支持读取标准 SEPX 和故事区间，以及定长属性或故事文本编辑。页面重排和视觉比对待验证。 |
 | 图形和对象 | 图片、裁剪、定位、文字环绕、水印、形状、文本框、艺术字、公式、图表、嵌入对象及其关系。 | OOXML 可定点更新现有部件并保留其他对象与关系。二进制保真写入保留这些记录。对象布局求值待实现。 |
 | 引用、审阅和控件 | 目录、题注、交叉引用、域及缓存结果、超链接、书签、脚注尾注、批注、修订、内容控件。 | OOXML 保留原部件及现有引用。二进制保留原记录。结构性编辑后的引用重算、修订匹配和页面级验证仍待完成。 |
 

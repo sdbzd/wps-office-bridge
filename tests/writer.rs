@@ -16,6 +16,10 @@ fn u32_at(bytes: &mut [u8], at: usize, value: u32) {
 }
 
 fn fixture(version: cfb::Version) -> Vec<u8> {
+    fixture_with_prms(version, vec![], [0; 3])
+}
+
+fn fixture_with_prms(version: cfb::Version, prcs: Vec<Vec<u8>>, words: [u16; 3]) -> Vec<u8> {
     let mut word = vec![0; 6144];
     u16_at(&mut word, 0, 0xa5ec);
     u16_at(&mut word, 2, 0xc1);
@@ -64,7 +68,7 @@ fn fixture(version: cfb::Version) -> Vec<u8> {
         );
     }
     let clx = Clx {
-        prcs: vec![],
+        prcs,
         pieces: vec![
             Piece {
                 cp_start: 0,
@@ -86,7 +90,12 @@ fn fixture(version: cfb::Version) -> Vec<u8> {
             },
         ],
     };
-    block(33, &clx.to_bytes());
+    let mut clx_bytes = clx.to_bytes();
+    let first_pcd = clx_bytes.len() - words.len() * 8;
+    for (index, word) in words.into_iter().enumerate() {
+        u16_at(&mut clx_bytes, first_pcd + index * 8 + 6, word);
+    }
+    block(33, &clx_bytes);
 
     word[0xa00..0xa0a].copy_from_slice(&[8, 0, 0x1f, 0xb0, 0xd0, 0x2f, 0x21, 0xb0, 0xa0, 5]);
     word[0x900] = 0x80; // compressed Euro sign
@@ -400,4 +409,165 @@ fn binary_lookups_apply_style_modifiers_then_resolve_relative_character_toggles(
         .collect();
     assert_eq!(bold, [1, 0]);
     assert!(doc.resolve_formatting_at(99).is_err());
+}
+
+#[test]
+fn binary_piece_modifiers_follow_character_and_paragraph_boundaries_and_round_trip() {
+    let italic = (1 << 8) | (0x56 << 1);
+    let input = fixture_with_prms(
+        cfb::Version::V3,
+        vec![vec![0x05, 0x24, 1, 0x35, 0x08, 0]],
+        [0, italic, 1],
+    );
+    let WriterSource::Binary(mut source) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    let doc = source.document();
+    assert_eq!(doc.piece_modifier_word(1).unwrap(), italic);
+    let short = doc.piece_modifiers(1).unwrap();
+    assert_eq!(
+        (short[0].opcode, short[0].operand.as_slice()),
+        (0x0836, &[1][..])
+    );
+    let complex = doc.piece_modifiers(4).unwrap();
+    assert_eq!(
+        complex.iter().map(|p| p.opcode).collect::<Vec<_>>(),
+        [0x2405, 0x0835]
+    );
+
+    let before_break = doc.resolve_formatting_at(1).unwrap();
+    let at_break = doc.resolve_formatting_at(4).unwrap();
+    let last = |ops: &[wpsio::Sprm], opcode| {
+        ops.iter()
+            .rev()
+            .find(|op| op.opcode == opcode)
+            .map(|op| op.operand[0])
+    };
+    assert_eq!(before_break.paragraph_style, 1);
+    assert_eq!(last(&before_break.paragraph, 0x2405), Some(1));
+    assert_eq!(at_break.paragraph, before_break.paragraph);
+    assert_eq!(last(&before_break.character, 0x0836), Some(1));
+    assert_eq!(last(&before_break.character, 0x0835), Some(1));
+    assert_eq!(last(&at_break.character, 0x0836), None);
+    assert_eq!(last(&at_break.character, 0x0835), Some(0));
+
+    assert_eq!(source.to_bytes().unwrap().as_ref(), input);
+    source.replace_text_range(3..4, "新").unwrap();
+    let output = source.to_bytes().unwrap();
+    let reopened = wpsio::WpsDocument::from_bytes(&output).unwrap();
+    assert_eq!(reopened.text, "€😀新\r");
+    assert_eq!(reopened.resolve_formatting_at(1).unwrap(), before_break);
+    assert_eq!(reopened.resolve_formatting_at(4).unwrap(), at_break);
+    assert_eq!(
+        reopened.container.require("1Table").unwrap(),
+        Container::from_bytes(&input)
+            .unwrap()
+            .require("1Table")
+            .unwrap(),
+    );
+
+    let invalid = fixture_with_prms(cfb::Version::V3, vec![], [0, 0, 3]);
+    let invalid = wpsio::WpsDocument::from_bytes(&invalid).unwrap();
+    assert_eq!(invalid.piece_modifier_word(4).unwrap(), 3);
+    assert!(invalid.piece_modifiers(4).is_err());
+    assert!(invalid.resolve_formatting_at(0).is_ok());
+}
+
+#[test]
+fn binary_section_headers_use_global_story_ranges_and_preserve_guards() {
+    use wpsio::HeaderFooterSlot::{DefaultHeader, FirstHeader};
+
+    let base = fixture(cfb::Version::V3);
+    let mut container = Container::from_bytes(&base).unwrap();
+    let mut word = container.require("WordDocument").unwrap().to_vec();
+    let mut table = container.require("1Table").unwrap().to_vec();
+    let mut block = |index: usize, bytes: &[u8]| {
+        u32_at(&mut word, 0x9a + index * 8, table.len() as u32);
+        u32_at(&mut word, 0x9e + index * 8, bytes.len() as u32);
+        table.extend_from_slice(bytes);
+    };
+    let text = "A\u{c}B!\rF\rOdd\r\rFirst\r\r\r";
+    let units: Vec<_> = text.encode_utf16().collect();
+    let cps = [
+        0_u32,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        5,
+        5,
+        5,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        u32::MAX,
+    ];
+    let mut sed = [0; 36];
+    u32_at(&mut sed, 4, 2);
+    u32_at(&mut sed, 8, units.len() as u32);
+    u32_at(&mut sed, 14, u32::MAX);
+    u32_at(&mut sed, 26, 0xa40);
+    block(6, &sed);
+    block(
+        11,
+        &cps.into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    block(31, &[0; 32]);
+    let clx = Clx {
+        prcs: vec![],
+        pieces: vec![Piece {
+            cp_start: 0,
+            cp_end: units.len() as u32,
+            fc: 0x840,
+            compressed: false,
+        }],
+    };
+    block(33, &clx.to_bytes());
+    u32_at(&mut word, 0x50, 2);
+    u32_at(&mut word, 0x54, 13);
+    word[0xa40..0xa45].copy_from_slice(&[3, 0, 0x0a, 0x30, 1]);
+    for (index, unit) in units.into_iter().enumerate() {
+        u16_at(&mut word, 0x840 + index * 2, unit);
+    }
+    container.set("WordDocument", word);
+    container.set("1Table", table.clone());
+    let input = container.to_bytes().unwrap();
+    let WriterSource::Binary(mut source) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    let sections = source.document().section_headers().unwrap();
+    assert_eq!(sections.len(), 2);
+    assert_eq!(sections[0].declared(DefaultHeader), Some(&(7..11)));
+    assert_eq!(sections[0].for_page(true, true).0, Some(&(7..11)));
+    assert!(sections[1].declared(FirstHeader).is_none());
+    assert_eq!(sections[1].for_page(true, false).0, Some(&(12..18)));
+    assert!(
+        source
+            .replace_section_header_text(1, DefaultHeader, 0..3, "New")
+            .is_err()
+    );
+    assert!(
+        source
+            .replace_section_header_text(0, DefaultHeader, 4..5, "!")
+            .is_err()
+    );
+    assert_eq!(source.to_bytes().unwrap().as_ref(), input);
+    source
+        .replace_section_header_text(0, DefaultHeader, 0..3, "New")
+        .unwrap();
+    let output = source.to_bytes().unwrap();
+    let reopened = wpsio::WpsDocument::from_bytes(&output).unwrap();
+    assert_eq!(reopened.text, text.replace("Odd", "New"));
+    assert_eq!(reopened.section_headers().unwrap(), sections);
+    assert_eq!(reopened.container.require("1Table").unwrap(), table);
 }

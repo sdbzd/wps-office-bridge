@@ -302,7 +302,7 @@ impl OoxmlWriter<'_> {
         Ok(())
     }
 
-    fn transaction(
+    pub(crate) fn transaction(
         &mut self,
         operation: impl FnOnce(&mut Self) -> Result<(), WpsError>,
     ) -> Result<(), WpsError> {

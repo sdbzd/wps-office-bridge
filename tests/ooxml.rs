@@ -813,3 +813,350 @@ fn theme_font_families_use_settings_languages_and_later_literal_overrides() {
     assert_eq!(second.ascii.as_deref(), Some("Fixed"));
     assert_eq!(second.east_asia.as_deref(), Some("East Asian fallback"));
 }
+
+#[test]
+fn explicit_conditions_apply_at_row_cell_and_paragraph_scope() {
+    let bytes = story_package(
+        r#"
+      <w:tbl><w:tblPr><w:tblStyle w:val="Conditional"/><w:tblLook w:val="0600"/></w:tblPr>
+        <w:tr><w:trPr><w:cnfStyle w:val="100000000000"/></w:trPr>
+          <w:tc><w:tcPr><w:cnfStyle w:val="001000000000"/></w:tcPr>
+            <w:p><w:r><w:t>Cell</w:t></w:r></w:p>
+            <w:p><w:pPr><w:cnfStyle w:val="000000000000" w:lastColumn="1" w:firstRow="0"/></w:pPr>
+              <w:r><w:t>Explicit paragraph</w:t></w:r><w:r><w:rPr><w:color w:val="DDDDDD"/></w:rPr><w:t>Direct</w:t></w:r>
+            </w:p>
+          </w:tc>
+        </w:tr>
+      </w:tbl>
+    "#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&bytes).unwrap();
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}">
+      <w:style w:type="table" w:styleId="Conditional">
+        <w:tblStylePr w:type="firstRow"><w:rPr><w:color w:val="111111"/></w:rPr></w:tblStylePr>
+        <w:tblStylePr w:type="lastCol"><w:rPr><w:color w:val="222222"/></w:rPr></w:tblStylePr>
+        <w:tblStylePr w:type="nwCell"><w:rPr><w:color w:val="333333"/></w:rPr><w:tcPr><w:shd w:fill="F0F0F0"/></w:tcPr></w:tblStylePr>
+      </w:style>
+    </w:styles>"#
+    );
+    writer
+        .insert_related_part(
+            DOCUMENT,
+            "custom/styles.xml",
+            styles.into_bytes(),
+            STYLES_TYPE,
+            "styles",
+            &format!("{OFFICE_REL}/styles"),
+        )
+        .unwrap();
+    let resolved = writer.resolve_formatting(DOCUMENT, DOCUMENT).unwrap();
+    let color = |p: usize, r: usize| {
+        resolved[p].runs[r]
+            .properties
+            .get("color")
+            .and_then(|v| v.attribute("val"))
+    };
+    assert_eq!(color(0, 0), Some("333333"));
+    assert_eq!(color(1, 0), Some("222222"));
+    assert_eq!(color(1, 1), Some("DDDDDD"));
+    for p in &resolved {
+        assert_eq!(
+            p.cell_properties
+                .as_ref()
+                .unwrap()
+                .get("shd")
+                .unwrap()
+                .attribute("fill"),
+            Some("F0F0F0")
+        );
+    }
+}
+
+#[test]
+fn numbering_style_links_choose_bound_levels_and_respect_outer_overrides() {
+    let bytes = story_package(
+        r#"
+      <w:p><w:pPr><w:pStyle w:val="Heading"/></w:pPr><w:r><w:t>From level binding</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading"/><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr><w:r><w:t>Direct level</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Heading"/><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>Disabled</w:t></w:r></w:p>
+      <w:p><w:pPr><w:numPr><w:numId w:val="12"/></w:numPr></w:pPr><w:r><w:t>Provider resource</w:t></w:r></w:p>
+    "#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&bytes).unwrap();
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}">
+       <w:style w:type="paragraph" w:styleId="Heading"><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="7"/></w:numPr></w:pPr></w:style>
+       <w:style w:type="numbering" w:styleId="Linked"><w:basedOn w:val="NumberingBase"/></w:style>
+       <w:style w:type="numbering" w:styleId="NumberingBase"><w:pPr><w:numPr><w:numId w:val="0008"/></w:numPr></w:pPr></w:style>
+       <w:style w:type="numbering" w:styleId="Provider"/>
+    </w:styles>"#
+    );
+    let numbering = format!(
+        r#"<w:numbering xmlns:w="{W}">
+      <w:abstractNum w:abstractNumId="1"><w:numStyleLink w:val="Linked"/></w:abstractNum>
+      <w:abstractNum w:abstractNumId="2"><w:styleLink w:val="Linked"/>
+          <w:lvl w:ilvl="0"><w:pPr><w:ind w:left="100"/></w:pPr></w:lvl>
+          <w:lvl w:ilvl="2"><w:pStyle w:val="Heading"/><w:pPr><w:ind w:left="200"/></w:pPr></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="3"><w:numStyleLink w:val="Provider"/></w:abstractNum>
+      <w:abstractNum w:abstractNumId="4"><w:styleLink w:val="Provider"/><w:lvl w:ilvl="0"><w:pPr><w:ind w:left="600"/></w:pPr></w:lvl></w:abstractNum>
+      <w:num w:numId="7"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="2"><w:lvl w:ilvl="2"><w:pStyle w:val="Heading"/><w:pPr><w:ind w:left="300"/></w:pPr><w:rPr><w:b/></w:rPr></w:lvl></w:lvlOverride></w:num>
+      <w:num w:numId="8"><w:abstractNumId w:val="2"/><w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:pPr><w:ind w:left="400"/></w:pPr></w:lvl></w:lvlOverride></w:num>
+      <w:num w:numId="12"><w:abstractNumId w:val="3"/></w:num>
+    </w:numbering>"#
+    );
+    writer
+        .insert_related_part(
+            DOCUMENT,
+            "custom/styles.xml",
+            styles.into_bytes(),
+            STYLES_TYPE,
+            "styles",
+            &format!("{OFFICE_REL}/styles"),
+        )
+        .unwrap();
+    writer
+        .insert_related_part(
+            DOCUMENT,
+            "custom/numbering.xml",
+            numbering.into_bytes(),
+            NUMBERING_TYPE,
+            "numbering",
+            &format!("{OFFICE_REL}/numbering"),
+        )
+        .unwrap();
+    let resolved = writer.resolve_formatting(DOCUMENT, DOCUMENT).unwrap();
+    let left: Vec<_> = resolved
+        .iter()
+        .map(|p| p.properties.get("ind").and_then(|i| i.attribute("left")))
+        .collect();
+    assert_eq!(left, [Some("300"), Some("400"), None, Some("600")]);
+    assert_eq!(
+        resolved[0]
+            .numbering_mark
+            .get("b")
+            .unwrap()
+            .attribute("val"),
+        Some("1")
+    );
+    writer
+        .edit_xml_element(
+            "custom/styles.xml",
+            |n| n.has_tag_name((W, "numId")) && n.attribute((W, "val")) == Some("0008"),
+            |s| s.replace("0008", "7"),
+        )
+        .unwrap();
+    assert!(
+        writer
+            .resolve_formatting(DOCUMENT, DOCUMENT)
+            .unwrap_err()
+            .to_string()
+            .contains("cyclic numbering")
+    );
+}
+
+#[test]
+fn section_header_footers_follow_page_variants_and_preserve_shared_parts() {
+    use wpsio::HeaderFooterSlot::{
+        DefaultFooter, DefaultHeader, EvenHeader, FirstFooter, FirstHeader,
+    };
+
+    let rs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let body = format!(
+        r#"<w:document xmlns:w="{W}" xmlns:r="{rs}" xmlns:x="urn:wps"><w:body>
+        <w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="odd"/>
+        <w:headerReference w:type="first" r:id="first"/><w:footerReference w:type="default" r:id="foot"/>
+        <w:footerReference w:type="first" r:id="foot"/><w:titlePg/><w:sectPrChange w:id="3">
+        <w:sectPr><w:headerReference w:type="even" r:id="obsolete"/></w:sectPr>
+        </w:sectPrChange></w:sectPr></w:pPr></w:p>
+        <w:p><w:pPr><w:sectPr><w:headerReference w:type="even" r:id="even" x:keep="yes"/>
+        <w:titlePg w:val="false"/></w:sectPr></w:pPr></w:p>
+        <w:p/><w:sectPr><w:titlePg/><x:extension/></w:sectPr></w:body></w:document>"#
+    );
+    let rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="odd" Type="{rs}/header" Target="stories/odd.xml"/>
+        <Relationship Id="first" Type="{rs}/header" Target="stories/first.xml"/>
+        <Relationship Id="even" Type="{rs}/header" Target="stories/even.xml"/>
+        <Relationship Id="foot" Type="{rs}/footer" Target="stories/foot.xml"/>
+        <Relationship Id="settings" Type="{rs}/settings" Target="options.xml"/>
+        </Relationships>"#
+    );
+    let hdr = format!(r#"<w:hdr xmlns:w="{W}"><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:hdr>"#);
+    let ftr = format!(r#"<w:ftr xmlns:w="{W}"><w:p><w:fldSimple w:instr="PAGE"/></w:p></w:ftr>"#);
+    let settings = format!(r#"<w:settings xmlns:w="{W}"><w:evenAndOddHeaders/></w:settings>"#);
+    let mut zip = Zip::from_bytes(&package(styles().into_bytes(), false)).unwrap();
+    zip.entries.retain(|entry| entry.name != DOCUMENT);
+    zip.entries.extend(
+        [
+            (DOCUMENT, body.as_bytes()),
+            ("word/_rels/document.xml.rels", rels.as_bytes()),
+            ("word/options.xml", settings.as_bytes()),
+            ("word/stories/odd.xml", hdr.as_bytes()),
+            ("word/stories/even.xml", hdr.as_bytes()),
+            ("word/stories/first.xml", hdr.as_bytes()),
+            ("word/stories/foot.xml", ftr.as_bytes()),
+            (
+                "word/stories/_rels/odd.xml.rels",
+                b"keep story relationships",
+            ),
+        ]
+        .into_iter()
+        .map(|(name, bytes)| ZipEntry {
+            name: name.into(),
+            bytes: bytes.to_vec(),
+            directory: false,
+        }),
+    );
+    let input = zip.to_bytes();
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    let sections = writer.read_section_headers(DOCUMENT).unwrap();
+    assert_eq!(sections.len(), 3);
+    assert_eq!(
+        sections[0].for_page(true, true).0.unwrap().relationship_id,
+        "first"
+    );
+    assert!(sections[0].for_page(false, true).0.is_none());
+    assert_eq!(
+        sections[1].for_page(true, true).0.unwrap().relationship_id,
+        "even"
+    );
+    assert_eq!(
+        sections[1]
+            .for_page(false, false)
+            .1
+            .unwrap()
+            .relationship_id,
+        "foot"
+    );
+    assert!(sections[2].declared(DefaultHeader).is_none());
+    assert_eq!(
+        sections[2].effective(FirstHeader).unwrap().relationship_id,
+        "first"
+    );
+    assert_eq!(
+        sections[2].effective(FirstFooter).unwrap().relationship_id,
+        "foot"
+    );
+    assert_eq!(
+        sections[2]
+            .effective(DefaultFooter)
+            .unwrap()
+            .relationship_id,
+        "foot"
+    );
+    assert_eq!(writer.to_bytes().unwrap(), input);
+
+    assert!(
+        writer
+            .set_section_header(DOCUMENT, 1, EvenHeader, Some("foot"))
+            .is_err()
+    );
+    assert!(
+        writer
+            .insert_section_header(
+                DOCUMENT,
+                9,
+                DefaultFooter,
+                "word/new.xml",
+                "new",
+                ftr.as_bytes().to_vec(),
+            )
+            .is_err()
+    );
+    assert_eq!(writer.to_bytes().unwrap(), input);
+
+    writer
+        .set_section_header(DOCUMENT, 1, EvenHeader, Some("odd"))
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&writer.read_part(DOCUMENT).unwrap())
+            .contains(r#"r:id="odd" x:keep="yes""#)
+    );
+    writer
+        .set_section_header(DOCUMENT, 1, EvenHeader, None)
+        .unwrap();
+    writer
+        .insert_section_header(
+            DOCUMENT,
+            2,
+            DefaultFooter,
+            "word/new.xml",
+            "new",
+            ftr.as_bytes().to_vec(),
+        )
+        .unwrap();
+    let result = writer.to_bytes().unwrap();
+    let reopened = OoxmlWriter::from_bytes(&result).unwrap();
+    let sections = reopened.read_section_headers(DOCUMENT).unwrap();
+    assert!(sections[1].for_page(true, true).0.is_none());
+    assert_eq!(
+        sections[2].declared(DefaultFooter).unwrap().part,
+        "word/new.xml"
+    );
+    assert_eq!(
+        sections[0].effective(DefaultFooter).unwrap().part,
+        "word/stories/foot.xml"
+    );
+    assert_eq!(
+        reopened
+            .read_part("word/stories/foot.xml")
+            .unwrap()
+            .as_ref(),
+        ftr.as_bytes()
+    );
+    assert_eq!(
+        reopened
+            .read_part("word/stories/_rels/odd.xml.rels")
+            .unwrap()
+            .as_ref(),
+        b"keep story relationships"
+    );
+    let changed_doc = reopened.read_part(DOCUMENT).unwrap();
+    let changed_doc = String::from_utf8_lossy(&changed_doc);
+    assert!(changed_doc.contains(r#"r:id="obsolete""#));
+    assert!(changed_doc.contains("<x:extension/>"));
+}
+
+#[test]
+fn section_header_toggles_create_missing_settings_and_keep_dormant_references() {
+    use wpsio::HeaderFooterSlot::DefaultHeader;
+    let input = package(styles().into_bytes(), false);
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    let mut document = String::from_utf8(writer.read_part(DOCUMENT).unwrap().into_owned()).unwrap();
+    document = document.replace("<w:sectPr><w:pgMar w:left=\"1440\"/></w:sectPr>", "");
+    writer
+        .replace_part(DOCUMENT, document.into_bytes())
+        .unwrap();
+    writer.set_first_page_headers(DOCUMENT, 0, true).unwrap();
+    writer.set_even_page_headers(DOCUMENT, true).unwrap();
+    writer
+        .insert_section_header(
+            DOCUMENT,
+            0,
+            DefaultHeader,
+            "word/wps-header.xml",
+            "rIdNewStory",
+            format!("<w:hdr xmlns:w=\"{W}\"><w:p/></w:hdr>").into_bytes(),
+        )
+        .unwrap();
+    let sections = writer.read_section_headers(DOCUMENT).unwrap();
+    assert!(sections[0].different_first_page && sections[0].different_even_pages);
+    assert!(sections[0].for_page(true, false).0.is_none());
+    writer.set_first_page_headers(DOCUMENT, 0, false).unwrap();
+    writer.set_even_page_headers(DOCUMENT, false).unwrap();
+    let sections = writer.read_section_headers(DOCUMENT).unwrap();
+    assert!(!sections[0].different_first_page && !sections[0].different_even_pages);
+    assert_eq!(
+        sections[0].for_page(true, true).0.unwrap().part,
+        "word/wps-header.xml"
+    );
+    assert!(
+        writer
+            .relationships(Some(DOCUMENT))
+            .unwrap()
+            .iter()
+            .any(|rel| rel.relationship_type.ends_with("/settings"))
+    );
+}

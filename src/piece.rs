@@ -49,11 +49,7 @@ impl Piece {
     #[must_use]
     pub fn byte_len(&self) -> usize {
         let chars = self.char_len() as usize;
-        if self.compressed {
-            chars
-        } else {
-            chars * 2
-        }
+        if self.compressed { chars } else { chars * 2 }
     }
 
     /// Byte offset of the piece inside `WordDocument`.
@@ -85,37 +81,9 @@ impl Clx {
     /// or the piece table is malformed.
     pub fn parse(clx: &[u8]) -> Result<Self, WpsError> {
         let mut parsed = Self::default();
-        let mut cursor = 0usize;
-
-        while cursor < clx.len() {
-            match clx[cursor] {
-                CLXT_PRC => {
-                    let cb = read_u16(clx, cursor + 1, "Prc.cbGrpprl")? as usize;
-                    let end = cursor + 3 + cb;
-                    let grpprl = clx
-                        .get(cursor + 3..end)
-                        .ok_or_else(|| WpsFormatError::Truncated("Prc".into()))?;
-                    parsed.prcs.push(grpprl.to_vec());
-                    cursor = end;
-                }
-                CLXT_PCDT => {
-                    let lcb = read_u32(clx, cursor + 1, "Pcdt.lcb")? as usize;
-                    let end = cursor + 5 + lcb;
-                    let plc = clx
-                        .get(cursor + 5..end)
-                        .ok_or_else(|| WpsFormatError::Truncated("Pcdt".into()))?;
-                    parsed.pieces = parse_plc_pcd(plc)?;
-                    return Ok(parsed);
-                }
-                other => {
-                    return Err(WpsFormatError::Inconsistent(format!(
-                        "unknown clxt {other:#04X} at offset {cursor}"
-                    ))
-                    .into());
-                }
-            }
+        if let Some(plc) = locate_plc(clx, |prc| parsed.prcs.push(prc.to_vec()))? {
+            parsed.pieces = parse_plc_pcd(plc)?;
         }
-
         Ok(parsed)
     }
 
@@ -140,6 +108,48 @@ impl Clx {
         out.extend_from_slice(&plc);
         out
     }
+}
+
+/// Read the original property modifier word of a PCD without rebuilding CLX.
+pub(crate) fn prm_at(clx: &[u8], piece: usize) -> Result<u16, WpsError> {
+    let plc = locate_plc(clx, |_| {})?.ok_or_else(|| WpsFormatError::Truncated("Pcdt".into()))?;
+    if plc.len() < 4 || !(plc.len() - 4).is_multiple_of(12) {
+        return Err(WpsFormatError::Inconsistent("invalid PlcPcd length".into()).into());
+    }
+    let count = (plc.len() - 4) / 12;
+    if piece >= count {
+        return Err(WpsFormatError::Inconsistent("PCD index outside CLX".into()).into());
+    }
+    read_u16(plc, (count + 1) * 4 + piece * 8 + 6, "Pcd.Prm")
+}
+
+fn locate_plc(clx: &[u8], mut prc: impl FnMut(&[u8])) -> Result<Option<&[u8]>, WpsError> {
+    let mut rest = clx;
+    while let Some(&tag) = rest.first() {
+        let (start, length, label) = match tag {
+            CLXT_PRC => (3usize, read_u16(rest, 1, "Prc.cbGrpprl")? as usize, "Prc"),
+            CLXT_PCDT => (5, read_u32(rest, 1, "Pcdt.lcb")? as usize, "Pcdt"),
+            other => {
+                return Err(WpsFormatError::Inconsistent(format!(
+                    "unknown clxt {other:#04X} at offset {}",
+                    clx.len() - rest.len()
+                ))
+                .into());
+            }
+        };
+        let end = start
+            .checked_add(length)
+            .ok_or_else(|| WpsFormatError::Truncated(label.into()))?;
+        let payload = rest
+            .get(start..end)
+            .ok_or_else(|| WpsFormatError::Truncated(label.into()))?;
+        if tag == CLXT_PCDT {
+            return Ok(Some(payload));
+        }
+        prc(payload);
+        rest = &rest[end..];
+    }
+    Ok(None)
 }
 
 fn parse_plc_pcd(plc: &[u8]) -> Result<Vec<Piece>, WpsError> {

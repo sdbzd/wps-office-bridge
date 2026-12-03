@@ -13,6 +13,11 @@ use crate::{
     OoxmlWriter, RelationshipTarget, TableCellAddress, WpsError, WpsFormatError, format::xml_text,
 };
 
+use crate::table_conditions::{
+    Conditions, EVEN_COL, EVEN_ROW, FIRST_COL, FIRST_ROW, LAST_COL, LAST_ROW, ODD_COL, ODD_ROW,
+    STYLE_ORDER, Scope,
+};
+
 /// A namespace-qualified formatting property and its XML data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WordProperty {
@@ -135,11 +140,16 @@ impl OoxmlWriter<'_> {
             styles.defaults("pPr", &mut paragraph_format);
             styles.defaults("rPr", &mut character_format);
             let cell_properties = if let (Some(address), Some(node)) = (cell, cell_node) {
+                let row_pr = node
+                    .ancestors()
+                    .find(|n| n.has_tag_name((ns, "tr")))
+                    .and_then(|row| child(row, ns, "trPr"));
+                let scopes = [row_pr, child(node, ns, "tcPr"), properties];
                 let mut cell_format = apply_table(
                     &styles,
                     &tables,
                     table_nodes[address.table],
-                    address,
+                    (address, scopes),
                     ns,
                     &mut paragraph_format,
                     &mut character_format,
@@ -165,7 +175,8 @@ impl OoxmlWriter<'_> {
             if let Some(numbering) = &numbering {
                 apply_numbering(
                     numbering,
-                    &list_selector,
+                    &styles,
+                    (&list_selector, &para_chain, properties),
                     &mut paragraph_format,
                     &mut numbering_mark,
                 )?;
@@ -299,7 +310,7 @@ fn apply_table(
     styles: &Styles<'_, '_>,
     tables: &StoryTables,
     table_node: Node<'_, '_>,
-    address: TableCellAddress,
+    (address, scopes): (TableCellAddress, [Option<Node<'_, '_>>; 3]),
     ns: &str,
     paragraph: &mut WordProperties,
     character: &mut WordProperties,
@@ -355,46 +366,56 @@ fn apply_table(
     let h_band = address.row.saturating_sub(usize::from(first_row)) / band("tblStyleRowBandSize");
     let v_band = (cell.columns.start as usize).saturating_sub(usize::from(first_col))
         / band("tblStyleColBandSize");
-    let conditions = [
-        ("wholeTable", true),
+    let mut cell_conditions = Conditions::default();
+    for (flag, enabled) in [
+        (FIRST_ROW, top),
+        (LAST_ROW, bottom),
+        (FIRST_COL, left),
+        (LAST_COL, right),
         (
-            "band1Horz",
+            ODD_ROW,
             !flag("noHBand", 0x200) && !top && !bottom && h_band % 2 == 0,
         ),
         (
-            "band2Horz",
+            EVEN_ROW,
             !flag("noHBand", 0x200) && !top && !bottom && h_band % 2 != 0,
         ),
         (
-            "band1Vert",
+            ODD_COL,
             !flag("noVBand", 0x400) && !left && !right && v_band % 2 == 0,
         ),
         (
-            "band2Vert",
+            EVEN_COL,
             !flag("noVBand", 0x400) && !left && !right && v_band % 2 != 0,
         ),
-        ("firstCol", left),
-        ("lastCol", right),
-        ("firstRow", top),
-        ("lastRow", bottom),
-        ("nwCell", top && left),
-        ("neCell", top && right),
-        ("swCell", bottom && left),
-        ("seCell", bottom && right),
-    ];
-    for (kind, enabled) in conditions {
-        if enabled {
-            for &style in &chain {
-                for layer in style.children().filter(|n| {
-                    n.has_tag_name((styles.ns, "tblStylePr"))
-                        && n.attribute((styles.ns, "type")) == Some(kind)
-                }) {
-                    merge(paragraph, child(layer, styles.ns, "pPr"), Mode::Absolute);
+    ] {
+        cell_conditions.position(flag, enabled);
+    }
+    cell_conditions.overlay(scopes[0], ns, Scope::Row)?;
+    cell_conditions.overlay(scopes[1], ns, Scope::Cell)?;
+    let mut text_conditions = cell_conditions;
+    text_conditions.overlay(scopes[2], ns, Scope::Paragraph)?;
+
+    for (kind, flag) in std::iter::once(("wholeTable", 0)).chain(STYLE_ORDER) {
+        let cell_enabled = flag == 0 || cell_conditions.active(flag);
+        let text_enabled = flag == 0 || text_conditions.active(flag);
+        if !cell_enabled && !text_enabled {
+            continue;
+        }
+        for &style in &chain {
+            for layer in style.children().filter(|n| {
+                n.has_tag_name((styles.ns, "tblStylePr"))
+                    && n.attribute((styles.ns, "type")) == Some(kind)
+            }) {
+                if cell_enabled {
                     merge(
                         &mut cell_format,
                         child(layer, styles.ns, "tcPr"),
                         Mode::Absolute,
                     );
+                }
+                if text_enabled {
+                    merge(paragraph, child(layer, styles.ns, "pPr"), Mode::Absolute);
                     merge(character, child(layer, styles.ns, "rPr"), Mode::Absolute);
                 }
             }
@@ -436,7 +457,8 @@ fn numbering_part<'a>(
 
 fn apply_numbering(
     document: &Document<'_>,
-    selector: &WordProperties,
+    styles: &Styles<'_, '_>,
+    (selector, paragraph_styles, direct): (&WordProperties, &[Node<'_, '_>], Option<Node<'_, '_>>),
     out: &mut WordProperties,
     mark: &mut WordProperties,
 ) -> Result<(), WpsError> {
@@ -445,39 +467,166 @@ fn apply_numbering(
             .get("numPr")?
             .children
             .iter()
-            .find(|p| p.name == name)?
+            .find(|p| p.name == name && is_word(p))?
             .attribute("val")
     };
-    let Some(id) = find_field("numId").filter(|v| *v != "0") else {
+    let Some(id) = find_field("numId").and_then(number).filter(|&id| id != 0) else {
         return Ok(());
     };
-    let level = find_field("ilvl").unwrap_or("0");
     let root = document.root_element();
     let ns = namespace(root)?;
-    let Some(num) = find_numbering(root, ns, "num", "numId", id) else {
+    if !root.has_tag_name((ns, "numbering")) {
+        return Err(invalid("expected a WordprocessingML numbering part"));
+    }
+    let Some(instance) = numbered_child(root, ns, "num", "numId", id) else {
         return Ok(());
     };
-    let override_level =
-        find_numbering(num, ns, "lvlOverride", "ilvl", level).and_then(|n| child(n, ns, "lvl"));
-    let abstract_level = value(num, ns, "abstractNumId")
-        .and_then(|id| find_numbering(root, ns, "abstractNum", "abstractNumId", id))
-        .and_then(|definition| find_numbering(definition, ns, "lvl", "ilvl", level));
-    if let Some(lvl) = override_level.or(abstract_level) {
+    let Some(levels) = NumberingLevels::resolve(root, ns, instance, styles)? else {
+        return Ok(());
+    };
+
+    let explicit_level = direct.and_then(|p| {
+        let ns = p.tag_name().namespace()?;
+        number(value(child(p, ns, "numPr")?, ns, "ilvl")?)
+    });
+    let linked_level = || {
+        paragraph_styles.iter().rev().find_map(|style| {
+            let name = style.attribute((styles.ns, "styleId"))?;
+            (0..9u32).find(|&level| {
+                levels
+                    .level(level)
+                    .and_then(|node| value(node, ns, "pStyle"))
+                    == Some(name)
+            })
+        })
+    };
+    let contextual_level = || {
+        // An ilvl stored by a named paragraph style is selected from lvl/pStyle
+        // instead. Direct paragraph formatting can still name an explicit level.
+        if paragraph_styles.iter().any(|style| {
+            child(*style, styles.ns, "pPr")
+                .and_then(|p| child(p, styles.ns, "numPr"))
+                .and_then(|p| value(p, styles.ns, "ilvl"))
+                .is_some()
+        }) {
+            return None;
+        }
+        find_field("ilvl").and_then(number)
+    };
+    let level = explicit_level
+        .or_else(linked_level)
+        .or_else(contextual_level)
+        .unwrap_or(0);
+    if let Some(lvl) = levels.level(level) {
         merge(out, child(lvl, ns, "pPr"), Mode::Absolute);
         merge(mark, child(lvl, ns, "rPr"), Mode::Absolute);
     }
     Ok(())
 }
 
-fn find_numbering<'a, 'i>(
+struct NumberingLevels<'a, 'i> {
+    ns: &'a str,
+    instances: Vec<Node<'a, 'i>>,
+    definition: Node<'a, 'i>,
+}
+
+impl<'a, 'i> NumberingLevels<'a, 'i> {
+    fn resolve(
+        root: Node<'a, 'i>,
+        ns: &'a str,
+        instance: Node<'a, 'i>,
+        styles: &Styles<'_, '_>,
+    ) -> Result<Option<Self>, WpsError> {
+        let find_definition = |num| {
+            value(num, ns, "abstractNumId")
+                .and_then(number)
+                .and_then(|id| numbered_child(root, ns, "abstractNum", "abstractNumId", id))
+        };
+        let Some(mut definition) = find_definition(instance) else {
+            return Ok(None);
+        };
+        let mut instances = vec![instance];
+        let mut visited = HashSet::new();
+        while let Some(style_id) = value(definition, ns, "numStyleLink") {
+            if !visited.insert(definition.id()) {
+                return Err(invalid("cyclic numbering style links"));
+            }
+            let mut bound_num = None;
+            if styles
+                .by_id
+                .get(style_id)
+                .is_some_and(|style| style.attribute((styles.ns, "type")) == Some("numbering"))
+            {
+                bound_num = styles
+                    .chain(Some(style_id), "numbering")?
+                    .into_iter()
+                    .rev()
+                    .find_map(|style| {
+                        let ppr = child(style, styles.ns, "pPr")?;
+                        let numpr = child(ppr, styles.ns, "numPr")?;
+                        number(value(numpr, styles.ns, "numId")?)
+                    });
+            }
+            if let Some(id) = bound_num {
+                if id == 0 {
+                    return Ok(None);
+                }
+                let Some(linked) = numbered_child(root, ns, "num", "numId", id) else {
+                    break;
+                };
+                let Some(linked_definition) = find_definition(linked) else {
+                    break;
+                };
+                instances.push(linked);
+                definition = linked_definition;
+            } else {
+                let mut providers = root.children().filter(|node| {
+                    node.has_tag_name((ns, "abstractNum"))
+                        && value(*node, ns, "styleLink") == Some(style_id)
+                });
+                let Some(provider) = providers.next() else {
+                    break;
+                };
+                if providers.next().is_some() {
+                    return Err(invalid(
+                        "multiple abstract numbering definitions provide the same numbering style",
+                    ));
+                }
+                definition = provider;
+            }
+        }
+        Ok(Some(Self {
+            ns,
+            instances,
+            definition,
+        }))
+    }
+
+    fn level(&self, level: u32) -> Option<Node<'a, 'i>> {
+        // The referencing instance's explicit level wins over linked instances.
+        self.instances
+            .iter()
+            .find_map(|&instance| {
+                numbered_child(instance, self.ns, "lvlOverride", "ilvl", level)
+                    .and_then(|node| child(node, self.ns, "lvl"))
+            })
+            .or_else(|| numbered_child(self.definition, self.ns, "lvl", "ilvl", level))
+    }
+}
+
+fn numbered_child<'a, 'i>(
     node: Node<'a, 'i>,
     ns: &str,
     tag: &str,
     key: &str,
-    val: &str,
+    id: u32,
 ) -> Option<Node<'a, 'i>> {
     node.children()
-        .find(|n| n.has_tag_name((ns, tag)) && n.attribute((ns, key)) == Some(val))
+        .find(|n| n.has_tag_name((ns, tag)) && n.attribute((ns, key)).and_then(number) == Some(id))
+}
+
+fn number(raw: &str) -> Option<u32> {
+    raw.trim().parse().ok()
 }
 
 fn merge(target: &mut WordProperties, node: Option<Node<'_, '_>>, mode: Mode) {
@@ -488,7 +637,7 @@ fn merge(target: &mut WordProperties, node: Option<Node<'_, '_>>, mode: Mode) {
         if child.tag_name().namespace() == ns
             && matches!(
                 name,
-                "pStyle" | "rStyle" | "tblStyle" | "pPrChange" | "rPrChange"
+                "pStyle" | "rStyle" | "tblStyle" | "pPrChange" | "rPrChange" | "cnfStyle"
             )
         {
             continue;

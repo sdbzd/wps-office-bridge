@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use crate::{Formatting, Sprm, StyleSheet, WpsDocument, WpsError, WpsFormatError, sprm};
+use crate::{
+    FormatRun, Formatting, PapxRun, Sprm, StyleSheet, WpsDocument, WpsError, WpsFormatError, sprm,
+};
 
 /// Stored MS-DOC paragraph and character layers at one UTF-16 position.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,13 +35,13 @@ impl WpsDocument {
 
 impl Formatting {
     /// Apply the document's paragraph style chain, explicit character style
-    /// and direct PAPX/CHPX. Relative character toggles use their current
+    /// and direct PAPX/CHPX followed by the appropriate CLX piece modifiers.
+    /// Relative character toggles use their current
     /// named-style baseline. Other relative and proprietary operands remain
     /// in precedence order for the consumer.
     ///
     /// Use a formatting snapshot from the supplied document. Binary table
-    /// style conditions, list instances and CLX piece modifiers require
-    /// additional evaluation.
+    /// style conditions and list instances require additional evaluation.
     ///
     /// # Errors
     ///
@@ -53,10 +55,7 @@ impl Formatting {
         if cp >= document.clx.total_chars() {
             return Err(WpsFormatError::Inconsistent("CP outside the piece table".into()).into());
         }
-        let paragraph_run = self
-            .paragraphs
-            .get(self.paragraphs.partition_point(|run| run.cp.end <= cp))
-            .filter(|r| r.cp.contains(&cp));
+        let (paragraph_run, paragraph_cp) = paragraph_anchor(self, document, cp);
         let character_run = self
             .characters
             .get(self.characters.partition_point(|run| run.cp.end <= cp))
@@ -65,11 +64,23 @@ impl Formatting {
             .map(|r| document.paragraph_properties(&r.record))
             .transpose()?
             .unwrap_or_default();
-        let paragraph_direct = sprm::parse(&papx)?;
-        let character_direct = character_run
+        let mut paragraph_direct = sprm::parse(&papx)?;
+        paragraph_direct.extend(
+            document
+                .piece_modifiers(paragraph_cp)?
+                .into_iter()
+                .filter(|op| group(op) == 1),
+        );
+        let mut character_direct = character_run
             .map(|r| sprm::parse(&r.record.chpx))
             .transpose()?
             .unwrap_or_default();
+        character_direct.extend(
+            document
+                .piece_modifiers(cp)?
+                .into_iter()
+                .filter(|op| group(op) == 2),
+        );
         let paragraph_style = selected_style(&paragraph_direct, 0x4600)
             .or_else(|| paragraph_run.map(|r| r.record.istd))
             .unwrap_or(0);
@@ -100,6 +111,49 @@ impl Formatting {
             character,
         })
     }
+}
+
+// PAPX is sourced from the paragraph's mark. A projected run can end at a
+// piece boundary before reaching its physical FKP boundary.
+fn paragraph_anchor<'a>(
+    formatting: &'a Formatting,
+    document: &WpsDocument,
+    cp: u32,
+) -> (Option<&'a FormatRun<PapxRun>>, u32) {
+    let find = |position| {
+        formatting
+            .paragraphs
+            .get(
+                formatting
+                    .paragraphs
+                    .partition_point(|run| run.cp.end <= position),
+            )
+            .filter(|run| run.cp.contains(&position))
+    };
+    let first = find(cp);
+    let mut current = first;
+    while let Some(run) = current {
+        let last = run.cp.end - 1;
+        let index = document
+            .clx
+            .pieces
+            .partition_point(|piece| piece.cp_end <= last);
+        let Some(piece) = document.clx.pieces.get(index) else {
+            break;
+        };
+        let width = if piece.compressed { 1 } else { 2 };
+        let physical_end =
+            piece.byte_offset() as u64 + u64::from(run.cp.end - piece.cp_start) * width;
+        if physical_end >= u64::from(run.record.fc_end) || run.cp.end >= document.clx.total_chars()
+        {
+            return (Some(run), last);
+        }
+        current = find(run.cp.end);
+        if current.is_none() {
+            return (Some(run), last);
+        }
+    }
+    (first, cp)
 }
 
 fn selected_style(ops: &[Sprm], opcode: u16) -> Option<u16> {

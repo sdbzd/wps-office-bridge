@@ -523,7 +523,7 @@ fn read_clx(table: &[u8], fib: &Fib) -> Result<Vec<u8>, WpsError> {
 
 /// Resolve the text as UTF-16 units before decoding to preserve surrogate pairs
 /// spanning two pieces and positions in all stories.
-fn resolve_units(word: &[u8], clx: &Clx) -> Result<Vec<u16>, WpsError> {
+pub(crate) fn resolve_units(word: &[u8], clx: &Clx) -> Result<Vec<u16>, WpsError> {
     let mut units = Vec::new();
     for piece in &clx.pieces {
         if piece.cp_start as usize != units.len() || piece.cp_end < piece.cp_start {
