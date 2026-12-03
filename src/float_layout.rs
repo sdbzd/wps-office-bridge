@@ -1,6 +1,6 @@
 //! Writer floating anchors and line-band exclusions.
 
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 use roxmltree::{Document, Node};
 
@@ -104,6 +104,59 @@ pub struct PlacedFloat {
     pub side: WrapSide,
     polygon: Vec<(i64, i64)>,
     distances: WrapInsets,
+}
+
+/// An anchored object and its collision constraints for the current page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollisionFloat {
+    pub placed: PlacedFloat,
+    pub allow_overlap: bool,
+    /// The permitted vertical band, in EMU. May be a page, column or cell.
+    pub vertical_limit: Range<i64>,
+}
+
+/// Lay out already anchored objects on one page in caller-supplied order.
+/// An overlapping pair is allowed only when both objects allow it. Later
+/// objects move downward while retaining their horizontal anchor. Text
+/// exclusion bounds and the wrap contour move with the object.
+///
+/// The result is aligned with the input. A missing entry needs another frame
+/// or has unrepresentable geometry, and does not block subsequent objects.
+#[must_use]
+pub fn resolve_float_collisions(objects: &[CollisionFloat]) -> Vec<Option<PlacedFloat>> {
+    let mut accepted = BTreeMap::<(i64, usize), (EmuRect, bool)>::new();
+    objects
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let rect = entry.placed.object;
+            let height = rect.bottom.checked_sub(rect.top)?;
+            if height <= 0 || rect.left >= rect.right || entry.vertical_limit.is_empty() {
+                return None;
+            }
+            let mut top = rect.top.max(entry.vertical_limit.start);
+            let mut bottom = top.checked_add(height)?;
+            for &(obstacle, allows) in accepted.values() {
+                if obstacle.top >= bottom {
+                    break;
+                }
+                if !(allows && entry.allow_overlap)
+                    && obstacle.bottom > top
+                    && obstacle.left < rect.right
+                    && rect.left < obstacle.right
+                {
+                    top = obstacle.bottom;
+                    bottom = top.checked_add(height)?;
+                }
+            }
+            if bottom > entry.vertical_limit.end {
+                return None;
+            }
+            let placed = entry.placed.translate_down(top.checked_sub(rect.top)?)?;
+            accepted.insert((top, index), (placed.object, entry.allow_overlap));
+            Some(placed)
+        })
+        .collect()
 }
 
 impl OoxmlWriter<'_> {
@@ -289,6 +342,28 @@ pub fn wrap_line(
 }
 
 impl PlacedFloat {
+    fn translate_down(&self, distance: i64) -> Option<Self> {
+        let translate = |rect: EmuRect| {
+            Some(EmuRect {
+                top: rect.top.checked_add(distance)?,
+                bottom: rect.bottom.checked_add(distance)?,
+                ..rect
+            })
+        };
+        Some(Self {
+            object: translate(self.object)?,
+            exclusion: translate(self.exclusion)?,
+            polygon: self
+                .polygon
+                .iter()
+                .map(|&(x, y)| Some((x, y.checked_add(distance)?)))
+                .collect::<Option<Vec<_>>>()?,
+            mode: self.mode,
+            side: self.side,
+            distances: self.distances,
+        })
+    }
+
     pub(crate) fn from_geometry(
         object: EmuRect,
         mode: WrapMode,

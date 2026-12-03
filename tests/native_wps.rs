@@ -31,6 +31,7 @@ fn public_native_wps_layout_and_round_trip() {
         let anchors = doc.read_binary_floating_anchors().unwrap();
         let notes = doc.read_binary_footnotes().unwrap();
         doc.read_binary_footnote_stories().unwrap();
+        doc.read_binary_kinsoku().unwrap();
         assert!(
             notes
                 .iter()

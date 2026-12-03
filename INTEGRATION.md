@@ -160,15 +160,22 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
 
 ## 文字、分页和浮动对象
 
-- `text_layout::shape_line` 接收单个 OpenType 或 TrueType 字面及字号无关的
-  UTF-8 文字，返回视觉顺序、字形、原始 UTF-8 簇、偏移和设计单位进距。
-  `line_breaks` 返回 Unicode 换行位置，`fit_line` 可按指定进距选择一行并重新整形。
-  支持混合左右方向和竖排字形。Wordcraft 可按字体槽提供字体，按字体设计单位
-  和字号换算进距。有效文字属性的 `complex_text` 提供竖排、双行合一和括号参数，
-  `read_ruby_annotations` 读取 OOXML 注音文字和尺寸，
-  `read_binary_ruby_annotations` 读取 DOC 常见 EQ 注音域，返回全局 UTF-16 范围、
-  注音字体、字号和提升量。相同 UTF-16 长度的注音可用 `replace_text_range` 编辑。
-  字体回退、注音摆放、双行合一和中文避头尾仍由排版层应用。
+- `text_layout::shape_line` 接收单一字体并返回设计单位字形。多字体接入用 `FontStack`，
+  由 Wordcraft 传入首选字体与备选字体，库按字素选字体、保持混合双向的视觉顺序，
+  并把各字体进距和字形偏移统一换算为 EMU。竖排可使用字体的竖排字形和进距。
+- `KinsokuRules` 提供常用简体中文禁则和自定义行首、行尾限制，保留硬换行。
+  `BinaryFormatting::kinsoku_enabled` 读取段落开关，`read_binary_kinsoku` 提供原生
+  WPS 的 DOP 自定义禁则及语言，供调用方按文字语言选择规则。
+  `FontStack::fit_line` 使用上述规则和回退字体测量候选行。
+  [中文行首行尾禁则](https://www.w3.org/TR/clreq/#prohibition_rules_for_line_start_and_line_end) ·
+  [二进制 DOP 东亚排版](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/d6676a31-1afb-40c8-a5c1-745f4e632c87)
+- `read_binary_ruby_annotations` 读取二进制 EQ 注音域，返回全局 UTF-16 范围、注音字体、
+  字号和提升量。同长度注音可用 `replace_text_range` 编辑。
+  `layout_ruby` 用底字和注音各自的字体生成基线位置、整组进距和行高需求。
+  `BinaryFormatting::complex_text` 解读双行合一、括号、竖排和组标识。
+  `layout_warichu` 把原文字分成两个子行，保留字形源位置并给出括号的坐标。
+  Wordcraft 可把这两种组合当作独立行内单元参与测量和绘制。
+  [二进制东亚双行格式](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/f52660ac-da70-452b-bcb5-d68febf62ca3)
 - `read_page_sections` 和 `read_binary_page_sections` 分别读取 OOXML 和标准
   二进制页面与分栏参数。`page_flow` 从有效段落属性读取段前分页、与下段同页、
   段中不分页和孤行控制。`read_flow_breaks` 与 `read_binary_flow_breaks` 分别读取
@@ -194,7 +201,10 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   提供浮动表格的定位基准、偏移或对齐、绕排留白和重叠设置。把实测表格宽高与
   基准矩形传给 `FloatingTablePosition::place`，即可和浮动对象共用环绕计算。
   OOXML 按 Word 对 `tblpX` 和 `tblpY` 的兼容约定解码。
-  多页浮动表格拆分、浮动对象碰撞重排和 VML 组内变换仍需处理。
+  `resolve_float_collisions` 按传入顺序处理同一页的对象碰撞。在允许的纵向范围内
+  下移后排对象，连同环绕轮廓与排除区一起移动。无法放置的对象由调用方重选页面。
+  `FontStack::fit_wrapped_line` 可在移动后的对象周围重新测量并排列单个横排行带。
+  多页浮动表格拆分、组合图形变换及锚点随正文换页的整页联动仍需处理。
   [OOXML 浮动表格定位](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/4175e818-958f-4b4f-b6f7-17003f1721b5) ·
   [MS-DOC 表格属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/b39a6648-501c-4361-8366-4f042f579469)
 

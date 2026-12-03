@@ -1566,3 +1566,48 @@ fn continuation_notices_budget_each_page_and_do_not_appear_after_the_last_band()
             .any(|item| item.page == 1 && item.kind == ContinuationNotice)
     );
 }
+
+#[test]
+fn binary_east_asian_properties_expose_document_rules_and_double_line_style() {
+    let input = fixture(cfb::Version::V3);
+    let mut container = Container::from_bytes(&input).unwrap();
+    let mut word = container.require("WordDocument").unwrap().to_vec();
+    let mut table = container.require("1Table").unwrap().to_vec();
+    let mut dop = vec![0; 500];
+    u16_at(&mut dop, 90, (2 << 7) | (2 << 3));
+    u16_at(&mut dop, 92, 1);
+    u16_at(&mut dop, 94, 1);
+    u16_at(&mut dop, 96, '文' as u16);
+    u16_at(&mut dop, 298, '（' as u16);
+    u32_at(&mut word, 0x9a + 31 * 8, table.len() as u32);
+    u32_at(&mut word, 0x9e + 31 * 8, dop.len() as u32);
+    table.extend(dop);
+    container.set("WordDocument", word);
+    container.set("1Table", table);
+    let input = container.to_bytes().unwrap();
+    let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    let rules = writer.document().read_binary_kinsoku().unwrap().unwrap();
+    assert_eq!(
+        (
+            rules.language,
+            rules.prohibited_start.as_str(),
+            rules.prohibited_end.as_str()
+        ),
+        ("zh-CN", "文", "（")
+    );
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    let formatting = wpsio::BinaryFormatting {
+        paragraph_style: 0,
+        character_style: None,
+        paragraph: wpsio::sprm::parse(&[0x33, 0x24, 0]).unwrap(),
+        character: wpsio::sprm::parse(&[0x78, 0xca, 6, 0x02, 0x03, 0x78, 0x56, 0x34, 0x12])
+            .unwrap(),
+    };
+    assert!(!formatting.kinsoku_enabled());
+    let layout = formatting.complex_text();
+    assert!(layout.combine);
+    assert_eq!(layout.combine_brackets.as_deref(), Some("angle"));
+    assert_eq!(layout.combine_id.as_deref(), Some("305419896"));
+}

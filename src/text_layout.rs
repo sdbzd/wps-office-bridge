@@ -12,6 +12,19 @@ use crate::format::xml_text;
 use crate::word_xml::{WORD_NAMESPACES, child, value};
 use crate::{EffectiveRun, OoxmlWriter, WpsError, WpsFormatError};
 
+mod asian;
+mod fallback;
+mod inline;
+pub use asian::{BinaryKinsoku, KinsokuRules, line_breaks_with_kinsoku};
+pub use fallback::{
+    FittedText, FontStack, MeasuredText, ScaledGlyph, ScaledRun, ShapingFont, WrappedTextFragment,
+    WrappedTextLine,
+};
+pub use inline::{
+    InlineComposite, InlineText, RubyAlignment, RubyMetrics, WarichuBrackets, layout_ruby,
+    layout_warichu,
+};
+
 /// The requested base direction of a line.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TextDirection {
@@ -161,12 +174,14 @@ impl OoxmlWriter<'_> {
 /// WordprocessingML kinsoku and hyphenation settings before choosing breaks.
 #[must_use]
 pub fn line_breaks(text: &str) -> Vec<TextBreak> {
-    unicode_linebreak::linebreaks(text)
-        .map(|(byte, chance)| TextBreak {
-            byte,
-            mandatory: chance == BreakOpportunity::Mandatory,
-        })
-        .collect()
+    break_positions(text).collect()
+}
+
+fn break_positions(text: &str) -> impl Iterator<Item = TextBreak> + '_ {
+    unicode_linebreak::linebreaks(text).map(|(byte, chance)| TextBreak {
+        byte,
+        mandatory: chance == BreakOpportunity::Mandatory,
+    })
 }
 
 /// Shape text into one line using the supplied OpenType or TrueType font.
@@ -207,9 +222,7 @@ pub fn fit_line(
     let shaper = LineShaper::new(font, face_index, direction, language)?;
     let mut chosen = None;
     for (consumed, opportunity) in unicode_linebreak::linebreaks(text) {
-        let line = text[..consumed].trim_end_matches([
-            '\u{b}', '\n', '\r', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
-        ]);
+        let line = trim_line_end(&text[..consumed]);
         let runs = shaper.shape(line);
         let advance = runs
             .iter()
@@ -272,55 +285,52 @@ impl<'a> LineShaper<'a> {
     }
 
     fn shape(&self, text: &str) -> Vec<ShapedRun> {
-        let direction = self.direction;
-        let mut runs = Vec::new();
-        if direction == TextDirection::TopToBottom {
-            for range in script_ranges(text, 0..text.len()) {
-                runs.push(shape_run(
-                    text,
-                    range,
-                    direction,
-                    self.language.as_ref(),
-                    &self.face,
-                ));
-            }
-            return runs;
-        }
-        let base = match direction {
-            TextDirection::LeftToRight => Some(Level::ltr()),
-            TextDirection::RightToLeft => Some(Level::rtl()),
-            _ => None,
-        };
-        let bidi = BidiInfo::new(text, base);
-        for paragraph in &bidi.paragraphs {
-            let (levels, visual) = bidi.visual_runs(paragraph, paragraph.range.clone());
-            for range in visual {
-                if range.is_empty() {
-                    continue;
-                }
-                let rtl = levels[range.start].is_rtl();
-                let direction = if rtl {
-                    TextDirection::RightToLeft
-                } else {
-                    TextDirection::LeftToRight
-                };
-                let mut scripts = script_ranges(text, range);
-                if rtl {
-                    scripts.reverse();
-                }
-                for range in scripts {
-                    runs.push(shape_run(
-                        text,
-                        range,
-                        direction,
-                        self.language.as_ref(),
-                        &self.face,
-                    ));
-                }
-            }
-        }
-        runs
+        visual_script_ranges(text, self.direction)
+            .into_iter()
+            .map(|(range, direction)| {
+                shape_run(text, range, direction, self.language.as_ref(), &self.face)
+            })
+            .collect()
     }
+}
+
+fn visual_script_ranges(
+    text: &str,
+    direction: TextDirection,
+) -> Vec<(Range<usize>, TextDirection)> {
+    if direction == TextDirection::TopToBottom {
+        return script_ranges(text, 0..text.len())
+            .into_iter()
+            .map(|range| (range, direction))
+            .collect();
+    }
+    let base = match direction {
+        TextDirection::LeftToRight => Some(Level::ltr()),
+        TextDirection::RightToLeft => Some(Level::rtl()),
+        _ => None,
+    };
+    let bidi = BidiInfo::new(text, base);
+    let mut runs = Vec::new();
+    for paragraph in &bidi.paragraphs {
+        let (levels, visual) = bidi.visual_runs(paragraph, paragraph.range.clone());
+        for range in visual {
+            if range.is_empty() {
+                continue;
+            }
+            let rtl = levels[range.start].is_rtl();
+            let direction = if rtl {
+                TextDirection::RightToLeft
+            } else {
+                TextDirection::LeftToRight
+            };
+            let mut scripts = script_ranges(text, range);
+            if rtl {
+                scripts.reverse();
+            }
+            runs.extend(scripts.into_iter().map(|range| (range, direction)));
+        }
+    }
+    runs
 }
 
 fn script_ranges(text: &str, bytes: Range<usize>) -> Vec<Range<usize>> {
@@ -382,6 +392,12 @@ fn shape_run(
         units_per_em: face.units_per_em() as u16,
         glyphs,
     }
+}
+
+fn trim_line_end(text: &str) -> &str {
+    text.trim_end_matches([
+        '\u{b}', '\n', '\r', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+    ])
 }
 
 fn on(value: &str) -> bool {
