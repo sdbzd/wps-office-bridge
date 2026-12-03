@@ -842,3 +842,29 @@ fn binary_table_styles_apply_base_band_corner_and_direct_row_layers() {
     assert_eq!(&result.character[..2], selected.character.as_slice());
     assert_eq!(source.to_bytes().unwrap().as_ref(), input);
 }
+
+#[test]
+fn reads_binary_manual_break_positions_as_utf16() {
+    use wpsio::page_layout::{BinaryFlowBreak, FlowBreak};
+
+    let mut container = Container::from_bytes(&fixture(cfb::Version::V3)).unwrap();
+    let mut word = container.require("WordDocument").unwrap().to_vec();
+    word[0x900] = 0x0c;
+    u16_at(&mut word, 0x822, 0x0e);
+    container.set("WordDocument", word);
+    let file = wpsio::WpsDocument::from_container(container).unwrap();
+
+    assert_eq!(
+        file.read_binary_flow_breaks().unwrap(),
+        [
+            BinaryFlowBreak {
+                cp: 0,
+                kind: FlowBreak::Page
+            },
+            BinaryFlowBreak {
+                cp: 3,
+                kind: FlowBreak::Column
+            },
+        ]
+    );
+}

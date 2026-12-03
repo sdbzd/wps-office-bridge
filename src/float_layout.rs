@@ -1,4 +1,4 @@
-//! DrawingML floating anchors and line-band exclusions.
+//! Writer floating anchors and line-band exclusions.
 
 use std::ops::Range;
 
@@ -26,6 +26,8 @@ pub struct EmuRect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnchorOffset {
     Emu(i64),
+    /// Relative offset in thousandths of one percent.
+    Percent(i64),
     Align(String),
 }
 
@@ -65,7 +67,7 @@ pub struct WrapInsets {
     pub bottom: i64,
 }
 
-/// An OOXML DrawingML object anchored to a paragraph or run.
+/// An OOXML DrawingML or VML object anchored to a paragraph or run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FloatingAnchor {
     /// Byte range of the anchor in the decoded story XML.
@@ -105,8 +107,9 @@ pub struct PlacedFloat {
 }
 
 impl OoxmlWriter<'_> {
-    /// Read WordprocessingDrawing floating anchors in a document story.
-    /// Inline drawings are part of the line's measurements instead.
+    /// Read DrawingML and VML floating anchors in a document story.
+    /// Inline drawings are part of the line's measurements. AlternateContent
+    /// contributes the first branch with supported drawing markup.
     ///
     /// # Errors
     /// Returns an error for unreadable story XML or malformed anchor geometry.
@@ -114,11 +117,60 @@ impl OoxmlWriter<'_> {
         let bytes = self.read_part(story)?;
         let xml = xml_text(&bytes)?;
         let doc = Document::parse(&xml).map_err(|error| invalid(error.to_string()))?;
-        doc.descendants()
-            .filter(|node| DRAWING.iter().any(|ns| node.has_tag_name((*ns, "anchor"))))
-            .map(read_anchor)
-            .collect()
+        let mut anchors = Vec::new();
+        for node in doc.descendants().filter(Node::is_element) {
+            if drawing_anchor(node) && selected_branch(node) {
+                anchors.push(read_anchor(node)?);
+            } else if crate::vml_float::candidate(node)
+                && selected_branch(node)
+                && let Some(anchor) = crate::vml_float::read_anchor(node)
+            {
+                anchors.push(anchor);
+            }
+        }
+        Ok(anchors)
     }
+}
+
+const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+
+fn drawing_anchor(node: Node<'_, '_>) -> bool {
+    DRAWING.iter().any(|ns| node.has_tag_name((*ns, "anchor")))
+}
+
+fn selected_branch(node: Node<'_, '_>) -> bool {
+    node.ancestors()
+        .filter(|node| node.has_tag_name((MC, "Choice")) || node.has_tag_name((MC, "Fallback")))
+        .all(|branch| {
+            let Some(container) = branch
+                .parent()
+                .filter(|parent| parent.has_tag_name((MC, "AlternateContent")))
+            else {
+                return true;
+            };
+            container
+                .children()
+                .find(|choice| {
+                    choice.has_tag_name((MC, "Choice"))
+                        && choice.descendants().any(|n| {
+                            drawing_anchor(n)
+                                || DRAWING.iter().any(|ns| n.has_tag_name((*ns, "inline")))
+                                || crate::vml_float::candidate(n)
+                        })
+                })
+                .or_else(|| {
+                    container
+                        .children()
+                        .find(|node| node.has_tag_name((MC, "Fallback")))
+                })
+                == Some(branch)
+        })
+}
+
+pub(crate) fn paragraph_range(node: Node<'_, '_>) -> Option<Range<usize>> {
+    node.ancestors()
+        .find(|n| WORD_NAMESPACES.iter().any(|ns| n.has_tag_name((*ns, "p"))))
+        .map(|n| n.range())
 }
 
 impl FloatingAnchor {
@@ -169,36 +221,14 @@ impl FloatingAnchor {
             right,
             bottom,
         };
-        let exclusion = EmuRect {
-            left: left
-                .saturating_sub(self.effects.left)
-                .saturating_sub(self.distances.left),
-            right: right
-                .saturating_add(self.effects.right)
-                .saturating_add(self.distances.right),
-            top: top
-                .saturating_sub(self.effects.top)
-                .saturating_sub(self.distances.top),
-            bottom: bottom
-                .saturating_add(self.effects.bottom)
-                .saturating_add(self.distances.bottom),
-        };
-        let scale = |origin: i64, size: i64, v: i64| {
-            i64::try_from(i128::from(origin) + i128::from(size) * i128::from(v) / 21_600).ok()
-        };
-        let polygon = self
-            .polygon
-            .iter()
-            .map(|&(x, y)| Some((scale(left, width, x)?, scale(top, height, y)?)))
-            .collect::<Option<Vec<_>>>()?;
-        Some(PlacedFloat {
+        PlacedFloat::from_geometry(
             object,
-            exclusion,
-            mode: self.mode,
-            side: self.side,
-            polygon,
-            distances: self.distances,
-        })
+            self.mode,
+            self.side,
+            self.effects,
+            self.distances,
+            &self.polygon,
+        )
     }
 }
 
@@ -259,6 +289,55 @@ pub fn wrap_line(
 }
 
 impl PlacedFloat {
+    pub(crate) fn from_geometry(
+        object: EmuRect,
+        mode: WrapMode,
+        side: WrapSide,
+        effects: WrapInsets,
+        distances: WrapInsets,
+        polygon: &[(i64, i64)],
+    ) -> Option<Self> {
+        let EmuRect {
+            left,
+            top,
+            right,
+            bottom,
+        } = object;
+        let exclusion = EmuRect {
+            left: left
+                .saturating_sub(effects.left)
+                .saturating_sub(distances.left),
+            right: right
+                .saturating_add(effects.right)
+                .saturating_add(distances.right),
+            top: top
+                .saturating_sub(effects.top)
+                .saturating_sub(distances.top),
+            bottom: bottom
+                .saturating_add(effects.bottom)
+                .saturating_add(distances.bottom),
+        };
+        let scale = |origin: i64, end: i64, value: i64| {
+            i64::try_from(
+                i128::from(origin)
+                    + (i128::from(end) - i128::from(origin)) * i128::from(value) / 21_600,
+            )
+            .ok()
+        };
+        let polygon = polygon
+            .iter()
+            .map(|&(x, y)| Some((scale(left, right, x)?, scale(top, bottom, y)?)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            object,
+            exclusion,
+            mode,
+            side,
+            polygon,
+            distances,
+        })
+    }
+
     fn exclusions(&self, column: &Range<i64>, band: &Range<i64>) -> Vec<Range<i64>> {
         let bounds = self.exclusion;
         if self.mode == WrapMode::None {
@@ -337,7 +416,7 @@ fn contour_intervals(points: &[(i64, i64)], band: Range<i64>) -> Vec<Range<i64>>
     intervals
 }
 
-fn position(
+pub(crate) fn position(
     axis: Option<&AnchorPosition>,
     frame: Range<i64>,
     extent: i64,
@@ -345,6 +424,10 @@ fn position(
 ) -> Option<i64> {
     match &axis?.offset {
         AnchorOffset::Emu(offset) => frame.start.checked_add(*offset),
+        AnchorOffset::Percent(percent) => {
+            let width = i128::from(frame.end) - i128::from(frame.start);
+            i64::try_from(i128::from(frame.start) + width * i128::from(*percent) / 100_000).ok()
+        }
         AnchorOffset::Align(value) => match value.as_str() {
             "left" | "top" => Some(frame.start),
             "right" | "bottom" => frame.end.checked_sub(extent),
@@ -464,10 +547,7 @@ fn read_anchor<'a, 'i>(node: Node<'a, 'i>) -> Result<FloatingAnchor, WpsError> {
     };
     Ok(FloatingAnchor {
         xml_range: node.range(),
-        paragraph_range: node
-            .ancestors()
-            .find(|n| WORD_NAMESPACES.iter().any(|ns| n.has_tag_name((*ns, "p"))))
-            .map(|n| n.range()),
+        paragraph_range: paragraph_range(node),
         id: doc
             .and_then(|n| n.attribute("id"))
             .and_then(|raw| raw.parse().ok()),

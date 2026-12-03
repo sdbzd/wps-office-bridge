@@ -7,6 +7,9 @@ use std::{
 
 use roxmltree::{Document, Node, NodeId};
 
+use crate::float_layout::{AnchorOffset, AnchorPosition, WrapInsets};
+use crate::page_layout::EMU_PER_TWIP;
+use crate::table_layout::FloatingTablePosition;
 use crate::word_xml::{WORD_NAMESPACES, child, value};
 use crate::{OoxmlWriter, WpsError, WpsFormatError, format::xml_text};
 
@@ -55,7 +58,114 @@ pub struct OoxmlTable {
     pub rows: Vec<OoxmlRow>,
 }
 
+/// An absolutely positioned table in a WordprocessingML story.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OoxmlFloatingTable {
+    /// Matches the table's range returned by [`OoxmlWriter::read_tables`].
+    pub xml_range: Range<usize>,
+    pub position: FloatingTablePosition,
+}
+
 impl OoxmlWriter<'_> {
+    /// Read direct floating-table positioning in story order.
+    /// # Errors
+    /// Returns an error for unreadable XML or invalid positioning distances.
+    pub fn read_floating_tables(&self, part: &str) -> Result<Vec<OoxmlFloatingTable>, WpsError> {
+        let bytes = self.read_part(part)?;
+        let xml = xml_text(&bytes)?;
+        let doc = Document::parse(&xml).map_err(|error| invalid(error.to_string()))?;
+        let mut tables = Vec::new();
+        for table in doc.descendants().filter(|node| {
+            WORD_NAMESPACES
+                .iter()
+                .any(|ns| node.has_tag_name((*ns, "tbl")))
+        }) {
+            let ns = table.tag_name().namespace().unwrap_or_default();
+            let Some(properties) = child(table, ns, "tblPr") else {
+                continue;
+            };
+            let Some(anchor) = child(properties, ns, "tblpPr") else {
+                continue;
+            };
+            if !anchor
+                .attributes()
+                .any(|attribute| attribute.namespace() == Some(ns))
+                || table.ancestors().any(|node| {
+                    node.tag_name().namespace() == Some(ns)
+                        && matches!(
+                            node.tag_name().name(),
+                            "txbxContent" | "footnote" | "endnote" | "comment"
+                        )
+                })
+            {
+                continue;
+            }
+            let attr = |name| anchor.attribute((ns, name));
+            let horizontal = match attr("horzAnchor").unwrap_or("text") {
+                "text" => "column",
+                other => other,
+            };
+            let vertical = match attr("vertAnchor").unwrap_or("margin") {
+                "text" => "paragraph",
+                other => other,
+            };
+            let [x, y, left, top, right, bottom] = [
+                "tblpX",
+                "tblpY",
+                "leftFromText",
+                "topFromText",
+                "rightFromText",
+                "bottomFromText",
+            ]
+            .map(|name| {
+                attr(name)
+                    .map(|value| {
+                        value
+                            .parse::<i32>()
+                            .map(i64::from)
+                            .map_err(|_| invalid(format!("invalid tblpPr {name}")))
+                    })
+                    .transpose()
+            });
+            let x = x?;
+            let y = y?;
+            let x_align = attr("tblpXSpec");
+            let y_align = attr("tblpYSpec");
+            if horizontal == "column"
+                && vertical != "paragraph"
+                && x == Some(0)
+                && y == Some(0)
+                && x_align.is_none()
+                && y_align.is_none()
+            {
+                continue;
+            }
+            let axis =
+                |relative_from: &str, stored: Option<i64>, align: Option<&str>| AnchorPosition {
+                    relative_from: relative_from.to_owned(),
+                    offset: align.filter(|value| *value != "inline").map_or_else(
+                        || AnchorOffset::Emu(stored.map_or(0, |n| n - 1) * EMU_PER_TWIP),
+                        |value| AnchorOffset::Align(value.to_owned()),
+                    ),
+                };
+            tables.push(OoxmlFloatingTable {
+                xml_range: table.range(),
+                position: FloatingTablePosition {
+                    horizontal: axis(horizontal, x, x_align),
+                    vertical: axis(vertical, y, y_align),
+                    distances: WrapInsets {
+                        left: left?.unwrap_or(0) * EMU_PER_TWIP,
+                        top: top?.unwrap_or(0) * EMU_PER_TWIP,
+                        right: right?.unwrap_or(0) * EMU_PER_TWIP,
+                        bottom: bottom?.unwrap_or(0) * EMU_PER_TWIP,
+                    },
+                    allow_overlap: value(properties, ns, "tblOverlap") != Some("never"),
+                },
+            });
+        }
+        Ok(tables)
+    }
+
     /// Read tables in a document, header, footer or other WordprocessingML part.
     ///
     /// # Errors

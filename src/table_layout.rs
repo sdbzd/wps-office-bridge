@@ -1,6 +1,69 @@
 //! Table row layout carried by binary paragraph formatting.
 
+use crate::float_layout::{
+    AnchorOffset, AnchorPosition, EmuRect, PlacedFloat, WrapInsets, WrapMode, WrapSide, position,
+};
+use crate::page_layout::EMU_PER_TWIP;
 use crate::{FormatRun, PapxRun, Sprm, WpsDocument, WpsError, WpsFormatError, sprm};
+
+/// A floating table's resolved anchor and text distances in EMU.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FloatingTablePosition {
+    pub horizontal: AnchorPosition,
+    pub vertical: AnchorPosition,
+    pub distances: WrapInsets,
+    /// Whether collision resolution may leave this table overlapping another.
+    pub allow_overlap: bool,
+}
+
+impl FloatingTablePosition {
+    /// Place a floating table using its measured width and height in EMU.
+    /// Supply the reference rectangles for the respective axes. For an MS-DOC
+    /// paragraph-relative table, use the preceding paragraph's bottom as the
+    /// vertical origin.
+    #[must_use]
+    pub fn place(
+        &self,
+        extent: (i64, i64),
+        horizontal: EmuRect,
+        vertical: EmuRect,
+        odd_page: bool,
+    ) -> Option<PlacedFloat> {
+        let (width, height) = extent;
+        if width <= 0
+            || height <= 0
+            || horizontal.left > horizontal.right
+            || vertical.top > vertical.bottom
+        {
+            return None;
+        }
+        let left = position(
+            Some(&self.horizontal),
+            horizontal.left..horizontal.right,
+            width,
+            odd_page,
+        )?;
+        let top = position(
+            Some(&self.vertical),
+            vertical.top..vertical.bottom,
+            height,
+            odd_page,
+        )?;
+        PlacedFloat::from_geometry(
+            EmuRect {
+                left,
+                top,
+                right: left.checked_add(width)?,
+                bottom: top.checked_add(height)?,
+            },
+            WrapMode::Square,
+            WrapSide::Both,
+            WrapInsets::default(),
+            self.distances,
+            &[],
+        )
+    }
+}
 
 /// Direct row properties as stored in a binary document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +80,71 @@ pub struct TableRowProperties {
     pub height: Option<i16>,
     /// Original property modifiers, including later overrides and extensions.
     pub modifiers: Vec<Sprm>,
+}
+
+impl TableRowProperties {
+    /// Resolve the row's direct floating-table positioning modifiers.
+    /// Use the first row of a binary table when placing the whole table.
+    #[must_use]
+    pub fn floating_position(&self) -> Option<FloatingTablePosition> {
+        let operand = |opcode| {
+            self.modifiers
+                .iter()
+                .rev()
+                .find(|entry| entry.opcode == opcode)
+                .map(|entry| entry.operand.as_slice())
+        };
+        let short = |opcode| {
+            operand(opcode)
+                .and_then(<[u8]>::first_chunk::<2>)
+                .copied()
+                .map(i16::from_le_bytes)
+                .unwrap_or(0)
+        };
+        let [x, y, left, top, right, bottom] =
+            [0x940e, 0x940f, 0x9410, 0x9411, 0x941e, 0x941f].map(short);
+        let reference = operand(0x360d).and_then(|bytes| bytes.first()).copied();
+        if reference.is_none() && [x, y, left, top, right, bottom] == [0; 6] {
+            return None;
+        }
+        let reference = reference.unwrap_or_default();
+        let horizontal = ["column", "margin", "page"].get(usize::from((reference >> 6) & 3))?;
+        let vertical = ["margin", "page", "paragraph"].get(usize::from((reference >> 4) & 3))?;
+        let axis = |relative_from: &str, stored: i16, alignment: Option<&str>| AnchorPosition {
+            relative_from: relative_from.to_owned(),
+            offset: alignment.map_or_else(
+                || AnchorOffset::Emu((i64::from(stored) - i64::from(stored != 0)) * EMU_PER_TWIP),
+                |align| AnchorOffset::Align(align.to_owned()),
+            ),
+        };
+        let x_align = match x {
+            0 => Some("left"),
+            -4 => Some("center"),
+            -8 => Some("right"),
+            -12 => Some("inside"),
+            -16 => Some("outside"),
+            _ => None,
+        };
+        let y_align = match y {
+            -4 => Some("top"),
+            -8 => Some("center"),
+            -12 => Some("bottom"),
+            -16 => Some("inside"),
+            -20 => Some("outside"),
+            _ => None,
+        };
+        Some(FloatingTablePosition {
+            horizontal: axis(horizontal, x, x_align),
+            vertical: axis(vertical, y, y_align),
+            distances: WrapInsets {
+                left: i64::from(left) * EMU_PER_TWIP,
+                top: i64::from(top) * EMU_PER_TWIP,
+                right: i64::from(right) * EMU_PER_TWIP,
+                bottom: i64::from(bottom) * EMU_PER_TWIP,
+            },
+            allow_overlap: operand(0x3465) != Some(&[1]),
+        })
+    }
 }
 
 impl WpsDocument {

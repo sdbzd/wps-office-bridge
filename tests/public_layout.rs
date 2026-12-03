@@ -1,0 +1,272 @@
+//! Opt-in compatibility tests against public Writer regression documents.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::{env, fs, path::Path};
+
+use wpsio::float_layout::{AnchorOffset, EmuRect, WrapMode, wrap_line};
+use wpsio::page_layout::{BinaryFlowBreak, EMU_PER_TWIP as T, FlowBreak};
+use wpsio::{BinaryAnchorStory, OoxmlWriter, WriterSource};
+
+const MAIN: &str = "word/document.xml";
+
+#[test]
+#[ignore = "requires the pinned fixtures documented in INTEGRATION.md"]
+fn public_writer_layout() {
+    let dir = env::var_os("WPSIO_COMPLEX_SAMPLES").expect("set WPSIO_COMPLEX_SAMPLES");
+    for line in include_str!("public_layout_samples.tsv").lines() {
+        let (name, _) = line.split_once('\t').unwrap();
+        let path = Path::new(&dir).join(name);
+        let bytes = fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        match WriterSource::from_bytes(&bytes).unwrap_or_else(|error| panic!("{name}: {error}")) {
+            WriterSource::Ooxml { package, .. } => {
+                let source = OoxmlWriter::from_bytes(package).unwrap();
+                assert_eq!(source.to_bytes().unwrap(), bytes, "{name}");
+                check_ooxml(name, source);
+            }
+            WriterSource::Binary(source) => {
+                assert_eq!(source.to_bytes().unwrap().as_ref(), bytes, "{name}");
+                check_binary(name, *source);
+            }
+        }
+    }
+}
+
+fn check_ooxml(name: &str, mut source: OoxmlWriter<'_>) {
+    let anchors = source.read_floating_anchors(MAIN).unwrap();
+    let sections = source.read_page_sections(MAIN).unwrap();
+    let tables = source.read_floating_tables(MAIN).unwrap();
+    let formatting = source.resolve_formatting(MAIN, MAIN).unwrap();
+    let ruby = source.read_ruby_annotations(MAIN).unwrap();
+    assert!(!sections.is_empty(), "{name}");
+
+    match name {
+        "fdo75722-vml.docx" | "fdo75722-dml.docx" => {
+            assert_eq!(anchors.len(), 1);
+            assert_eq!(anchors[0].extent, (1_964_690, 1_240_790));
+            assert_eq!(anchors[0].mode, WrapMode::None);
+        }
+        "btlr-frame-vml.docx" => {
+            assert_eq!(anchors.len(), 1);
+            assert_eq!(anchors[0].mode, WrapMode::Square);
+            assert_eq!(anchors[0].distances.left, 180 * T);
+            assert_eq!(anchors[0].distances.right, 180 * T);
+        }
+        "tight-wrap-fromdoc-C12.docx" | "tdf143219_ContourWrap_rotate.docx" => {
+            assert_eq!(anchors.len(), 1);
+            let anchor = &anchors[0];
+            assert_eq!(anchor.mode, WrapMode::Tight);
+            assert_eq!(
+                anchor.polygon.len(),
+                if name.starts_with("tight") { 5 } else { 4 }
+            );
+            assert_eq!(anchor.polygon.first(), anchor.polygon.last());
+        }
+        "n777345.docx" => assert!(anchors.is_empty()),
+        "saut_page.docx" => {
+            let breaks = source.read_flow_breaks(MAIN).unwrap();
+            assert_eq!(breaks.len(), 2);
+            assert!(breaks.iter().all(|entry| entry.kind == FlowBreak::Page));
+        }
+        "shapes-with-text.docx" => assert_eq!(anchors.len(), 7),
+        "floating-table-section-columns.docx" => {
+            assert_eq!(sections.len(), 2);
+            assert_eq!(sections[0].column_rectangles(true).unwrap().len(), 2);
+            assert_eq!(tables.len(), 1);
+            check_table_position(&tables[0].position);
+            source
+                .edit_xml_element(
+                    MAIN,
+                    |node| {
+                        node.has_tag_name((
+                            "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+                            "tblpPr",
+                        ))
+                    },
+                    |text| text.replace("tblpY=\"-87\"", "tblpY=\"-67\""),
+                )
+                .unwrap();
+            let output = source.to_bytes().unwrap();
+            let reopened = OoxmlWriter::from_bytes(&output).unwrap();
+            let updated = reopened.read_floating_tables(MAIN).unwrap();
+            assert_eq!(
+                updated[0].position.vertical.offset,
+                AnchorOffset::Emu(-68 * T)
+            );
+            assert_eq!(reopened.read_page_sections(MAIN).unwrap(), sections);
+        }
+        "tdf87533_bidi.docx" => {
+            assert!(
+                formatting
+                    .iter()
+                    .flat_map(|p| &p.runs)
+                    .any(|r| r.complex_text().right_to_left)
+            );
+        }
+        "testWORD_phonetic.docx" => {
+            assert_eq!(ruby.len(), 1);
+            assert_eq!(
+                (&*ruby[0].base, &*ruby[0].annotation),
+                ("東京", "とうきょう")
+            );
+            assert_eq!(ruby[0].raise_half_points, Some(20));
+        }
+        "testWPSAttachment.docx" => {
+            let properties = source.read_part("docProps/app.xml").unwrap();
+            let props = std::str::from_utf8(&properties).unwrap();
+            assert!(props.contains("WPS Office"));
+        }
+        _ => {}
+    }
+}
+
+fn check_binary(name: &str, mut source: wpsio::BinaryWriter<'_>) {
+    let document = source.document();
+    let anchors = document.read_binary_floating_anchors().unwrap();
+    let headers = document.section_headers().unwrap();
+    let sections = document.read_binary_page_sections().unwrap();
+    let breaks = document.read_binary_flow_breaks().unwrap();
+    let tables = document.table_structure().unwrap();
+    let ruby = document.read_binary_ruby_annotations().unwrap();
+    assert!(!headers.is_empty(), "{name}");
+
+    match name {
+        "FloatingPictures.doc" => {
+            assert!(breaks.is_empty());
+            assert_eq!(
+                anchors.iter().map(|a| a.mode).collect::<Vec<_>>(),
+                [
+                    WrapMode::Square,
+                    WrapMode::Tight,
+                    WrapMode::None,
+                    WrapMode::None
+                ]
+            );
+            let tight = &anchors[1];
+            assert_eq!(tight.shape_id, 1028);
+            assert_eq!(
+                tight.polygon,
+                [
+                    (-216, 0),
+                    (-216, 21312),
+                    (21600, 21312),
+                    (21600, 0),
+                    (-216, 0)
+                ]
+            );
+            assert!(anchors[2].behind_text);
+            assert!(!anchors[3].behind_text);
+        }
+        "tdf120761_zOrder.dot" => {
+            assert_eq!(anchors.len(), 3);
+            assert!(anchors.iter().all(|anchor| {
+                anchor.story == BinaryAnchorStory::Header && anchor.cp >= document.fib.ccp_text
+            }));
+            assert_eq!(
+                anchors.iter().map(|a| a.stacking_order).collect::<Vec<_>>(),
+                [Some(1), Some(2), Some(3)]
+            );
+        }
+        "pictures_escher.doc" => {
+            assert_eq!(anchors.len(), 2);
+            assert!(
+                anchors
+                    .iter()
+                    .all(|anchor| anchor.mode == WrapMode::TopBottom)
+            );
+        }
+        "WithArtShapes.doc" => assert_eq!(anchors.len(), 2),
+        "image-lazy-read.doc" => assert_eq!(
+            breaks,
+            [
+                BinaryFlowBreak {
+                    cp: 0,
+                    kind: FlowBreak::Page
+                },
+                BinaryFlowBreak {
+                    cp: 2,
+                    kind: FlowBreak::Page
+                },
+            ],
+        ),
+        "Bug53453Section.doc" => {
+            assert_eq!(sections.len(), 2);
+            assert!(breaks.is_empty());
+        }
+        "page-break.doc" => {
+            let formatting = document.formatting().unwrap();
+            assert!(formatting.paragraphs.iter().any(|paragraph| {
+                formatting
+                    .resolve_at(document, paragraph.cp.start)
+                    .is_ok_and(|resolved| resolved.page_flow().break_before)
+            }));
+            assert!(breaks.is_empty());
+        }
+        "57603-seven_columns.doc" => assert_eq!(tables[0].grid_edges.len(), 8),
+        "floating-table-section-columns.doc" => {
+            assert_eq!(sections.len(), 2);
+            assert_eq!(sections[0].setup.column_rectangles(true).unwrap().len(), 2);
+            assert_eq!(tables.len(), 1);
+            check_table_position(&tables[0].rows[0].properties.floating_position().unwrap());
+        }
+        "testWORD_phonetic.doc" => {
+            assert_eq!(ruby.len(), 1);
+            let annotation = &ruby[0];
+            assert_eq!(
+                (&*annotation.base, &*annotation.annotation),
+                ("東京", "とうきょう")
+            );
+            assert_eq!(annotation.alignment.as_deref(), Some("distributeSpace"));
+            assert_eq!(annotation.annotation_half_points, Some(11));
+            assert_eq!(annotation.raise_points, 10);
+            let (prefix, _) = document.text.split_once("とうきょう").unwrap();
+            let cp = prefix.encode_utf16().count() as u32;
+            let field_table = document.table_block(16).unwrap().unwrap().to_vec();
+            source.replace_text_range(cp..cp + 5, "おおさかし").unwrap();
+            let output = source.to_bytes().unwrap();
+            let WriterSource::Binary(reopened) = WriterSource::from_bytes(&output).unwrap() else {
+                panic!("edited file changed format");
+            };
+            let reopened = reopened.document();
+            let updated = reopened.read_binary_ruby_annotations().unwrap();
+            assert_eq!(updated[0].annotation, "おおさかし");
+            assert_eq!(updated[0].cp, annotation.cp);
+            assert_eq!(reopened.table_block(16).unwrap().unwrap(), field_table);
+        }
+        "testWPSAttachment.doc" => {
+            let producer: Vec<_> = "WPS Office_11.1.0.10700"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            assert!(document.container.streams.iter().any(|stream| {
+                stream
+                    .bytes
+                    .windows(producer.len())
+                    .any(|piece| piece == producer)
+            }));
+        }
+        _ => {}
+    }
+}
+
+fn check_table_position(position: &wpsio::FloatingTablePosition) {
+    assert_eq!(position.horizontal.relative_from, "margin");
+    assert_eq!(position.vertical.relative_from, "paragraph");
+    assert_eq!(position.vertical.offset, AnchorOffset::Emu(-88 * T));
+    assert_eq!(position.distances.left, 180 * T);
+    assert_eq!(position.distances.right, 180 * T);
+    assert!(!position.allow_overlap);
+    let frame = EmuRect {
+        left: 500 * T,
+        top: 1000 * T,
+        right: 4000 * T,
+        bottom: 4000 * T,
+    };
+    let placed = position
+        .place((1000 * T, 200 * T), frame, frame, true)
+        .unwrap();
+    assert_eq!(placed.object.top, 912 * T);
+    assert_eq!(
+        wrap_line(0..4000 * T, 950 * T..1000 * T, &[placed]),
+        [0..320 * T, 1680 * T..4000 * T]
+    );
+}

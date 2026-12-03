@@ -9,6 +9,27 @@ use crate::{
 };
 
 impl WpsDocument {
+    pub(crate) fn header_story_range(&self) -> Result<Range<u32>, WpsError> {
+        let word = self.container.require(STREAM_WORD_DOCUMENT)?;
+        let long_words = crate::fib::FIB_CSW_OFFSET + 4 + usize::from(self.fib.csw) * 2;
+        let cp = |index: usize, name| {
+            word.get(long_words + index * 4..)
+                .and_then(<[u8]>::first_chunk::<4>)
+                .map(|bytes| u32::from_le_bytes(*bytes))
+                .ok_or_else(|| truncated(name))
+        };
+        let offset = self
+            .fib
+            .ccp_text
+            .checked_add(cp(4, "ccpFtn")?)
+            .ok_or_else(|| malformed("header document CP overflow"))?;
+        let end = offset
+            .checked_add(cp(5, "ccpHdd")?)
+            .filter(|end| *end <= self.clx.total_chars())
+            .ok_or_else(|| malformed("header document exceeds the piece table"))?;
+        Ok(offset..end)
+    }
+
     /// Read the six header/footer slots of each section. Ranges are global
     /// UTF-16 CPs and exclude the guard paragraph between stories.
     ///
@@ -16,15 +37,8 @@ impl WpsDocument {
     /// Returns an error for inconsistent subdocument bounds, a malformed
     /// PlcfHdd, or unreadable section properties.
     pub fn section_headers(&self) -> Result<Vec<SectionHeaders<Range<u32>>>, WpsError> {
-        let word = self.container.require(STREAM_WORD_DOCUMENT)?;
-        let long_words = crate::fib::FIB_CSW_OFFSET + 4 + usize::from(self.fib.csw) * 2;
-        let [footnotes, headers] = [4, 5].map(|index| {
-            word.get(long_words + index * 4..)
-                .and_then(<[u8]>::first_chunk::<4>)
-                .map(|bytes| u32::from_le_bytes(*bytes))
-        });
-        let footnotes = footnotes.ok_or_else(|| truncated("ccpFtn"))?;
-        let headers = headers.ok_or_else(|| truncated("ccpHdd"))?;
+        let header_story = self.header_story_range()?;
+        let headers = header_story.end - header_story.start;
         let sections = self.layout_sections()?;
         let section_count = sections.len().max(1);
         let even = self
@@ -34,17 +48,7 @@ impl WpsDocument {
         let plc = self.table_block(11)?;
         let mut ranges = Vec::new();
         if headers > 0 {
-            let offset = self
-                .fib
-                .ccp_text
-                .checked_add(footnotes)
-                .ok_or_else(|| malformed("header document CP overflow"))?;
-            if offset
-                .checked_add(headers)
-                .is_none_or(|end| end > self.clx.total_chars())
-            {
-                return Err(malformed("header document exceeds the piece table"));
-            }
+            let offset = header_story.start;
             let plc = plc.ok_or_else(|| truncated("PlcfHdd"))?;
             // The first six slots are note separators. Ignore the last CP.
             let expected = 6 + section_count * 6 + 2;
@@ -58,7 +62,7 @@ impl WpsDocument {
             {
                 return Err(malformed("invalid PlcfHdd boundaries"));
             }
-            let units = resolve_units(word, &self.clx)?;
+            let units = resolve_units(self.container.require(STREAM_WORD_DOCUMENT)?, &self.clx)?;
             for pair in cps[6..].windows(2) {
                 let start = offset + pair[0];
                 let end = offset + pair[1];
@@ -71,7 +75,12 @@ impl WpsDocument {
                 }
                 ranges.push(Some(start..end - 1));
             }
-        } else if plc.is_some() {
+        } else if plc.is_some_and(|plc| {
+            // Some writers store a blank table even without a header story.
+            plc.len() < 4
+                || !plc.len().is_multiple_of(4)
+                || plc[..plc.len() - 4].iter().any(|byte| *byte != 0)
+        }) {
             return Err(malformed("PlcfHdd has no header subdocument"));
         }
         let mut result = Vec::with_capacity(section_count);

@@ -1725,3 +1725,99 @@ fn paginates_measured_paragraphs_with_widow_keeps_columns_and_odd_sections() {
     assert!(blanks[1].lines.is_empty());
     assert_eq!(blanks[2].number, 7);
 }
+
+#[test]
+fn legacy_vml_and_alternate_drawings_wrap_once() {
+    use wpsio::float_layout::{AnchorOffset, EmuRect, WrapMode, WrapSide, wrap_line};
+
+    let input = story_package(
+        r#"<w:p xmlns:v="urn:schemas-microsoft-com:vml"
+                 xmlns:o="urn:schemas-microsoft-com:office:office"
+                 xmlns:w10="urn:schemas-microsoft-com:office:word"
+                 xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                 xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">
+          <w:r><w:pict><v:shape id="_x0000_s1027" o:allowoverlap="f"
+              style="position:absolute;width:20pt;height:10pt;mso-left-percent:200;mso-wrap-distance-left:2pt"
+              coordsize="200,100" coordorigin="10,20" wrapcoords="10,20 210,20 210,120 10,120">
+              <w10:wrap type="tight" side="left" anchorx="margin" anchory="text"/>
+          </v:shape></w:pict></w:r>
+          <w:r><mc:AlternateContent>
+            <mc:Choice Requires="wp"><w:drawing><wp:inline/></w:drawing></mc:Choice>
+            <mc:Fallback><w:pict><v:rect style="position:absolute;width:25pt;height:30pt"/></w:pict></mc:Fallback>
+          </mc:AlternateContent></w:r>
+          <w:r><w:pict><v:rect style="width:20pt;height:10pt"/></w:pict></w:r>
+        </w:p>"#,
+    );
+    let writer = OoxmlWriter::from_bytes(&input).unwrap();
+    let anchors = writer.read_floating_anchors(DOCUMENT).unwrap();
+    assert_eq!(anchors.len(), 1);
+    let anchor = &anchors[0];
+    assert_eq!(anchor.id, Some(1027));
+    assert_eq!(anchor.mode, WrapMode::Tight);
+    assert_eq!(anchor.side, WrapSide::Left);
+    assert!(!anchor.allow_overlap);
+    assert_eq!(anchor.horizontal.as_ref().unwrap().relative_from, "margin");
+    assert_eq!(
+        anchor.horizontal.as_ref().unwrap().offset,
+        AnchorOffset::Percent(20_000)
+    );
+    assert_eq!(
+        anchor.polygon,
+        [(0, 0), (21600, 0), (21600, 21600), (0, 21600)]
+    );
+    let frame = EmuRect {
+        left: 0,
+        top: 0,
+        right: 1_000_000,
+        bottom: 1_000_000,
+    };
+    let placed = anchor.place(frame, frame, true).unwrap();
+    assert_eq!(placed.object.left, 200_000);
+    let spans = wrap_line(0..1_000_000, 10..20, &[placed]);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0], 0..174_600);
+    assert_eq!(writer.to_bytes().unwrap(), input);
+}
+
+#[test]
+fn floating_table_offsets_and_alignment_feed_the_line_exclusion() {
+    use wpsio::float_layout::{AnchorOffset, EmuRect, wrap_line};
+    use wpsio::page_layout::EMU_PER_TWIP as T;
+
+    let input = story_package(
+        r#"<w:tbl><w:tblPr><w:tblpPr w:vertAnchor="page" w:tblpXSpec="center" w:tblpY="101"
+                w:leftFromText="20" w:rightFromText="30"/><w:tblOverlap w:val="never"/>
+            </w:tblPr><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>
+            <w:tbl><w:tblPr><w:tblpPr/></w:tblPr><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#,
+    );
+    let writer = OoxmlWriter::from_bytes(&input).unwrap();
+    let positions = writer.read_floating_tables(DOCUMENT).unwrap();
+    assert_eq!(positions.len(), 1);
+    assert_eq!(
+        positions[0].xml_range,
+        writer.read_tables(DOCUMENT).unwrap()[0].xml_range
+    );
+    let position = &positions[0].position;
+    assert_eq!(position.horizontal.relative_from, "column");
+    assert_eq!(
+        position.horizontal.offset,
+        AnchorOffset::Align("center".into())
+    );
+    assert_eq!(position.vertical.relative_from, "page");
+    assert_eq!(position.vertical.offset, AnchorOffset::Emu(100 * T));
+    assert!(!position.allow_overlap);
+
+    let frame = EmuRect {
+        left: 0,
+        top: 0,
+        right: 1000 * T,
+        bottom: 1000 * T,
+    };
+    let placed = position
+        .place((200 * T, 100 * T), frame, frame, true)
+        .unwrap();
+    assert_eq!(
+        wrap_line(0..1000 * T, 120 * T..140 * T, &[placed]),
+        [0..380 * T, 630 * T..1000 * T]
+    );
+}

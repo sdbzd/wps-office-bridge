@@ -4,6 +4,8 @@ use std::ops::Range;
 
 use roxmltree::{Document, Node};
 
+use crate::container::STREAM_WORD_DOCUMENT;
+use crate::doc::resolve_units;
 use crate::float_layout::EmuRect;
 use crate::format::xml_text;
 use crate::ooxml_headers::{document_body, section_nodes};
@@ -139,6 +141,14 @@ impl BinaryFormatting {
 pub struct StoryFlowBreak {
     pub xml_range: Range<usize>,
     pub paragraph_range: Range<usize>,
+    pub kind: FlowBreak,
+}
+
+/// One manual page or column break in the binary main story.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BinaryFlowBreak {
+    /// Absolute UTF-16 position of the break character.
+    pub cp: u32,
     pub kind: FlowBreak,
 }
 
@@ -283,6 +293,41 @@ impl OoxmlWriter<'_> {
 }
 
 impl WpsDocument {
+    /// Read manual breaks in the binary main story. Section boundaries are
+    /// represented separately by [`Self::read_binary_page_sections`].
+    /// # Errors
+    /// Returns an error for an unreadable piece table or PlcfSed.
+    pub fn read_binary_flow_breaks(&self) -> Result<Vec<BinaryFlowBreak>, WpsError> {
+        let sections = self
+            .table_block(6)?
+            .map(crate::sep::section_offsets)
+            .transpose()?
+            .unwrap_or_default();
+        let section_starts: Vec<_> = sections
+            .iter()
+            .skip(1)
+            .map(|(range, _)| range.start)
+            .collect();
+        let units = resolve_units(self.container.require(STREAM_WORD_DOCUMENT)?, &self.clx)?;
+        let main = units
+            .get(..self.fib.ccp_text as usize)
+            .ok_or_else(|| invalid("main story exceeds the piece table"))?;
+        Ok(main
+            .iter()
+            .copied()
+            .enumerate()
+            .filter_map(|(cp, unit)| {
+                let cp = cp as u32;
+                let kind = match unit {
+                    0x0c if section_starts.binary_search(&(cp + 1)).is_err() => FlowBreak::Page,
+                    0x0e => FlowBreak::Column,
+                    _ => return None,
+                };
+                Some(BinaryFlowBreak { cp, kind })
+            })
+            .collect())
+    }
+
     /// Decode the page geometry and columns of standard binary sections.
     ///
     /// # Errors

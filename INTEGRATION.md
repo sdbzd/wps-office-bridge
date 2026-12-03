@@ -165,21 +165,47 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   `line_breaks` 返回 Unicode 换行位置，`fit_line` 可按指定进距选择一行并重新整形。
   支持混合左右方向和竖排字形。Wordcraft 可按字体槽提供字体，按字体设计单位
   和字号换算进距。有效文字属性的 `complex_text` 提供竖排、双行合一和括号参数，
-  `read_ruby_annotations` 提供注音文本和尺寸。字体回退、拼音摆放、双行合一和
-  中文避头尾等专用规则仍需由排版层应用。
+  `read_ruby_annotations` 读取 OOXML 注音文字和尺寸，
+  `read_binary_ruby_annotations` 读取 DOC 常见 EQ 注音域，返回全局 UTF-16 范围、
+  注音字体、字号和提升量。相同 UTF-16 长度的注音可用 `replace_text_range` 编辑。
+  字体回退、注音摆放、双行合一和中文避头尾仍由排版层应用。
 - `read_page_sections` 和 `read_binary_page_sections` 分别读取 OOXML 和标准
   二进制页面与分栏参数。`page_flow` 从有效段落属性读取段前分页、与下段同页、
-  段中不分页和孤行控制。`read_flow_breaks` 同时提供 OOXML 手动分页与分栏符。
+  段中不分页和孤行控制。`read_flow_breaks` 与 `read_binary_flow_breaks` 分别读取
+  OOXML 和二进制手动分页与分栏符。二进制分节位置从段落流中的手动分页剔除。
   `page_layout::paginate` 输入已测量的行高、段前段后间距和手动换页换栏信息，
   输出页码、分栏和每行坐标。第一个物理页为奇数页。连续分节可在页面几何不变时
   接着排，跨几何变化会开始新页。脚注、表格重复表头和分栏平衡仍需测量及重排。
-- `read_floating_anchors` 提供 OOXML DrawingML 锚点、相对基准、距离、层叠顺序及
-  环绕轮廓。调用方用实际段落、列、版心或页面矩形调用 `FloatingAnchor::place`，
-  再用 `float_layout::wrap_line` 获取某一行带的可用区间。支持四周、紧密、穿越、
-  上下和无环绕，以及单侧和较宽一侧。页面和环绕坐标采用 EMU，1 缇等于 635 EMU。
-  对象碰撞、VML 和二进制浮动对象解析仍待实现。
+- `read_floating_anchors` 读取 DrawingML 和 VML 浮动对象。从
+  `mc:AlternateContent` 选择可识别的绘图分支，内嵌图形由行测量处理。
+  `read_binary_floating_anchors` 读取 DOC/WPS 正文及页眉页脚的 Spa 锚点和 OfficeArt
+  轮廓、距离与顺序。调用方提供段落、列、版心或页面的基准矩形，再用 `place` 和
+  `float_layout::wrap_line` 计算可排文字的区间。几何使用 EMU，1 缇等于 635 EMU。
   [DrawingML 锚点](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.wordprocessing.anchor) ·
-  [环绕轮廓](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.wordprocessing.wrappolygon)
+  [MS-DOC Spa](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/26fcafc0-554b-46bc-aebf-c755276c77a4)
+- OOXML 的 `read_floating_tables` 和二进制首行的 `TableRowProperties::floating_position`
+  提供浮动表格的定位基准、偏移或对齐、绕排留白和重叠设置。把实测表格宽高与
+  基准矩形传给 `FloatingTablePosition::place`，即可和浮动对象共用环绕计算。
+  OOXML 按 Word 对 `tblpX` 和 `tblpY` 的兼容约定解码。
+  多页浮动表格拆分、浮动对象碰撞重排和 VML 组内变换仍需处理。
+  [OOXML 浮动表格定位](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/4175e818-958f-4b4f-b6f7-17003f1721b5) ·
+  [MS-DOC 表格属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/b39a6648-501c-4361-8366-4f042f579469)
+
+### 公开 Writer 排版样本
+
+测试固定 27 个 LibreOffice、Apache POI 和 Apache Tika 样本的来源提交和 SHA-256。
+样本覆盖 VML 与 DrawingML、二进制正文和页眉浮动对象、多节分栏中的浮动表格、
+双向文字、手动分页、日文注音，以及 WPS Office 保存的 DOC 和 DOCX。无修改导出校验逐字节相等，
+并验证浮动表格定位和二进制注音编辑后可重读。测试不依赖桌面排版应用。
+
+```bash
+sample_dir="$(mktemp -d)"
+while IFS=$'\t' read -r name checksum url; do
+  curl -fsSL "$url" -o "$sample_dir/$name" || exit 1
+  printf '%s  %s\n' "$checksum" "$sample_dir/$name" | sha256sum -c - || exit 1
+done < tests/public_layout_samples.tsv
+WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- --ignored
+```
 
 ## 分节页眉页脚
 
