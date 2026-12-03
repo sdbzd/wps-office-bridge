@@ -1141,6 +1141,121 @@ fn footnote_test_page() -> wpsio::page_layout::PageSection {
 }
 
 #[test]
+fn continuous_column_balancing_respects_widows_and_uses_only_the_section_tail() {
+    use wpsio::page_layout::{
+        MeasuredLine, MeasuredParagraph, MeasuredSection, PageColumns, SectionStart,
+        paginate_balanced_columns,
+    };
+    let mut columns = footnote_test_page();
+    columns.width = 60;
+    columns.columns = PageColumns::Equal { count: 3, space: 3 };
+    columns.right_to_left = true;
+    let mut next = columns.clone();
+    next.start = SectionStart::Continuous;
+    next.columns = PageColumns::Equal { count: 1, space: 0 };
+    let line = MeasuredLine {
+        height: 2,
+        break_before: None,
+    };
+    let paragraphs = [MeasuredParagraph {
+        lines: vec![line; 39],
+        flow: Default::default(),
+        before: 0,
+        after: 1,
+    }];
+    let following = [MeasuredParagraph {
+        lines: vec![line],
+        flow: Default::default(),
+        before: 1,
+        after: 0,
+    }];
+    let plan = paginate_balanced_columns(&[
+        MeasuredSection {
+            setup: &columns,
+            paragraphs: &paragraphs,
+        },
+        MeasuredSection {
+            setup: &next,
+            paragraphs: &following,
+        },
+    ])
+    .unwrap();
+    assert_eq!(plan.len(), 2);
+    assert_eq!(plan[0].lines.len(), 30);
+    let tail = &plan[1].lines;
+    assert_eq!(tail.len(), 10);
+    assert_eq!(
+        tail[..9].iter().map(|line| line.column).collect::<Vec<_>>(),
+        [0, 0, 0, 1, 1, 1, 2, 2, 2]
+    );
+    assert!(tail[0].rect.left > tail[3].rect.left && tail[3].rect.left > tail[6].rect.left);
+    assert_eq!(
+        (tail[9].rect.left, tail[9].rect.top, tail[9].rect.right),
+        (0, 8, 60)
+    );
+}
+
+#[test]
+fn continuous_column_balancing_preserves_keep_chains_and_manual_breaks() {
+    use wpsio::page_layout::{
+        FlowBreak, MeasuredLine, MeasuredParagraph, MeasuredSection, PageColumns, PageFlow,
+        SectionStart, paginate, paginate_balanced_columns,
+    };
+    let mut columns = footnote_test_page();
+    columns.columns = PageColumns::Equal { count: 2, space: 0 };
+    let mut next = columns.clone();
+    next.start = SectionStart::Continuous;
+    let paragraph = MeasuredParagraph {
+        lines: vec![MeasuredLine {
+            height: 3,
+            break_before: None,
+        }],
+        flow: PageFlow::default(),
+        before: 0,
+        after: 0,
+    };
+    let mut paragraphs = vec![paragraph.clone(); 5];
+    paragraphs[1].flow.keep_with_next = true;
+    paragraphs[2].flow.keep_with_next = true;
+    let following = [paragraph];
+    let plan = paginate_balanced_columns(&[
+        MeasuredSection {
+            setup: &columns,
+            paragraphs: &paragraphs,
+        },
+        MeasuredSection {
+            setup: &next,
+            paragraphs: &following,
+        },
+    ])
+    .unwrap();
+    assert_eq!(
+        plan[0].lines[..5]
+            .iter()
+            .map(|line| line.column)
+            .collect::<Vec<_>>(),
+        [0, 0, 0, 0, 1]
+    );
+    assert_eq!(plan[0].lines[5].rect.top, 12);
+
+    paragraphs[2].lines[0].break_before = Some(FlowBreak::Column);
+    let sections = [
+        MeasuredSection {
+            setup: &columns,
+            paragraphs: &paragraphs,
+        },
+        MeasuredSection {
+            setup: &next,
+            paragraphs: &following,
+        },
+    ];
+    assert_eq!(
+        paginate_balanced_columns(&sections).unwrap(),
+        paginate(&sections).unwrap()
+    );
+}
+
+#[test]
 fn measured_footnotes_move_with_references_and_reduce_space_for_tables() {
     use wpsio::page_layout::{
         MeasuredBlock, MeasuredBlockSection, MeasuredFootnote, MeasuredLine, MeasuredParagraph,

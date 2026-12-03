@@ -40,6 +40,13 @@ impl WpsDocument {
     ///
     /// Returns an error when a declared record is truncated.
     pub fn table_block(&self, index: usize) -> Result<Option<&[u8]>, WpsError> {
+        Ok(self.table_block_with_offset(index)?.map(|(_, block)| block))
+    }
+
+    pub(crate) fn table_block_with_offset(
+        &self,
+        index: usize,
+    ) -> Result<Option<(u32, &[u8])>, WpsError> {
         if index >= self.fib.cb_rg_fc_lcb as usize {
             return Ok(None);
         }
@@ -49,18 +56,18 @@ impl WpsDocument {
             .rg_fc_lcb_offset
             .checked_add(index * 8)
             .ok_or_else(|| WpsFormatError::Truncated("FibRgFcLcb".into()))?;
-        let fc = read_u32(word, at)? as usize;
+        let fc = read_u32(word, at)?;
         let lcb = read_u32(word, at + 4)? as usize;
         if lcb == 0 {
             return Ok(None);
         }
-        let end = fc
+        let end = (fc as usize)
             .checked_add(lcb)
             .ok_or_else(|| WpsFormatError::Truncated(format!("table record {index:#x}")))?;
         self.table
             .bytes()
-            .get(fc..end)
-            .map(Some)
+            .get(fc as usize..end)
+            .map(|block| Some((fc, block)))
             .ok_or_else(|| WpsFormatError::Truncated(format!("table record {index:#x}")).into())
     }
 

@@ -21,6 +21,10 @@ use crate::{
     WpsFormatError,
 };
 
+mod balance;
+pub(crate) use balance::edit_column_balancing;
+pub use balance::paginate_balanced_columns;
+
 /// Number of English Metric Units in a WordprocessingML twip.
 pub const EMU_PER_TWIP: i64 = 635;
 
@@ -693,9 +697,21 @@ impl PageSection {
 /// # Errors
 /// Returns an error for nonpositive line heights or invalid page geometry.
 pub fn paginate(sections: &[MeasuredSection<'_>]) -> Result<Vec<PlannedPage>, WpsError> {
+    paginate_paragraphs(sections, false)
+}
+
+fn paginate_paragraphs(
+    sections: &[MeasuredSection<'_>],
+    balance: bool,
+) -> Result<Vec<PlannedPage>, WpsError> {
     let mut cursor = FlowCursor::default();
     for (index, section) in sections.iter().enumerate() {
-        cursor.start_section(index, section.setup, None)?;
+        let continued = balance
+            && index > 0
+            && cursor.start_balanced_section(index, &sections[index - 1], section)?;
+        if !continued {
+            cursor.start_section(index, section.setup, None)?;
+        }
         for (paragraph, item) in section.paragraphs.iter().enumerate() {
             cursor.flow_paragraph(
                 index,
@@ -938,6 +954,7 @@ struct FlowCursor<'a> {
     columns: Vec<EmuRect>,
     column: usize,
     y: i64,
+    band_top: Option<i64>,
     next_number: i64,
     footnotes: FootnoteFlow<'a>,
 }
@@ -1005,6 +1022,7 @@ impl<'a> FlowCursor<'a> {
         }
         self.columns = setup.column_rectangles(self.pages.len().is_multiple_of(2))?;
         self.column = 0;
+        self.band_top = None;
         self.y = self.frame().top;
         self.footnotes.new_page();
         self.pages.push(PlannedPage {
@@ -1057,7 +1075,11 @@ impl<'a> FlowCursor<'a> {
     }
 
     fn frame(&self) -> EmuRect {
-        self.columns[self.column]
+        let mut frame = self.columns[self.column];
+        if let Some(top) = self.band_top {
+            frame.top = top;
+        }
+        frame
     }
 
     fn at_top(&self) -> bool {
@@ -1102,7 +1124,8 @@ impl<'a> FlowCursor<'a> {
         if item.lines.is_empty() {
             return Ok(());
         }
-        if item.flow.break_before && (self.column != 0 || !self.at_top()) {
+        if item.flow.break_before && (self.column != 0 || !self.at_top() || self.band_top.is_some())
+        {
             self.page(section, setup)?;
         }
         let (keep_height, has_notes, tail) = if item.flow.keep_with_next {
@@ -1125,7 +1148,16 @@ impl<'a> FlowCursor<'a> {
             keep_height
                 .saturating_add(self.footnotes.notice_space(tail) - self.footnotes.notice_space(0))
         };
-        if current_height > self.remaining() && fresh_height <= self.capacity() && !self.at_top() {
+        let original = self.columns[self.column];
+        if self.band_top.is_some()
+            && fresh_height > self.capacity()
+            && fresh_height <= original.bottom.saturating_sub(original.top)
+        {
+            self.page(section, setup)?;
+        } else if current_height > self.remaining()
+            && fresh_height <= self.capacity()
+            && !self.at_top()
+        {
             self.advance(FlowBreak::Column, section, setup)?;
         }
         self.paragraph(section, paragraph, setup, item, notes)
@@ -1374,12 +1406,17 @@ impl<'a> FlowCursor<'a> {
                 }
                 let left = segment - index;
                 if item.flow.widow_control && fit < left {
-                    if fit > 1 && left - fit == 1 && (fit > 2 || !self.at_top()) {
+                    let require_pair = !self.at_top() || self.band_top.is_some();
+                    if fit > 1 && left - fit == 1 && (fit > 2 || require_pair) {
                         fit -= 1;
                     }
-                    if fit == 1 && !self.at_top() {
+                    if fit == 1 && require_pair {
                         fit = 0;
                     }
+                }
+                if fit == 0 && self.at_top() && self.band_top.is_some() {
+                    self.page(section, setup)?;
+                    continue;
                 }
                 if fit == 0 && (!self.at_top() || self.footnotes.reserved() > 0) {
                     self.advance(FlowBreak::Column, section, setup)?;

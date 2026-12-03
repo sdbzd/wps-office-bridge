@@ -64,6 +64,15 @@ impl BinaryWriter<'_> {
         &self.document
     }
 
+    /// Set continuous-section column balancing in the binary DOP in place.
+    ///
+    /// # Errors
+    /// Returns an error when no stored compatibility field is available for
+    /// the edit, or the table block is invalid.
+    pub fn set_column_balancing(&mut self, enabled: bool) -> Result<(), WpsError> {
+        crate::page_layout::edit_column_balancing(&mut self.document, enabled)
+    }
+
     /// Apply an equal-length, structure-preserving UTF-16 edit.
     ///
     /// # Errors

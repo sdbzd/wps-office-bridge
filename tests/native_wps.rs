@@ -129,10 +129,89 @@ fn public_native_wps_layout_and_round_trip() {
                 assert_eq!(tables.len(), 3);
                 assert_eq!(breaks.len(), 1);
                 assert_eq!(anchors.len(), 3);
+                check_continuous_columns(&mut source, &sections[2].setup, &sections[3].setup);
             }
             _ => {}
         }
     }
+}
+
+fn check_continuous_columns(
+    source: &mut wpsio::BinaryWriter<'_>,
+    columns: &wpsio::page_layout::PageSection,
+    next: &wpsio::page_layout::PageSection,
+) {
+    use wpsio::page_layout::{MeasuredLine, MeasuredParagraph, MeasuredSection, SectionStart};
+    assert_eq!(next.start, SectionStart::Continuous);
+    let frames = columns.column_rectangles(true).unwrap();
+    let frame = frames[0];
+    assert_eq!(frames.len(), 2);
+    let height = (frame.bottom - frame.top) / 10;
+    let paragraph = MeasuredParagraph {
+        lines: vec![MeasuredLine {
+            height,
+            break_before: None,
+        }],
+        flow: Default::default(),
+        before: 0,
+        after: 0,
+    };
+    let paragraphs = vec![paragraph.clone(); 6];
+    let following = [paragraph];
+    let sections = [
+        MeasuredSection {
+            setup: columns,
+            paragraphs: &paragraphs,
+        },
+        MeasuredSection {
+            setup: next,
+            paragraphs: &following,
+        },
+    ];
+    let original_len = source.to_bytes().unwrap().len();
+    source.set_column_balancing(false).unwrap();
+    let disabled_bytes = source.to_bytes().unwrap().into_owned();
+    let WriterSource::Binary(disabled) = WriterSource::from_bytes(&disabled_bytes).unwrap() else {
+        panic!("the edited document lost its binary Writer format");
+    };
+    assert!(!disabled.document().read_binary_column_balancing().unwrap());
+    let unbalanced = disabled
+        .document()
+        .paginate_binary_paragraphs(&sections)
+        .unwrap();
+    assert!(unbalanced[0].lines.iter().all(|line| line.column == 0));
+
+    source.set_column_balancing(true).unwrap();
+    let enabled = source.to_bytes().unwrap();
+    assert_eq!(enabled.len(), original_len);
+    let mut changed = enabled
+        .iter()
+        .zip(&disabled_bytes)
+        .filter(|(new, old)| new != old);
+    assert!((1..=3).contains(&changed.clone().count()));
+    assert!(changed.all(|(new, old)| new ^ old == 0x20));
+    let WriterSource::Binary(enabled) = WriterSource::from_bytes(&enabled).unwrap() else {
+        panic!("the edited document lost its binary Writer format");
+    };
+    assert!(enabled.document().read_binary_column_balancing().unwrap());
+    assert_eq!(
+        disabled.document().container.get("WpsCustomData"),
+        enabled.document().container.get("WpsCustomData")
+    );
+    let balanced = enabled
+        .document()
+        .paginate_binary_paragraphs(&sections)
+        .unwrap();
+    assert_eq!(balanced.len(), 1);
+    assert_eq!(
+        balanced[0]
+            .lines
+            .iter()
+            .map(|line| line.column)
+            .collect::<Vec<_>>(),
+        [0, 0, 0, 1, 1, 1, 0]
+    );
+    assert_eq!(balanced[0].lines[6].rect.top, frame.top + 3 * height);
 }
 
 fn check_measured_pagination(table: &wpsio::BinaryTable, source: &wpsio::page_layout::PageSection) {

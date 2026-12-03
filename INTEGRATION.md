@@ -182,7 +182,12 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   OOXML 和二进制手动分页与分栏符。二进制分节位置从段落流中的手动分页剔除。
   `page_layout::paginate` 输入已测量的行高、段前段后间距和手动换页换栏信息，
   输出页码、分栏和每行坐标。第一个物理页为奇数页。连续分节可在页面几何不变时
-  接着排，跨几何变化会开始新页。分栏平衡仍需测量及重排。
+  接着排，跨几何变化会开始新页。
+- 对原生二进制 `.wps`，使用 `WpsDocument::paginate_binary_paragraphs` 接入已按栏宽测量
+  的正文行。它读取 DOP 兼容性标志，在连续分节符前平衡本节的最后一页，支持等宽栏、
+  从右到左的栏顺序、段落间距、保持规则及孤行控制。页面版心相同时，下一节可在
+  平衡区下方切换栏数。用 `BinaryWriter::set_column_balancing` 写回现有 DOP 标志。
+  不等宽栏、手动换栏及带表格或脚注的布局使用各自的分页路径。
 - `page_layout::paginate_blocks` 在同一版心内按源顺序排段落和行内表格。
   `MeasuredTableRow::from_binary` 读取原生 WPS 行的重复标题行及禁止跨页断行标记。
   调用方提供横跨各单元格、可断开的测量带高度，包含行高约束、留白和边框。
