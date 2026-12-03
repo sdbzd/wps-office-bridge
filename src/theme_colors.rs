@@ -38,18 +38,34 @@ pub enum WordColor {
     Rgb([u8; 3]),
 }
 
+/// The sRGB channels and opacity of a DrawingML palette entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeSwatch {
+    pub rgb: [u8; 3],
+    /// Opacity in the range 0 (transparent) to 255 (opaque).
+    pub alpha: u8,
+}
+
 /// Stored DrawingML palette and document-specific WordprocessingML mappings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThemeColors {
-    palette: BTreeMap<&'static str, [u8; 3]>,
+    palette: BTreeMap<&'static str, ThemeSwatch>,
     mapping: BTreeMap<&'static str, usize>,
 }
 
 impl ThemeColors {
     /// Resolve a WordprocessingML theme token such as `text1` or `accent2`.
     /// Raw DrawingML palette names such as `dk1` can also be queried directly.
+    /// For a palette entry with transparency, use [`Self::resolve_swatch`].
     #[must_use]
     pub fn resolve_selector(&self, token: &str) -> Option<[u8; 3]> {
+        let swatch = self.resolve_swatch(token)?;
+        (swatch.alpha == u8::MAX).then_some(swatch.rgb)
+    }
+
+    /// Resolve a theme palette entry, including its DrawingML opacity.
+    #[must_use]
+    pub fn resolve_swatch(&self, token: &str) -> Option<ThemeSwatch> {
         let slot = MAPPING
             .iter()
             .find(|&&(word, _, drawing, _)| token == word || token == drawing)
@@ -180,55 +196,178 @@ fn palette_index(token: &str) -> Option<usize> {
     SCHEME.iter().position(|&value| value == name)
 }
 
-// Word uses the persisted sRGB equivalent for system colors. Theme slots can
-// also store direct HSL or linear scRGB. Other DrawingML models and transforms
-// remain available in the package and use any cached literal when read here.
-fn drawing_color(node: Node<'_, '_>, ns: &str) -> Option<[u8; 3]> {
-    if node.tag_name().namespace() != Some(ns) || node.children().any(|child| child.is_element()) {
+// DrawingML transforms are evaluated in XML order before RGB quantization.
+fn drawing_color(node: Node<'_, '_>, ns: &str) -> Option<ThemeSwatch> {
+    if node.tag_name().namespace() != Some(ns) {
         return None;
     }
-    let percentage = |key| {
-        let value = node.attribute(key)?;
-        if let Some(number) = value.strip_suffix('%') {
-            number
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite())
-                .map(|v| v / 100.0)
-        } else {
-            value.parse::<i32>().ok().map(|v| f64::from(v) / 100_000.0)
-        }
-    };
-    match node.tag_name().name() {
-        "srgbClr" => parse_rgb(node.attribute("val")?),
-        "sysClr" => parse_rgb(node.attribute("lastClr")?),
-        "scrgbClr" => {
-            let gamma = |linear: f64| {
-                let unit = linear.clamp(0.0, 1.0);
-                byte(if unit <= 0.003_130_8 {
-                    unit * 12.92
-                } else {
-                    1.055 * unit.powf(1.0 / 2.4) - 0.055
-                })
-            };
-            Some([
-                gamma(percentage("r")?),
-                gamma(percentage("g")?),
-                gamma(percentage("b")?),
-            ])
-        }
+    let decode_rgb =
+        |key| parse_rgb(node.attribute(key)?).map(|rgb| rgb.map(|ch| f64::from(ch) / 255.0));
+    let scalar = |key| percentage(node.attribute(key)?);
+    let mut hsl = None;
+    let rgb = match node.tag_name().name() {
+        "srgbClr" => decode_rgb("val")?,
+        "sysClr" => decode_rgb("lastClr")?,
+        "scrgbClr" => [scalar("r")?, scalar("g")?, scalar("b")?].map(encode_srgb),
         "hslClr" => {
-            let hue = f64::from(node.attribute("hue")?.parse::<i32>().ok()?) / 1_800_000.0;
-            let saturation = percentage("sat")?.clamp(0.0, 1.0);
-            let lightness = percentage("lum")?.clamp(0.0, 1.0);
-            let amplitude = saturation * lightness.min(1.0 - lightness);
-            Some([0.0, 8.0, 4.0].map(|offset| {
-                let wave = (hue + offset).rem_euclid(12.0);
-                byte(lightness - amplitude * (wave - 3.0).min(9.0 - wave).clamp(-1.0, 1.0))
-            }))
+            let components = [
+                turns(node.attribute("hue")?)?,
+                scalar("sat")?,
+                scalar("lum")?,
+            ];
+            hsl = Some(components);
+            hsl_to_rgb(components)
         }
-        _ => None,
+        _ => return None,
+    };
+    let mut transform = DrawingColor {
+        rgb,
+        hsl,
+        alpha: 1.0,
+    };
+    for element in node.children().filter(Node::is_element) {
+        if element.tag_name().namespace() != Some(ns) {
+            return None;
+        }
+        transform.apply(element)?;
     }
+    Some(ThemeSwatch {
+        rgb: transform.rgb.map(byte),
+        alpha: byte(transform.alpha),
+    })
+}
+
+struct DrawingColor {
+    rgb: [f64; 3],
+    hsl: Option<[f64; 3]>,
+    alpha: f64,
+}
+
+impl DrawingColor {
+    fn apply(&mut self, node: Node<'_, '_>) -> Option<()> {
+        let value = || percentage(node.attribute("val")?);
+        let name = node.tag_name().name();
+        match name {
+            "tint" | "shade" => {
+                let ratio = value()?.clamp(0.0, 1.0);
+                self.hsl = None;
+                self.rgb = if name == "shade" {
+                    self.rgb.map(|ch| ch * ratio)
+                } else {
+                    self.rgb.map(|ch| ch * ratio + (1.0 - ratio))
+                };
+            }
+            "inv" => {
+                self.rgb = self.rgb.map(|ch| 1.0 - ch);
+                self.hsl = None;
+            }
+            "alpha" | "alphaMod" | "alphaOff" => {
+                self.alpha = adjust_channel(self.alpha, name, value()?).clamp(0.0, 1.0);
+            }
+            "red" | "redMod" | "redOff" | "green" | "greenMod" | "greenOff" | "blue"
+            | "blueMod" | "blueOff" => {
+                let index = if name.starts_with("red") {
+                    0
+                } else if name.starts_with("green") {
+                    1
+                } else {
+                    2
+                };
+                self.rgb[index] = adjust_channel(self.rgb[index], name, value()?).clamp(0.0, 1.0);
+                self.hsl = None;
+            }
+            "lum" | "lumMod" | "lumOff" | "sat" | "satMod" | "satOff" | "hue" | "hueMod"
+            | "hueOff" | "comp" => {
+                let mut hsl = self.hsl.unwrap_or_else(|| rgb_to_hsl(self.rgb));
+                let (index, scalar) = match name {
+                    "hue" | "hueOff" => (0, turns(node.attribute("val")?)?),
+                    "hueMod" => (0, value()?),
+                    "comp" => (0, 0.5),
+                    name if name.starts_with("sat") => (1, value()?),
+                    _ => (2, value()?),
+                };
+                hsl[index] = if name == "comp" {
+                    hsl[index] + scalar
+                } else {
+                    adjust_channel(hsl[index], name, scalar)
+                };
+                hsl[0] = hsl[0].rem_euclid(1.0);
+                hsl[1] = hsl[1].clamp(0.0, 1.0);
+                hsl[2] = hsl[2].clamp(0.0, 1.0);
+                self.hsl = Some(hsl);
+                self.rgb = hsl_to_rgb(hsl);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+fn adjust_channel(base: f64, name: &str, value: f64) -> f64 {
+    if name.ends_with("Mod") {
+        base * value
+    } else if name.ends_with("Off") {
+        base + value
+    } else {
+        value
+    }
+}
+
+fn percentage(raw: &str) -> Option<f64> {
+    if let Some(value) = raw.strip_suffix('%') {
+        value
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v / 100.0)
+    } else {
+        raw.parse::<i32>().ok().map(|v| f64::from(v) / 100_000.0)
+    }
+}
+
+fn turns(raw: &str) -> Option<f64> {
+    Some(f64::from(raw.parse::<i32>().ok()?) / 21_600_000.0)
+}
+
+fn encode_srgb(linear: f64) -> f64 {
+    let value = linear.clamp(0.0, 1.0);
+    if value <= 0.003_130_8 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn rgb_to_hsl([r, g, b]: [f64; 3]) -> [f64; 3] {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let luminance = (max + min) / 2.0;
+    if delta == 0.0 {
+        return [0.0, 0.0, luminance];
+    }
+    let degrees = if max == r {
+        (g - b) / delta
+    } else if max == g {
+        (b - r) / delta + 2.0
+    } else {
+        (r - g) / delta + 4.0
+    };
+    [
+        (degrees / 6.0).rem_euclid(1.0),
+        delta / (2.0 * luminance.min(1.0 - luminance)),
+        luminance,
+    ]
+}
+
+fn hsl_to_rgb([hue, saturation, lightness]: [f64; 3]) -> [f64; 3] {
+    let hue = hue.rem_euclid(1.0) * 12.0;
+    let lightness = lightness.clamp(0.0, 1.0);
+    let amplitude = saturation.clamp(0.0, 1.0) * lightness.min(1.0 - lightness);
+    [0.0, 8.0, 4.0].map(|offset| {
+        let wave = (hue + offset).rem_euclid(12.0);
+        lightness - amplitude * (wave - 3.0).min(9.0 - wave).clamp(-1.0, 1.0)
+    })
 }
 
 fn parse_rgb(value: &str) -> Option<[u8; 3]> {

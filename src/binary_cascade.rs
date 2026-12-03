@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use crate::{
-    FormatRun, Formatting, PapxRun, Sprm, StyleSheet, WpsDocument, WpsError, WpsFormatError, sprm,
+    BinaryCellStyle, FormatRun, Formatting, PapxRun, Sprm, StyleSheet, WpsDocument, WpsError,
+    WpsFormatError, sprm,
 };
 
 /// Stored MS-DOC paragraph and character layers at one UTF-16 position.
@@ -41,8 +42,8 @@ impl Formatting {
     /// in precedence order for the consumer.
     ///
     /// Use a formatting snapshot from the supplied document. List instances
-    /// can be queried through [`WpsDocument::read_numbering`]. Table style
-    /// conditions require additional evaluation.
+    /// can be queried through [`WpsDocument::read_numbering`]. Inside a table
+    /// use [`Self::resolve_at_with_table_style`] to include its selected layer.
     ///
     /// # Errors
     ///
@@ -52,6 +53,29 @@ impl Formatting {
         &self,
         document: &WpsDocument,
         cp: u32,
+    ) -> Result<BinaryFormatting, WpsError> {
+        self.resolve_layers(document, cp, None)
+    }
+
+    /// Resolve formatting starting with the style of the containing table cell.
+    /// Supply a cell style selected from the same document.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::resolve_at`].
+    pub fn resolve_at_with_table_style(
+        &self,
+        document: &WpsDocument,
+        cp: u32,
+        cell: &BinaryCellStyle,
+    ) -> Result<BinaryFormatting, WpsError> {
+        self.resolve_layers(document, cp, Some(cell))
+    }
+
+    fn resolve_layers(
+        &self,
+        document: &WpsDocument,
+        cp: u32,
+        cell: Option<&BinaryCellStyle>,
     ) -> Result<BinaryFormatting, WpsError> {
         if cp >= document.clx.total_chars() {
             return Err(WpsFormatError::Inconsistent("CP outside the piece table".into()).into());
@@ -88,6 +112,10 @@ impl Formatting {
         let character_style = selected_style(&character_direct, 0x4a30);
         let mut paragraph = Vec::new();
         let mut character = Vec::new();
+        if let Some(cell) = cell {
+            paragraph.extend_from_slice(&cell.paragraph);
+            append_character(&mut character, &cell.character);
+        }
         if let Some(sheet) = &self.styles {
             for style in layers(sheet, paragraph_style)? {
                 paragraph.extend(style.grupe.iter().filter(|op| group(op) == 1).cloned());

@@ -91,9 +91,12 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   一个未合并的整单元格矩形，按行序将内容移动到左上角。
   `insert_table_columns` 和 `delete_table_columns` 按逻辑列增删，更新网格、
   略过列和已有跨列单元格。删列会删除完全被覆的单元格及其内容。
-  `split_table_cell` 可从合并起点或纵向延续格拆分 gridSpan／vMerge 合并。
-  原内容留在每个源行最左边的恢复单元格，新增格为空。列编辑当前要求显式网格和
-  直接表行，跨越旧版 hMerge 时返回错误。写入前会重新校验合并关系。
+  `split_table_cell` 可拆分 gridSpan／vMerge 和独立的旧版 hMerge。
+  hMerge 拆分保留各源单元格的内容和格式。列编辑可补齐缺失网格，缺失列宽
+  优先采用来源一致的单列单元格宽度，其余保持未指定。插列延续旧式横向合并，
+  删列时会提升首个幸存格作为合并起点。
+  这条编辑路径要求直接表行和直接单元格。横纵混合的旧式合并仍需单独处理。
+  写入前会重新校验合并关系。
 - 二进制的 `table_structure()` 返回 UTF-16 单元格文字范围、行列和嵌套关系。
   全表网格由各行 TDefTable 的边界组成，合并解析使用初始 TC80 标志与网格。
   二进制表格的增删和合并写入仍需同步重建片段和格式索引。
@@ -108,7 +111,9 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   四个字体槽的家族名。`read_theme_colors(source)` 读取调色板及 `clrSchemeMapping`。
   `ThemeColors` 可解析有效文字、边框和底纹的颜色及亮化、暗化，替换或导出时
   原有 XML 仍保留。调色板支持 sRGB、系统缓存值、HSL 和线性 scRGB。
-  绘图主题中其他带变换的颜色可使用原部件或已保存的文字属性字面值。
+  `ThemeColors::resolve_swatch` 解析 DrawingML 色相、饱和度、亮度、RGB、
+  亮化、暗化及透明度等按 XML 顺序应用的变换。其他颜色模型或未支持的变换
+  可使用原部件或已保存的文字属性字面值。
   `resolve_table_formatting(source, story)` 返回面向表格布局的整表和行级属性，
   包括直接 `trPr`、表格条件和 `tblPrEx`。结构索引与 `read_tables` 一致。
   [主题颜色映射](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.colorschememapping)
@@ -123,7 +128,12 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   `read_numbering()` 读取列表定义及实例覆盖。把某段落的 `BinaryFormatting`
   传给 `BinaryNumbering::resolve`，可获取绑定样式、编号模板、级别、实例起始值、
   是否保留直接缩进，以及级别的段落和标记属性。将列表层并入段落布局由接入方
-  处理。二进制条件表样式仍待实现。
+  处理。`read_binary_table_styles` 可读取标准 MS-DOC 的表格样式记录，
+  `BinaryTableStyleSheet::resolve_cell` 按继承关系、表格外观、条带大小和
+  单元格位置返回表格、段落和字符三层属性。将选中的层传给
+  `Formatting::resolve_at_with_table_style` 可继续结合命名样式和直接文字格式。
+  带 WPS 专有 STSH 头的表格样式，以及二进制行列和合并的结构写入仍待实现。
+  [MS-DOC 表格样式记录](https://learn.microsoft.com/kk-kz/openspecs/office_file_formats/ms-doc/1bf37486-85c7-469b-a817-6204bbb7ed32)
   [MS-DOC 列表格式](https://learn.microsoft.com/en-au/openspecs/office_file_formats/ms-doc/1a0bc623-211f-44f6-828b-51993f16e586)
   [MS-DOC 属性求值](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/4e918665-c4da-41d8-aed5-615c2e96c216)
 
@@ -143,9 +153,10 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   每个段落只提交一次，进入新的独立故事时创建新计数器。输出包含级别、计数、
   标签、后缀及编号标记属性。多个 LFO 可在同一列表定义下续号或从各自覆盖值开始。
   [MS-DOC 列表计数](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/361e48e1-ae56-4b62-a950-01664b2cc006)
-- 已计算格式包括十进制、补零、全宽数字、罗马数字、拉丁字母、常见圈号和
-  1 至 99 的中文计数。复杂本地化、自定义格式和超出支持范围的值保留原始
-  格式与计数，供接入方渲染。
+- 已计算格式包括十进制、补零、全宽数字、罗马数字、拉丁字母、常见圈号、
+  中文逐位和按位计数、简体大写及繁体大写编号。大写和按千位计数支持至
+  999,999。其余本地化及自定义格式保留原始格式与计数，供接入方渲染。
+  [Word 编号格式说明](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/ea3612c8-a099-46c3-99a9-93658a30cb01)
 
 ## 分节页眉页脚
 
@@ -169,7 +180,7 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
 | 命名样式、主题 | 段落、字符、表格和编号样式。基于、后续、链接、快速样式、默认属性、主题颜色和主题字体。 | OOXML 支持有效段落、字符及表格属性解析，并可解析主题字体和主题颜色。二进制可组合命名样式和直接格式，支持同尺寸替换 STSH。部分特殊级联和实际字形选择待实现。 |
 | 字符和多语言版式 | 中西文字体、字号、颜色、高亮、粗斜体、下划线、删除线、上下标、间距、缩放、字距微调、字形效果、语言和双向文字。拼音、竖排、双行合一、合字、带圈字符和着重号。 | OOXML 可编辑现有 XML，二进制提供直接格式记录。厂商专有属性和字体整形待验证。 |
 | 段落和编号 | 对齐、缩进、制表位、行距和段前段后、边框底纹、首字下沉、分页控制、大纲级别、项目符号、多级编号、重启和标题绑定。 | OOXML 和二进制支持多级计数、重启、常见编号标签和标记格式。图片编号素材可在 OOXML 查询。复杂本地化格式和行布局待实现。 |
-| 表格 | 行列和单元格、宽高及自动调整、网格、合并拆分、嵌套、边框底纹、位置和文字方向、表头重复、跨页和条件样式。 | OOXML 支持逻辑网格、嵌套、横纵合并读取、直接表行增删、显式网格列编辑及矩形单元格合并拆分。二进制能读取单元格、嵌套、初始网格及合并标志，可修改已存储的内联表头、断行和行高。 |
+| 表格 | 行列和单元格、宽高及自动调整、网格、合并拆分、嵌套、边框底纹、位置和文字方向、表头重复、跨页和条件样式。 | OOXML 支持直接行列编辑、补齐缺失网格和拆分独立的旧式横向合并。二进制能读取表格结构及标准条件样式，可修改已存储的内联表头、断行和行高。二进制结构性写入和页面布局待实现。 |
 | 分节和页面布局 | 纸张方向、页边距、装订线、栏、版心、分节符、页眉页脚、首页及奇偶页、页码、页边框、行号、文档网格和公文版式。 | OOXML 支持分节页眉页脚引用、首页及奇偶页设置和跨节继承。二进制支持读取标准 SEPX 和故事区间，以及定长属性或故事文本编辑。页面重排和视觉比对待验证。 |
 | 图形和对象 | 图片、裁剪、定位、文字环绕、水印、形状、文本框、艺术字、公式、图表、嵌入对象及其关系。 | OOXML 可定点更新现有部件并保留其他对象与关系。二进制保真写入保留这些记录。对象布局求值待实现。 |
 | 引用、审阅和控件 | 目录、题注、交叉引用、域及缓存结果、超链接、书签、脚注尾注、批注、修订、内容控件。 | OOXML 保留原部件及现有引用。二进制保留原记录。结构性编辑后的引用重算、修订匹配和页面级验证仍待完成。 |

@@ -697,3 +697,144 @@ fn binary_list_levels_resolve_piece_selectors_and_instance_overrides() {
     assert_eq!(label(1, 0).as_deref(), Some("7."));
     assert_eq!(source.to_bytes().unwrap().as_ref(), input);
 }
+
+#[test]
+fn binary_table_styles_apply_base_band_corner_and_direct_row_layers() {
+    use wpsio::{BinaryCell, BinaryRow, BinaryTable, Sprm, TableRowProperties};
+
+    let input = fixture(cfb::Version::V3);
+    let doc = wpsio::WpsDocument::from_bytes(&input).unwrap();
+    let mut sheet = doc.table_block(1).unwrap().unwrap().to_vec();
+    u16_at(&mut sheet, 2, 4);
+    // The existing fixture ends on an odd-length StyleDefinition. Include the
+    // final UPX padding in its size before appending two table-style slots.
+    let last = u16::from_le_bytes(sheet[22..24].try_into().unwrap());
+    if last % 2 != 0 {
+        u16_at(&mut sheet, 22, last + 1);
+        sheet.push(0);
+    }
+    let push_style = |sheet: &mut Vec<u8>, base: u16, upx: [&[u8]; 3]| {
+        let mut record = vec![0; 12];
+        u16_at(&mut record, 2, (base << 4) | 3);
+        u16_at(&mut record, 4, 3);
+        record.extend_from_slice(&[0, 0]); // Empty name terminator.
+        for bytes in upx {
+            record.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+            record.extend_from_slice(bytes);
+            if bytes.len() % 2 != 0 {
+                record.push(0);
+            }
+        }
+        sheet.extend_from_slice(&(record.len() as u16).to_le_bytes());
+        sheet.extend_from_slice(&record);
+    };
+    push_style(
+        &mut sheet,
+        0xfff,
+        [
+            &[0x7c, 0x34, 0, 0x88, 0x34, 1],
+            &[0x05, 0x24, 1],
+            &[0x36, 0x08, 1],
+        ],
+    );
+    push_style(
+        &mut sheet,
+        2,
+        [
+            &[
+                0x6a, 0xd6, 5, 0x00, 0x02, 0x7c, 0x34, 2, // Top-left corner.
+                0x6a, 0xd6, 5, 0x01, 0x00, 0x7c, 0x34, 1, // First row.
+                0x6a, 0xd6, 5, 0x40, 0x00, 0x7c, 0x34, 2,
+            ], // First band.
+            &[0x66, 0xc6, 5, 0x01, 0x00, 0x05, 0x24, 0],
+            &[0x85, 0xca, 5, 0x00, 0x02, 0x36, 0x08, 0],
+        ],
+    );
+    let mut container = doc.to_container();
+    let mut word = container.require("WordDocument").unwrap().to_vec();
+    let mut table_bytes = container.require("1Table").unwrap().to_vec();
+    u32_at(&mut word, 0x9a + 8, table_bytes.len() as u32);
+    u32_at(&mut word, 0x9e + 8, sheet.len() as u32);
+    table_bytes.extend_from_slice(&sheet);
+    container.set("WordDocument", word);
+    container.set("1Table", table_bytes);
+    let input = container.to_bytes().unwrap();
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    let doc = source.document();
+
+    let cell = |index| BinaryCell {
+        text: 0..1,
+        mark: 1,
+        edges: None,
+        flags: None,
+        columns: Some(index..index + 1),
+        column_span: 1,
+        row_span: 1,
+        merged_into: None,
+    };
+    let row = |modifiers| BinaryRow {
+        cp: 0..5,
+        cells: vec![cell(0), cell(1)],
+        properties: TableRowProperties {
+            depth: 1,
+            column_boundaries: None,
+            repeat_header: None,
+            cannot_split: None,
+            height: None,
+            modifiers,
+        },
+    };
+    let op = |opcode, operand: &[u8]| Sprm {
+        opcode,
+        operand: operand.to_vec(),
+    };
+    let table = BinaryTable {
+        cp: 0..5,
+        depth: 1,
+        parent: None,
+        grid_edges: vec![0, 600, 1200],
+        rows: vec![
+            row(vec![
+                op(0x563a, &[3, 0]),
+                op(0x740a, &[0xff, 0xff, 0xa0, 0x04]),
+                op(0x347c, &[0]),
+            ]),
+            row(vec![]),
+            row(vec![]),
+        ],
+    };
+    let styles = doc.read_binary_table_styles().unwrap().unwrap();
+    let selected = styles.resolve_cell(&table, 0, 0).unwrap().unwrap();
+    assert_eq!(selected.style_id, 3);
+    let alignments = |style: &wpsio::BinaryCellStyle| {
+        style
+            .table
+            .iter()
+            .filter(|op| op.opcode == 0x347c)
+            .map(|op| op.operand[0])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(alignments(&selected), [0, 1, 2, 0]);
+    assert_eq!(
+        alignments(&styles.resolve_cell(&table, 0, 1).unwrap().unwrap()),
+        [0, 1, 0]
+    );
+    assert_eq!(
+        alignments(&styles.resolve_cell(&table, 1, 1).unwrap().unwrap()),
+        [0, 2]
+    );
+    assert_eq!(
+        alignments(&styles.resolve_cell(&table, 2, 1).unwrap().unwrap()),
+        [0]
+    );
+    assert_eq!(selected.paragraph, [op(0x2405, &[1]), op(0x2405, &[0])]);
+    assert_eq!(selected.character, [op(0x0836, &[1]), op(0x0836, &[0])]);
+    let formatting = doc.formatting().unwrap();
+    let result = formatting
+        .resolve_at_with_table_style(doc, 3, &selected)
+        .unwrap();
+    assert_eq!(&result.character[..2], selected.character.as_slice());
+    assert_eq!(source.to_bytes().unwrap().as_ref(), input);
+}

@@ -1191,7 +1191,10 @@ fn theme_colors_resolve_composed_text_borders_and_shading() {
           <a:dk2><a:hslClr hue="7200000" sat="100000" lum="50000"/></a:dk2>
           <a:lt2><a:scrgbClr r="0" g="50%" b="100000"/></a:lt2>
           <a:accent2><a:srgbClr val="4F81BD"/></a:accent2>
-          <a:accent6><a:srgbClr val="ABCDEF"><a:alpha val="50000"/></a:srgbClr></a:accent6>
+          <a:accent1><a:srgbClr val="808080"><a:hue val="7200000"/><a:sat val="100000"/></a:srgbClr></a:accent1>
+          <a:accent4><a:srgbClr val="FF0000"><a:hueOff val="7200000"/><a:lumMod val="50000"/></a:srgbClr></a:accent4>
+          <a:accent5><a:srgbClr val="000000"><a:tint val="50000"/><a:shade val="50000"/><a:greenOff val="25000"/></a:srgbClr></a:accent5>
+          <a:accent6><a:srgbClr val="ABCDEF"><a:alpha val="50000"/><a:alphaMod val="50000"/></a:srgbClr></a:accent6>
         </a:clrScheme></a:themeElements></a:theme>"#,
     );
     for (path, xml, part_type, role) in [
@@ -1224,6 +1227,17 @@ fn theme_colors_resolve_composed_text_borders_and_shading() {
     let writer = OoxmlWriter::from_bytes(&result).unwrap();
     assert_eq!(writer.to_bytes().unwrap(), result);
     let colors = writer.read_theme_colors(DOCUMENT).unwrap().unwrap();
+    assert_eq!(colors.resolve_selector("accent1"), Some([1, 255, 1]));
+    assert_eq!(colors.resolve_selector("accent4"), Some([0, 128, 0]));
+    assert_eq!(colors.resolve_selector("accent5"), Some([64, 128, 64]));
+    assert_eq!(
+        colors.resolve_swatch("accent6"),
+        Some(wpsio::ThemeSwatch {
+            rgb: [0xab, 0xcd, 0xef],
+            alpha: 64
+        })
+    );
+
     assert_eq!(colors.resolve_selector("dark1"), Some([0, 0, 0]));
     assert_eq!(colors.resolve_selector("lt1"), Some([255, 255, 255]));
     assert_eq!(colors.resolve_selector("light2"), Some([0, 188, 255]));
@@ -1484,4 +1498,61 @@ fn numbering_labels_track_linked_instances_and_section_restarts() {
             .any(|p| p.xml_range == labels[4].xml_range)
     );
     assert_eq!(writer.to_bytes().unwrap(), output);
+}
+
+#[test]
+fn edits_implicit_grid_and_legacy_horizontal_merge_without_losing_surviving_cells() {
+    let input = story_package(
+        r#"
+        <w:tbl><w:tblPr/><w:tr>
+        <w:tc><w:tcPr><w:tcW w:type="dxa" w:w="100"/><w:hMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>Origin</w:t></w:r></w:p></w:tc>
+        <w:tc><w:tcPr><w:hMerge/><w:shd w:fill="FFA000"/></w:tcPr><w:p><w:r><w:t>Continuation</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>Unrelated</w:t></w:r></w:p></w:tc>
+        </w:tr></w:tbl>
+        <w:tbl><w:tblGrid/><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>
+        <w:tbl><w:tblGrid><w:gridCol w:w="80"/></w:tblGrid><w:tr>
+        <w:tc><w:p/></w:tc><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>
+    "#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    writer.insert_table_columns(DOCUMENT, 0, 1, &[200]).unwrap();
+    let tables = writer.read_tables(DOCUMENT).unwrap();
+    assert_eq!(tables[0].grid_widths, [Some(100), Some(200), None, None]);
+    assert_eq!(tables[0].rows[0].cells[0].column_span, 3);
+    writer.delete_table_columns(DOCUMENT, 0, 0..2).unwrap();
+    let tables = writer.read_tables(DOCUMENT).unwrap();
+    assert_eq!(tables[0].rows[0].cells[0].column_span, 1);
+    let output = writer.read_part(DOCUMENT).unwrap();
+    let xml = std::str::from_utf8(&output).unwrap();
+    assert!(xml.contains(r#"<w:hMerge w:val="restart"/><w:shd w:fill="FFA000"/>"#));
+    assert!(xml.contains("Continuation") && xml.contains("Unrelated"));
+    assert!(!xml.contains("Origin"));
+    writer.insert_table_columns(DOCUMENT, 1, 2, &[50]).unwrap();
+    writer.delete_table_columns(DOCUMENT, 2, 1..2).unwrap();
+    let tables = writer.read_tables(DOCUMENT).unwrap();
+    assert_eq!(tables[1].grid_widths, [None, None, Some(50)]);
+    assert_eq!(tables[2].grid_widths, [Some(80), None]);
+
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    writer
+        .split_table_cell(
+            DOCUMENT,
+            wpsio::TableCellAddress {
+                table: 0,
+                row: 0,
+                cell: 1,
+            },
+        )
+        .unwrap();
+    let tables = writer.read_tables(DOCUMENT).unwrap();
+    assert!(
+        tables[0].rows[0]
+            .cells
+            .iter()
+            .all(|cell| cell.column_span == 1 && cell.merged_into.is_none())
+    );
+    let output = writer.read_part(DOCUMENT).unwrap();
+    let xml = std::str::from_utf8(&output).unwrap();
+    assert!(xml.contains("Origin") && xml.contains("Continuation") && xml.contains("FFA000"));
+    assert!(!xml.contains("hMerge"));
 }

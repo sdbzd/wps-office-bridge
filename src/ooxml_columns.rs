@@ -1,12 +1,12 @@
 //! Edits in the logical WordprocessingML table grid.
 
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 use roxmltree::{Document, Node};
 
 use crate::format::xml_text;
 use crate::ooxml::encode_xml;
-use crate::ooxml_table::{OoxmlRow, contained, invalid, parse_tables};
+use crate::ooxml_table::{OoxmlRow, contained, grid_twips, invalid, parse_tables};
 use crate::word_xml::{WORD_NAMESPACES, child};
 use crate::{OoxmlTable, OoxmlWriter, TableCellAddress, WpsError};
 
@@ -20,8 +20,10 @@ impl OoxmlWriter<'_> {
     ///
     /// # Errors
     ///
-    /// Fails for invalid widths, an implicit or ambiguous grid, a legacy
-    /// horizontal merge crossing the edit, or malformed XML.
+    /// Missing grid columns are materialized with unspecified widths.
+    ///
+    /// Fails for invalid widths, ambiguous row positions, combined legacy
+    /// horizontal and vertical merges, or malformed XML.
     pub fn insert_table_columns(
         &mut self,
         part: &str,
@@ -40,7 +42,8 @@ impl OoxmlWriter<'_> {
     /// # Errors
     ///
     /// Fails for an out-of-range selection, an edit that empties a row, an
-    /// implicit grid, an intersecting legacy merge, or malformed XML.
+    /// ambiguous row grid, a combined legacy horizontal and vertical merge,
+    /// or malformed XML.
     pub fn delete_table_columns(
         &mut self,
         part: &str,
@@ -52,14 +55,15 @@ impl OoxmlWriter<'_> {
 
     /// Restore separate cells in the grid coordinates occupied by a merged cell.
     ///
-    /// Either the origin or a vertical continuation may be selected. Each
-    /// source row retains its original content in its leftmost restored cell.
-    /// Additional cells are blank and inherit the table's formatting.
+    /// Select an origin or continuation. For gridSpan and vertical merges,
+    /// each source row keeps its content in its leftmost restored cell.
+    /// In a legacy horizontal merge, original source cells keep their own
+    /// content and formatting. Any additional cells are blank.
     ///
     /// # Errors
     ///
-    /// Fails for an invalid address, a legacy horizontal merge, a non-direct
-    /// cell, or malformed XML.
+    /// Fails for an invalid address, a combination of legacy horizontal and
+    /// vertical merges, a wrapped cell, or malformed XML.
     pub fn split_table_cell(&mut self, part: &str, cell: TableCellAddress) -> Result<(), WpsError> {
         self.edit_table_xml(part, cell.table, |table, edits| {
             let current = table
@@ -70,10 +74,17 @@ impl OoxmlWriter<'_> {
                 .ok_or_else(|| invalid("cell index outside the table"))?;
             let origin = current.merged_into.unwrap_or(cell);
             let anchor = &table.layout.rows[origin.row].cells[origin.cell];
-            if anchor.column_span != anchor.columns.end - anchor.columns.start {
-                return Err(unsupported(
-                    "split requires a gridSpan merge, rather than legacy hMerge",
-                ));
+            if anchor.column_span != anchor.columns.end - anchor.columns.start
+                || horizontal_mark(
+                    contained(table.rows[origin.row], table.ns, "tc")
+                        .nth(origin.cell)
+                        .map(|(_, node)| node)
+                        .ok_or_else(|| invalid("missing source merge origin"))?,
+                    table.ns,
+                )
+                .is_some()
+            {
+                return split_legacy_horizontal(table, origin, edits);
             }
             for row in origin.row..origin.row + anchor.row_span {
                 let layout = &table.layout.rows[row];
@@ -104,8 +115,13 @@ impl OoxmlWriter<'_> {
                 {
                     return Ok(());
                 }
-                let mut xml =
-                    cell_geometry(table, node, 1, table.width(anchor.columns.start), true)?;
+                let mut xml = cell_geometry(
+                    table,
+                    node,
+                    1,
+                    table.width(anchor.columns.start),
+                    Geometry::Split,
+                )?;
                 let markup = Markup::new(row_node, table.ns);
                 for column in anchor.columns.start + 1..anchor.columns.end {
                     xml.push_str(&markup.blank_cell(table.width(column)));
@@ -119,46 +135,11 @@ impl OoxmlWriter<'_> {
     fn edit_grid(&mut self, part: &str, index: usize, change: Change<'_>) -> Result<(), WpsError> {
         self.edit_table_xml(part, index, |table, edits| {
             let cols = table.layout.column_count;
-            let Some(grid) = child(table.node, table.ns, "tblGrid") else {
-                return Err(unsupported("column edits require an explicit table grid"));
-            };
-            let grid_cols: Vec<_> = grid
-                .children()
-                .filter(|n| n.has_tag_name((table.ns, "gridCol")))
-                .collect();
-            if grid_cols.len() != cols as usize {
-                return Err(unsupported(
-                    "column edits require grid columns to cover all rows",
-                ));
-            }
             let final_cols = change.validate(cols)?;
             if final_cols == cols {
                 return Ok(());
             }
-            let markup = Markup::new(grid, table.ns);
-            match &change {
-                Change::Insert { boundary, widths } => {
-                    let at = match grid_cols.get(*boundary as usize) {
-                        Some(node) => node.range().start,
-                        None => grid_cols
-                            .last()
-                            .map(|node| node.range().end)
-                            .ok_or_else(|| unsupported("empty table grid"))?,
-                    };
-                    let xml = widths
-                        .iter()
-                        .map(|w| markup.empty("gridCol", &[("w", &w.to_string())]))
-                        .collect();
-                    edits.push((at..at, xml));
-                }
-                Change::Delete { columns } => {
-                    edits.extend(
-                        grid_cols[columns.start as usize..columns.end as usize]
-                            .iter()
-                            .map(|node| (node.range(), String::new())),
-                    );
-                }
-            }
+            edit_grid_markup(table, &change, edits)?;
             for (row, node) in table.layout.rows.iter().zip(&table.rows) {
                 edit_row(table, row, *node, &change, edits)?;
             }
@@ -194,6 +175,7 @@ struct TableView<'a, 'i> {
     ns: &'a str,
     rows: Vec<Node<'a, 'i>>,
     layout: OoxmlTable,
+    inferred_widths: BTreeMap<u32, Option<u32>>,
 }
 
 impl<'a, 'i> TableView<'a, 'i> {
@@ -214,18 +196,54 @@ impl<'a, 'i> TableView<'a, 'i> {
             .into_iter()
             .nth(index)
             .ok_or_else(|| invalid("missing table geometry"))?;
-        let rows = contained(node, ns, "tr").map(|(_, row)| row).collect();
+        let rows: Vec<_> = contained(node, ns, "tr").map(|(_, row)| row).collect();
+        let mut inferred_widths = BTreeMap::new();
+        for (row, &node) in layout.rows.iter().zip(&rows) {
+            for (cell, (_, element)) in row.cells.iter().zip(contained(node, ns, "tc")) {
+                let col = cell.columns.start;
+                if cell.columns.end - col != 1
+                    || layout
+                        .grid_widths
+                        .get(col as usize)
+                        .is_some_and(Option::is_some)
+                {
+                    continue;
+                }
+                let width = child(element, ns, "tcPr")
+                    .and_then(|pr| child(pr, ns, "tcW"))
+                    .filter(|node| node.attribute((ns, "type")) == Some("dxa"))
+                    .and_then(|node| node.attribute((ns, "w")))
+                    .and_then(|value| grid_twips(value).ok())
+                    .filter(|&width| width > 0);
+                if let Some(width) = width {
+                    inferred_widths
+                        .entry(col)
+                        .and_modify(|known| {
+                            if *known != Some(width) {
+                                *known = None;
+                            }
+                        })
+                        .or_insert(Some(width));
+                }
+            }
+        }
         Ok(Self {
             source,
             node,
             ns,
             rows,
             layout,
+            inferred_widths,
         })
     }
 
     fn width(&self, col: u32) -> Option<u32> {
-        self.layout.grid_widths.get(col as usize).copied().flatten()
+        self.layout
+            .grid_widths
+            .get(col as usize)
+            .copied()
+            .flatten()
+            .or_else(|| self.inferred_widths.get(&col).copied().flatten())
     }
 
     fn width_sum(&self, columns: Range<u32>) -> Result<Option<u32>, WpsError> {
@@ -274,6 +292,164 @@ impl Change<'_> {
     }
 }
 
+fn edit_grid_markup(
+    table: &TableView<'_, '_>,
+    change: &Change<'_>,
+    edits: &mut Vec<Edit>,
+) -> Result<(), WpsError> {
+    let grid = child(table.node, table.ns, "tblGrid");
+    let grid_cols: Vec<_> = grid
+        .into_iter()
+        .flat_map(|grid| {
+            grid.children()
+                .filter(|node| node.has_tag_name((table.ns, "gridCol")))
+        })
+        .collect();
+    let existing = grid_cols.len() as u32;
+    let count = table.layout.column_count;
+    let markup = Markup::new(grid.unwrap_or(table.node), table.ns);
+    if count - existing > u16::MAX.into() {
+        return Err(unsupported("too many implicit grid columns to materialize"));
+    }
+    let (position, added) = match change {
+        Change::Insert { boundary, widths } => {
+            let added = widths
+                .iter()
+                .map(|w| markup.empty("gridCol", &[("w", &w.to_string())]))
+                .collect::<String>();
+            (*boundary, added)
+        }
+        Change::Delete { columns } => {
+            let end = columns.end.min(existing);
+            for node in &grid_cols[columns.start.min(end) as usize..end as usize] {
+                edits.push((node.range(), String::new()));
+            }
+            (existing, String::new())
+        }
+    };
+    let inferred = |range: Range<u32>| {
+        range
+            .filter(|col| !matches!(change, Change::Delete { columns } if columns.contains(col)))
+            .map(|col| match table.width(col) {
+                Some(width) => markup.empty("gridCol", &[("w", &width.to_string())]),
+                None => markup.empty("gridCol", &[]),
+            })
+            .collect::<String>()
+    };
+    let xml = if position < existing {
+        let at = grid_cols[position as usize].range().start;
+        edits.push((at..at, added));
+        inferred(existing..count)
+    } else {
+        format!(
+            "{}{added}{}",
+            inferred(existing..position),
+            inferred(position..count)
+        )
+    };
+    if xml.is_empty() {
+        return Ok(());
+    }
+    if let Some(last) = grid_cols.last() {
+        let at = last.range().end;
+        edits.push((at..at, xml));
+    } else if let Some(grid) = grid {
+        let raw = &table.source[grid.range()];
+        if raw.ends_with("/>") {
+            let tag_end = raw[1..]
+                .find(|ch: char| ch.is_whitespace() || ch == '/')
+                .ok_or_else(|| invalid("malformed table grid"))?
+                + 1;
+            let end = grid.range().end;
+            edits.push((end - 2..end, format!(">{xml}</{}>", &raw[1..tag_end])));
+        } else {
+            let at = grid.range().start
+                + raw
+                    .rfind("</")
+                    .ok_or_else(|| invalid("missing table grid close tag"))?;
+            let at = child(grid, table.ns, "tblGridChange").map_or(at, |node| node.range().start);
+            edits.push((at..at, xml));
+        }
+    } else {
+        let at = child(table.node, table.ns, "tblPr")
+            .map(|node| node.range().end)
+            .or_else(|| table.node.first_child().map(|node| node.range().start))
+            .ok_or_else(|| invalid("missing table grid insertion point"))?;
+        edits.push((at..at, markup.wrap("tblGrid", &xml)));
+    }
+    Ok(())
+}
+
+fn horizontal_mark<'a, 'i>(cell: Node<'a, 'i>, ns: &str) -> Option<Node<'a, 'i>> {
+    child(cell, ns, "tcPr").and_then(|pr| child(pr, ns, "hMerge"))
+}
+
+fn legacy_groups(cells: &[Node<'_, '_>], ns: &str) -> Vec<Range<usize>> {
+    let mut groups = Vec::<Range<usize>>::new();
+    for (index, &cell) in cells.iter().enumerate() {
+        if let Some(mark) = horizontal_mark(cell, ns) {
+            if mark.attribute((ns, "val")) == Some("restart") {
+                groups.push(index..index + 1);
+            } else if let Some(group) = groups.last_mut().filter(|group| group.end == index) {
+                group.end += 1;
+            }
+        }
+    }
+    groups
+}
+
+fn ensure_horizontal_only(cells: &[Node<'_, '_>], ns: &str) -> Result<(), WpsError> {
+    if cells.iter().any(|node| {
+        child(*node, ns, "tcPr")
+            .and_then(|pr| child(pr, ns, "vMerge"))
+            .is_some()
+    }) {
+        Err(unsupported(
+            "editing combined legacy horizontal and vertical merges is unsupported",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn split_legacy_horizontal(
+    table: &TableView<'_, '_>,
+    origin: TableCellAddress,
+    edits: &mut Vec<Edit>,
+) -> Result<(), WpsError> {
+    let row = table.rows[origin.row];
+    let cells: Vec<_> = contained(row, table.ns, "tc")
+        .map(|(_, node)| node)
+        .collect();
+    let group = legacy_groups(&cells, table.ns)
+        .into_iter()
+        .find(|group| group.start == origin.cell)
+        .ok_or_else(|| invalid("missing legacy merge origin"))?;
+    ensure_horizontal_only(&cells[group.clone()], table.ns)?;
+    let markup = Markup::new(row, table.ns);
+    for index in group {
+        let node = cells[index];
+        if node.parent() != Some(row) {
+            return Err(unsupported(
+                "splitting a wrapped cell requires editing its wrapper",
+            ));
+        }
+        let columns = &table.layout.rows[origin.row].cells[index].columns;
+        if columns.end - columns.start == 1 {
+            if let Some(mark) = horizontal_mark(node, table.ns) {
+                edits.push((mark.range(), String::new()));
+            }
+            continue;
+        }
+        let mut xml = cell_geometry(table, node, 1, table.width(columns.start), Geometry::Split)?;
+        for col in columns.start + 1..columns.end {
+            xml.push_str(&markup.blank_cell(table.width(col)));
+        }
+        edits.push((node.range(), xml));
+    }
+    Ok(())
+}
+
 fn edit_row(
     table: &TableView<'_, '_>,
     row: &OoxmlRow,
@@ -298,13 +474,26 @@ fn edit_row(
         ));
     }
     let ns = table.ns;
-    for (cell, node) in row.cells.iter().zip(&cells) {
-        if child(*node, ns, "tcPr").is_some_and(|pr| child(pr, ns, "hMerge").is_some())
-            && change.crosses_legacy(cell.columns.start..cell.columns.start + cell.column_span)
-        {
-            return Err(unsupported(
-                "column edit intersects a legacy horizontal merge",
-            ));
+    let mut promoted = Vec::new();
+    let mut inside_legacy_merge = false;
+    for group in legacy_groups(&cells, ns) {
+        let first = &row.cells[group.start].columns;
+        let last = &row.cells[group.end - 1].columns;
+        if !change.crosses_legacy(first.start..last.end) {
+            continue;
+        }
+        ensure_horizontal_only(&cells[group.clone()], ns)?;
+        match change {
+            Change::Insert { .. } => inside_legacy_merge = true,
+            Change::Delete { columns } if overlap(first, columns) == first.end - first.start => {
+                if let Some(index) = group.skip(1).find(|&index| {
+                    let cols = &row.cells[index].columns;
+                    overlap(cols, columns) < cols.end - cols.start
+                }) {
+                    promoted.push(index);
+                }
+            }
+            Change::Delete { .. } => {}
         }
     }
 
@@ -341,7 +530,7 @@ fn edit_row(
                 )?;
                 edits.push((
                     node.range(),
-                    cell_geometry(table, *node, span, width, false)?,
+                    cell_geometry(table, *node, span, width, Geometry::Resize)?,
                 ));
                 return Ok(());
             }
@@ -357,7 +546,19 @@ fn edit_row(
             let markup = Markup::new(node, ns);
             edits.push((
                 at..at,
-                widths.iter().map(|&w| markup.blank_cell(Some(w))).collect(),
+                widths
+                    .iter()
+                    .map(|&w| {
+                        if inside_legacy_merge {
+                            let pr = format!("{}{}", markup.width(w), markup.empty("hMerge", &[]));
+                            let body =
+                                format!("{}{}", markup.wrap("tcPr", &pr), markup.empty("p", &[]));
+                            markup.wrap("tc", &body)
+                        } else {
+                            markup.blank_cell(Some(w))
+                        }
+                    })
+                    .collect(),
             ));
         }
         Change::Delete { columns } => {
@@ -378,9 +579,15 @@ fn edit_row(
                 }
             }
             let mut left = cells.len();
-            for (cell, node) in row.cells.iter().zip(&cells) {
+            for (index, (cell, node)) in row.cells.iter().zip(&cells).enumerate() {
                 let gone = overlap(&cell.columns, columns);
+                let promote = promoted.contains(&index);
                 if gone == 0 {
+                    if promote {
+                        let mark = horizontal_mark(*node, ns)
+                            .ok_or_else(|| invalid("missing legacy merge marker"))?;
+                        edits.push((mark.range(), legacy_restart(table, mark)?));
+                    }
                     continue;
                 }
                 let span = cell.columns.end - cell.columns.start - gone;
@@ -396,7 +603,17 @@ fn edit_row(
                     )?;
                     edits.push((
                         node.range(),
-                        cell_geometry(table, *node, span, width, false)?,
+                        cell_geometry(
+                            table,
+                            *node,
+                            span,
+                            width,
+                            if promote {
+                                Geometry::Promote
+                            } else {
+                                Geometry::Resize
+                            },
+                        )?,
                     ));
                 }
             }
@@ -480,13 +697,41 @@ fn edit_omission(
     Ok(())
 }
 
+#[derive(PartialEq, Eq)]
+enum Geometry {
+    Resize,
+    Split,
+    Promote,
+}
+
+fn legacy_restart(table: &TableView<'_, '_>, mark: Node<'_, '_>) -> Result<String, WpsError> {
+    let start = mark.range().start;
+    let mut xml = table.source[mark.range()].to_owned();
+    if let Some(attr) = mark.attribute_node((table.ns, "val")) {
+        let range = attr.range_value();
+        xml.replace_range(range.start - start..range.end - start, "restart");
+    } else {
+        let at = xml[1..]
+            .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            .ok_or_else(|| invalid("malformed legacy merge marker"))?
+            + 1;
+        let markup = Markup::new(mark, table.ns);
+        xml.insert_str(
+            at,
+            &format!("{} {}:val=\"restart\"", markup.binding, markup.prefix),
+        );
+    }
+    Ok(xml)
+}
+
 fn cell_geometry(
     table: &TableView<'_, '_>,
     cell: Node<'_, '_>,
     span: u32,
     width: Option<u32>,
-    split: bool,
+    geometry: Geometry,
 ) -> Result<String, WpsError> {
+    let split = geometry == Geometry::Split;
     let ns = table.ns;
     let start = cell.range().start;
     let source = &table.source[cell.range()];
@@ -548,6 +793,13 @@ fn cell_geometry(
         }
         if split && let Some(node) = child(pr, ns, "vMerge") {
             edits.push((relative(node.range()), String::new()));
+        }
+        if let Some(mark) = child(pr, ns, "hMerge") {
+            if split {
+                edits.push((relative(mark.range()), String::new()));
+            } else if geometry == Geometry::Promote {
+                edits.push((relative(mark.range()), legacy_restart(table, mark)?));
+            }
         }
     } else if span > 1 || width.is_some() {
         let markup = Markup::new(cell, ns);

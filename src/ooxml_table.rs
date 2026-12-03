@@ -603,7 +603,7 @@ fn read_table(
     })
 }
 
-fn grid_twips(raw: &str) -> Result<u32, WpsError> {
+pub(crate) fn grid_twips(raw: &str) -> Result<u32, WpsError> {
     if let Ok(twips) = raw.parse() {
         return Ok(twips);
     }

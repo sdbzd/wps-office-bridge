@@ -178,7 +178,7 @@ pub fn parse(bytes: &[u8]) -> Result<StyleSheet, WpsError> {
     if (18..STD_START - 2).contains(&header_size)
         && matches!(read_u16_opt(bytes, 4, "cbSTDBaseInFile"), Some(10 | 18))
     {
-        return parse_word_sheet(bytes, header_size);
+        return parse_word_sheet(bytes, header_size, false);
     }
     let cstd = read_u16(bytes, 0x00, "cstd")?;
     let cb_std_base_in_file = read_u16(bytes, 0x02, "cbSTDBaseInFile")?;
@@ -237,8 +237,16 @@ pub fn parse(bytes: &[u8]) -> Result<StyleSheet, WpsError> {
     })
 }
 
+pub(crate) fn parse_table_styles(bytes: &[u8]) -> Result<StyleSheet, WpsError> {
+    let header_size = usize::from(read_u16(bytes, 0, "cbStshi")?);
+    if !(18..STD_START - 2).contains(&header_size) || bytes.get(2..2 + header_size).is_none() {
+        return Err(WpsError::Unsupported("table styles require an MS-DOC STSH header".into()));
+    }
+    parse_word_sheet(bytes, header_size, true)
+}
+
 /// Parse the counted, length-prefixed STDs of an MS-DOC stylesheet.
-fn parse_word_sheet(bytes: &[u8], header_size: usize) -> Result<StyleSheet, WpsError> {
+fn parse_word_sheet(bytes: &[u8], header_size: usize, table_styles: bool) -> Result<StyleSheet, WpsError> {
     let cstd = read_u16(bytes, 2, "cstd")?;
     let cb_std_base_in_file = read_u16(bytes, 4, "cbSTDBaseInFile")?;
     let mut styles = Vec::new();
@@ -258,6 +266,9 @@ fn parse_word_sheet(bytes: &[u8], header_size: usize) -> Result<StyleSheet, WpsE
         let base_and_kind = read_u16(record, 2, "STD base style and kind")?;
         let base = base_and_kind >> 4;
         let kind = base_and_kind & 0x0f;
+        if table_styles && kind != 3 {
+            continue;
+        }
         let count = read_u16(record, 4, "cupx")? & 0x0f;
         let name_start = cb_std_base_in_file as usize + 2;
         let name_end = name_start + 2 * read_u16(record, name_start - 2, "style name length")? as usize;
@@ -277,9 +288,9 @@ fn parse_word_sheet(bytes: &[u8], header_size: usize) -> Result<StyleSheet, WpsE
             let upx = record.get(pos..pos + len)
                 .ok_or_else(|| WpsFormatError::Truncated("STD UPX".into()))?;
             // Paragraph styles carry a PAPX with an istd prefix, then CHPX.
-            // Table and numbering styles have distinct UPX structures. The
-            // raw STSH remains available for consumers of those structures.
+            // Table styles store TAPX, PAPX without istd, and CHPX in order.
             match (kind, index) {
+                (3, 0..=2) if table_styles => grupe.extend(sprm::parse(upx)?),
                 (1, 0) if !upx.is_empty() => {
                     let papx = upx.get(2..).ok_or_else(|| WpsFormatError::Truncated("style PAPX".into()))?;
                     grupe.extend(sprm::parse(papx)?);
