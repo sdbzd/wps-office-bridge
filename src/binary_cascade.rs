@@ -9,9 +9,9 @@ use crate::{
 /// Stored MS-DOC paragraph and character layers at one UTF-16 position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryFormatting {
-    /// Paragraph style referenced by the PAPX.
+    /// Effective paragraph style from direct modifiers or PAPX.
     pub paragraph_style: u16,
-    /// Character style referenced by the direct CHPX, when present.
+    /// Explicit character style from the CHPX or CLX modifiers.
     pub character_style: Option<u16>,
     /// Paragraph modifiers in precedence order, including unknown operands.
     pub paragraph: Vec<Sprm>,
@@ -40,8 +40,9 @@ impl Formatting {
     /// named-style baseline. Other relative and proprietary operands remain
     /// in precedence order for the consumer.
     ///
-    /// Use a formatting snapshot from the supplied document. Binary table
-    /// style conditions and list instances require additional evaluation.
+    /// Use a formatting snapshot from the supplied document. List instances
+    /// can be queried through [`WpsDocument::read_numbering`]. Table style
+    /// conditions require additional evaluation.
     ///
     /// # Errors
     ///

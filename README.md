@@ -37,6 +37,9 @@ match WriterSource::from_bytes(&input)? {
 | `OoxmlWriter` | OOXML 部件的保真读写、局部 XML 编辑和关联部件增删 |
 | `OoxmlTable` / `BinaryTable` | 逻辑网格、行、单元格、合并和嵌套关系 |
 | `ThemeFonts` | 从 OOXML 主题和语言设置解析文字字体槽 |
+| `ThemeColors` | 解析 OOXML 主题映射及文字、边框和底纹颜色 |
+| `SectionHeaders` | 获取各节首页、奇偶页的页眉页脚及继承关系 |
+| `BinaryNumbering` | 读取二进制文档的列表级别和实例覆盖 |
 | `EffectiveParagraph` / `BinaryFormatting` | OOXML 有效格式和二进制命名样式／直接格式 |
 | `SectionLayout` / `TableRowProperties` | 二进制分节和表行的直接属性 |
 | `WpsDocument` | 低层二进制接口 |

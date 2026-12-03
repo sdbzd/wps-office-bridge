@@ -571,3 +571,88 @@ fn binary_section_headers_use_global_story_ranges_and_preserve_guards() {
     assert_eq!(reopened.section_headers().unwrap(), sections);
     assert_eq!(reopened.container.require("1Table").unwrap(), table);
 }
+
+#[test]
+fn binary_list_levels_resolve_piece_selectors_and_instance_overrides() {
+    let input = fixture_with_prms(
+        cfb::Version::V3,
+        vec![vec![0x0b, 0x46, 0xff, 0xff]],
+        [0, 0, 1],
+    );
+    let mut container = Container::from_bytes(&input).unwrap();
+    let mut word = container.require("WordDocument").unwrap().to_vec();
+    let mut table = container.require("1Table").unwrap().to_vec();
+    let append_level = |out: &mut Vec<u8>, start, marker| {
+        let mut level = [0; 28];
+        u32_at(&mut level, 0, start);
+        level[6] = 1;
+        level[15] = 2;
+        level[24] = 3;
+        level[25] = 4;
+        out.extend_from_slice(&level);
+        out.extend_from_slice(&[0x0f, 0x84, 0x20, 0x01]); // left indent
+        out.extend_from_slice(&[0x35, 0x08, 1]); // bold label
+        out.extend([2_u16, 0, marker].into_iter().flat_map(u16::to_le_bytes));
+    };
+
+    let mut lst = [0; 30];
+    u16_at(&mut lst, 0, 1);
+    u32_at(&mut lst, 2, 101);
+    u16_at(&mut lst, 10, 1);
+    lst[28] = 1; // simple list
+    u32_at(&mut word, 0x9a + 0x49 * 8, table.len() as u32);
+    u32_at(&mut word, 0x9e + 0x49 * 8, lst.len() as u32);
+    table.extend_from_slice(&lst);
+    append_level(&mut table, 1, '.' as u16);
+
+    let mut lfo = vec![0; 36];
+    u32_at(&mut lfo, 0, 2);
+    for at in [4, 20] {
+        u32_at(&mut lfo, at, 101);
+        lfo[at + 12] = 1;
+    }
+    lfo.extend_from_slice(&[0; 4]); // first LFOData CP
+    lfo.extend_from_slice(&[9, 0, 0, 0, 0x10, 0, 0, 0]);
+    lfo.extend_from_slice(&[0; 4]); // second LFOData CP
+    lfo.extend_from_slice(&[0, 0, 0, 0, 0x30, 0, 0, 0]);
+    append_level(&mut lfo, 6, ')' as u16);
+    u32_at(&mut word, 0x9a + 0x4a * 8, table.len() as u32);
+    u32_at(&mut word, 0x9e + 0x4a * 8, lfo.len() as u32);
+    table.extend_from_slice(&lfo);
+    container.set("WordDocument", word);
+    container.set("1Table", table);
+    let input = container.to_bytes().unwrap();
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    let doc = source.document();
+    let numbering = doc.read_numbering().unwrap();
+    let mut format = doc.resolve_formatting_at(1).unwrap();
+    let selected = numbering.resolve(&format).unwrap().unwrap();
+    assert_eq!(
+        (selected.list_id, selected.instance, selected.level_index),
+        (101, 1, 0)
+    );
+    assert_eq!(selected.paragraph_style, Some(1));
+    assert!(selected.preserve_indent);
+    assert_eq!(selected.start_override, Some(9));
+    assert_eq!(selected.level.template, [0, '.' as u16]);
+    assert_eq!(selected.level.number_offsets, [1]);
+    assert_eq!(selected.level.paragraph[0].opcode, 0x840f);
+    assert_eq!(selected.level.label[0].opcode, 0x0835);
+
+    format.paragraph.push(wpsio::Sprm {
+        opcode: 0x460b,
+        operand: vec![2, 0],
+    });
+    let selected = numbering.resolve(&format).unwrap().unwrap();
+    assert!(!selected.preserve_indent);
+    assert_eq!(selected.start_override, Some(6));
+    assert_eq!(selected.level.template, [0, ')' as u16]);
+    format.paragraph.push(wpsio::Sprm {
+        opcode: 0x260a,
+        operand: vec![0x0c],
+    });
+    assert!(numbering.resolve(&format).unwrap().is_none());
+    assert_eq!(source.to_bytes().unwrap().as_ref(), input);
+}

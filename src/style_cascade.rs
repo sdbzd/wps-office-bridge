@@ -7,7 +7,7 @@ use std::{
 
 use roxmltree::{Document, Node};
 
-use crate::ooxml_table::{StoryTables, parse_tables};
+use crate::ooxml_table::{StoryTables, contained, parse_tables};
 use crate::word_xml::{WORD_NAMESPACES, child, value};
 use crate::{
     OoxmlWriter, RelationshipTarget, TableCellAddress, WpsError, WpsFormatError, format::xml_text,
@@ -79,6 +79,27 @@ pub struct EffectiveParagraph {
     pub numbering_mark: WordProperties,
 }
 
+/// Composed table properties and row formatting in source order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveTable {
+    /// Byte range of the table in the decoded story XML.
+    pub xml_range: Range<usize>,
+    /// Table-wide defaults from the style chain and direct table properties.
+    pub properties: WordProperties,
+    pub rows: Vec<EffectiveTableRow>,
+}
+
+/// Composed row properties and table-wide properties as seen by this row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveTableRow {
+    /// Byte range of the row in the decoded story XML.
+    pub xml_range: Range<usize>,
+    /// Row properties from the table style, row conditions, and direct trPr.
+    pub properties: WordProperties,
+    /// Effective table properties after applying row conditions and tblPrEx.
+    pub table_properties: WordProperties,
+}
+
 #[derive(Clone, Copy)]
 enum Mode {
     Absolute,
@@ -140,11 +161,8 @@ impl OoxmlWriter<'_> {
             styles.defaults("pPr", &mut paragraph_format);
             styles.defaults("rPr", &mut character_format);
             let cell_properties = if let (Some(address), Some(node)) = (cell, cell_node) {
-                let row_pr = node
-                    .ancestors()
-                    .find(|n| n.has_tag_name((ns, "tr")))
-                    .and_then(|row| child(row, ns, "trPr"));
-                let scopes = [row_pr, child(node, ns, "tcPr"), properties];
+                let row = node.ancestors().find(|n| n.has_tag_name((ns, "tr")));
+                let scopes = [row, child(node, ns, "tcPr"), properties];
                 let mut cell_format = apply_table(
                     &styles,
                     &tables,
@@ -224,6 +242,90 @@ impl OoxmlWriter<'_> {
             });
         }
         Ok(result)
+    }
+
+    /// Resolve the table and row layers of the style cascade. Table and row
+    /// indices match `read_tables`. Cell and run layers are available through
+    /// `resolve_formatting`.
+    ///
+    /// # Errors
+    /// Returns an error for malformed XML, cyclic styles or invalid table grids.
+    pub fn resolve_table_formatting(
+        &self,
+        source: &str,
+        story: &str,
+    ) -> Result<Vec<EffectiveTable>, WpsError> {
+        let story_bytes = self.read_part(story)?;
+        let story_xml = xml_text(&story_bytes)?;
+        let story = parse(&story_xml)?;
+        let ns = namespace(story.root_element())?;
+        let tables = parse_tables(&story)?;
+        let style_bytes = self
+            .style_part(source)?
+            .map(|part| self.read_part(part))
+            .transpose()?;
+        let style_xml = style_bytes.as_deref().map(xml_text).transpose()?;
+        let style_doc = style_xml.as_deref().map(parse).transpose()?;
+        let styles = Styles::new(style_doc.as_ref())?;
+        let nodes = story.descendants().filter(|n| n.has_tag_name((ns, "tbl")));
+        tables
+            .tables
+            .iter()
+            .zip(nodes)
+            .map(|(table, node)| {
+                let chain = styles.chain(table.style.as_deref(), "table")?;
+                let direct_table = child(node, ns, "tblPr");
+                let inherited = style_table_properties(&chain, styles.ns);
+                let mut properties = inherited.clone();
+                merge(&mut properties, direct_table, Mode::Absolute);
+                let mut rows = Vec::with_capacity(table.rows.len());
+                for (index, row) in contained(node, ns, "tr") {
+                    let direct = child(row, ns, "trPr");
+                    let exceptions = child(row, ns, "tblPrEx");
+                    let mut table_properties = inherited.clone();
+                    let mut row_options = properties.clone();
+                    merge(&mut row_options, exceptions, Mode::Absolute);
+                    let mut conditions = TableLook(&row_options).row(index, table.rows.len());
+                    conditions.overlay(direct, ns, Scope::Row)?;
+                    let mut row_properties = WordProperties::default();
+                    for &style in &chain {
+                        merge(
+                            &mut row_properties,
+                            child(style, styles.ns, "trPr"),
+                            Mode::Absolute,
+                        );
+                    }
+                    for layer in conditional_layers(&chain, styles.ns, conditions, ROW_FLAGS) {
+                        merge(
+                            &mut table_properties,
+                            child(layer, styles.ns, "tblPr"),
+                            Mode::Absolute,
+                        );
+                        merge(
+                            &mut row_properties,
+                            child(layer, styles.ns, "trPr"),
+                            Mode::Absolute,
+                        );
+                    }
+                    row_properties
+                        .0
+                        .retain(|p| p.name != "hidden" || !is_word(p));
+                    merge(&mut row_properties, direct, Mode::Absolute);
+                    merge(&mut table_properties, direct_table, Mode::Absolute);
+                    merge(&mut table_properties, exceptions, Mode::Absolute);
+                    rows.push(EffectiveTableRow {
+                        xml_range: row.range(),
+                        properties: row_properties,
+                        table_properties,
+                    });
+                }
+                Ok(EffectiveTable {
+                    xml_range: node.range(),
+                    properties,
+                    rows,
+                })
+            })
+            .collect()
     }
 }
 
@@ -318,15 +420,9 @@ fn apply_table(
     let table = &tables.tables[address.table];
     let cell = &table.rows[address.row].cells[address.cell];
     let chain = styles.chain(table.style.as_deref(), "table")?;
-    let tbl_pr = child(table_node, ns, "tblPr");
-    let mut options = WordProperties::default();
+    let mut options = style_table_properties(&chain, styles.ns);
     let mut cell_format = WordProperties::default();
     for &style in &chain {
-        merge(
-            &mut options,
-            child(style, styles.ns, "tblPr"),
-            Mode::Absolute,
-        );
         merge(paragraph, child(style, styles.ns, "pPr"), Mode::Absolute);
         merge(
             &mut cell_format,
@@ -335,93 +431,141 @@ fn apply_table(
         );
         merge(character, child(style, styles.ns, "rPr"), Mode::Absolute);
     }
-    merge(&mut options, tbl_pr, Mode::Absolute);
-    let look = options.get("tblLook");
-    let flag = |name: &str, bit| {
-        look.and_then(|p| p.attribute(name)).map_or_else(
-            || {
-                look.and_then(|p| p.attribute("val"))
-                    .and_then(|v| u16::from_str_radix(v, 16).ok())
-                    .is_some_and(|value| value & bit != 0)
-            },
-            on,
-        )
-    };
-    let first_row = flag("firstRow", 0x20);
-    let last_row = flag("lastRow", 0x40);
-    let first_col = flag("firstColumn", 0x80);
-    let last_col = flag("lastColumn", 0x100);
-    let top = first_row && address.row == 0;
-    let bottom = last_row && address.row + 1 == table.rows.len();
-    let left = first_col && cell.columns.start == 0;
-    let right = last_col && cell.columns.end == table.column_count;
-    let band = |key| {
-        options
-            .get(key)
-            .and_then(|p| p.attribute("val"))
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|&n| n != 0)
-            .unwrap_or(1)
-    };
-    let h_band = address.row.saturating_sub(usize::from(first_row)) / band("tblStyleRowBandSize");
-    let v_band = (cell.columns.start as usize).saturating_sub(usize::from(first_col))
-        / band("tblStyleColBandSize");
-    let mut cell_conditions = Conditions::default();
-    for (flag, enabled) in [
-        (FIRST_ROW, top),
-        (LAST_ROW, bottom),
-        (FIRST_COL, left),
-        (LAST_COL, right),
-        (
-            ODD_ROW,
-            !flag("noHBand", 0x200) && !top && !bottom && h_band % 2 == 0,
-        ),
-        (
-            EVEN_ROW,
-            !flag("noHBand", 0x200) && !top && !bottom && h_band % 2 != 0,
-        ),
-        (
-            ODD_COL,
-            !flag("noVBand", 0x400) && !left && !right && v_band % 2 == 0,
-        ),
-        (
-            EVEN_COL,
-            !flag("noVBand", 0x400) && !left && !right && v_band % 2 != 0,
-        ),
-    ] {
-        cell_conditions.position(flag, enabled);
-    }
-    cell_conditions.overlay(scopes[0], ns, Scope::Row)?;
+    merge(&mut options, child(table_node, ns, "tblPr"), Mode::Absolute);
+    merge(
+        &mut options,
+        scopes[0].and_then(|row| child(row, ns, "tblPrEx")),
+        Mode::Absolute,
+    );
+    let look = TableLook(&options);
+    let mut cell_conditions = look.row(address.row, table.rows.len());
+    look.add_columns(&mut cell_conditions, &cell.columns, table.column_count);
+    cell_conditions.overlay(
+        scopes[0].and_then(|row| child(row, ns, "trPr")),
+        ns,
+        Scope::Row,
+    )?;
     cell_conditions.overlay(scopes[1], ns, Scope::Cell)?;
     let mut text_conditions = cell_conditions;
     text_conditions.overlay(scopes[2], ns, Scope::Paragraph)?;
 
-    for (kind, flag) in std::iter::once(("wholeTable", 0)).chain(STYLE_ORDER) {
-        let cell_enabled = flag == 0 || cell_conditions.active(flag);
-        let text_enabled = flag == 0 || text_conditions.active(flag);
-        if !cell_enabled && !text_enabled {
-            continue;
-        }
-        for &style in &chain {
-            for layer in style.children().filter(|n| {
-                n.has_tag_name((styles.ns, "tblStylePr"))
-                    && n.attribute((styles.ns, "type")) == Some(kind)
-            }) {
-                if cell_enabled {
-                    merge(
-                        &mut cell_format,
-                        child(layer, styles.ns, "tcPr"),
-                        Mode::Absolute,
-                    );
-                }
-                if text_enabled {
-                    merge(paragraph, child(layer, styles.ns, "pPr"), Mode::Absolute);
-                    merge(character, child(layer, styles.ns, "rPr"), Mode::Absolute);
-                }
-            }
-        }
+    for layer in conditional_layers(&chain, styles.ns, cell_conditions, u16::MAX) {
+        merge(
+            &mut cell_format,
+            child(layer, styles.ns, "tcPr"),
+            Mode::Absolute,
+        );
+    }
+    for layer in conditional_layers(&chain, styles.ns, text_conditions, u16::MAX) {
+        merge(paragraph, child(layer, styles.ns, "pPr"), Mode::Absolute);
+        merge(character, child(layer, styles.ns, "rPr"), Mode::Absolute);
     }
     Ok(cell_format)
+}
+
+const ROW_FLAGS: u16 = FIRST_ROW | LAST_ROW | ODD_ROW | EVEN_ROW;
+
+fn style_table_properties(chain: &[Node<'_, '_>], ns: &str) -> WordProperties {
+    let mut properties = WordProperties::default();
+    for &style in chain {
+        merge(&mut properties, child(style, ns, "tblPr"), Mode::Absolute);
+    }
+    for layer in conditional_layers(chain, ns, Conditions::default(), 0) {
+        merge(&mut properties, child(layer, ns, "tblPr"), Mode::Absolute);
+    }
+    properties
+}
+
+fn conditional_layers<'a, 'i>(
+    chain: &'a [Node<'a, 'i>],
+    ns: &'a str,
+    conditions: Conditions,
+    scope: u16,
+) -> impl Iterator<Item = Node<'a, 'i>> + 'a {
+    std::iter::once(("wholeTable", 0))
+        .chain(STYLE_ORDER)
+        .filter(move |&(_, flag)| flag == 0 || (scope & flag != 0 && conditions.active(flag)))
+        .flat_map(move |(kind, _)| {
+            chain.iter().flat_map(move |style| {
+                style.children().filter(move |n| {
+                    n.has_tag_name((ns, "tblStylePr")) && n.attribute((ns, "type")) == Some(kind)
+                })
+            })
+        })
+}
+
+struct TableLook<'a>(&'a WordProperties);
+
+impl TableLook<'_> {
+    fn flag(&self, name: &str, bit: u16) -> bool {
+        let Some(look) = self.0.get("tblLook") else {
+            return false;
+        };
+        const NAMED: [&str; 6] = [
+            "firstRow",
+            "lastRow",
+            "firstColumn",
+            "lastColumn",
+            "noHBand",
+            "noVBand",
+        ];
+        if NAMED.into_iter().any(|name| look.attribute(name).is_some()) {
+            return look.attribute(name).is_some_and(on);
+        }
+        look.attribute("val")
+            .and_then(|v| u16::from_str_radix(v, 16).ok())
+            .is_some_and(|value| value & bit != 0)
+    }
+
+    fn band(&self, index: usize, key: &str) -> Option<usize> {
+        let width = self
+            .0
+            .get(key)
+            .and_then(|p| p.attribute("val"))
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(1);
+        index.checked_div(width)
+    }
+
+    fn row(&self, index: usize, count: usize) -> Conditions {
+        let first = self.flag("firstRow", 0x20);
+        let last = self.flag("lastRow", 0x40);
+        let top = first && index == 0;
+        let bottom = last && index + 1 == count;
+        let mut conditions = Conditions::default();
+        conditions.position(FIRST_ROW, top);
+        conditions.position(LAST_ROW, bottom);
+        if !self.flag("noHBand", 0x200)
+            && !top
+            && !bottom
+            && let Some(band) = self.band(
+                index.saturating_sub(usize::from(first)),
+                "tblStyleRowBandSize",
+            )
+        {
+            conditions.position(if band % 2 == 0 { ODD_ROW } else { EVEN_ROW }, true);
+        }
+        conditions
+    }
+
+    fn add_columns(&self, conditions: &mut Conditions, columns: &Range<u32>, count: u32) {
+        let first = self.flag("firstColumn", 0x80);
+        let last = self.flag("lastColumn", 0x100);
+        let left = first && columns.start == 0;
+        let right = last && columns.end == count;
+        conditions.position(FIRST_COL, left);
+        conditions.position(LAST_COL, right);
+        if !self.flag("noVBand", 0x400)
+            && !left
+            && !right
+            && let Some(band) = self.band(
+                (columns.start as usize).saturating_sub(usize::from(first)),
+                "tblStyleColBandSize",
+            )
+        {
+            conditions.position(if band % 2 == 0 { ODD_COL } else { EVEN_COL }, true);
+        }
+    }
 }
 
 fn numbering_part<'a>(
@@ -637,7 +781,16 @@ fn merge(target: &mut WordProperties, node: Option<Node<'_, '_>>, mode: Mode) {
         if child.tag_name().namespace() == ns
             && matches!(
                 name,
-                "pStyle" | "rStyle" | "tblStyle" | "pPrChange" | "rPrChange" | "cnfStyle"
+                "pStyle"
+                    | "rStyle"
+                    | "tblStyle"
+                    | "pPrChange"
+                    | "rPrChange"
+                    | "cnfStyle"
+                    | "tblPrChange"
+                    | "tblPrExChange"
+                    | "trPrChange"
+                    | "tcPrChange"
             )
         {
             continue;
@@ -667,11 +820,12 @@ fn merge(target: &mut WordProperties, node: Option<Node<'_, '_>>, mode: Mode) {
                         | "spacing"
                         | "rFonts"
                         | "lang"
-                        | "tblLook"
                         | "numPr"
                         | "pBdr"
                         | "tcBorders"
                         | "tcMar"
+                        | "tblBorders"
+                        | "tblCellMar"
                         | "tabs"
                 )
             {

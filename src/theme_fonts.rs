@@ -5,13 +5,9 @@ use std::collections::BTreeMap;
 use roxmltree::{Document, Node};
 
 use crate::format::xml_text;
-use crate::word_xml::{WORD_NAMESPACES, child};
-use crate::{OoxmlWriter, RelationshipTarget, WordProperties, WpsError, WpsFormatError};
-
-const DRAWING_NS: [&str; 2] = [
-    "http://schemas.openxmlformats.org/drawingml/2006/main",
-    "http://purl.oclc.org/ooxml/drawingml/main",
-];
+use crate::theme_parts::{invalid, related_part, scheme, settings_namespace};
+use crate::word_xml::child;
+use crate::{OoxmlWriter, WordProperties, WpsError};
 
 /// The font faces in one major or minor theme font collection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -111,57 +107,16 @@ impl OoxmlWriter<'_> {
     /// related part, or malformed theme/settings XML.
     pub fn read_theme_fonts(&self, source: &str) -> Result<Option<ThemeFonts>, WpsError> {
         let links = self.relationships(Some(source))?;
-        let link = |suffix| {
-            let mut matching = links.iter().filter(|rel| {
-                rel.relationship_type
-                    .strip_prefix(
-                        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/",
-                    )
-                    .or_else(|| {
-                        rel.relationship_type.strip_prefix(
-                            "http://purl.oclc.org/ooxml/officeDocument/relationships/",
-                        )
-                    })
-                    == Some(suffix)
-            });
-            let Some(rel) = matching.next() else {
-                return Ok(None);
-            };
-            if matching.next().is_some() {
-                return Err(invalid("ambiguous theme or settings relationship"));
-            }
-            let RelationshipTarget::Internal {
-                part,
-                fragment: None,
-            } = &rel.target
-            else {
-                return Err(invalid("theme or settings requires an internal part"));
-            };
-            self.resolve_part_name(part)?
-                .map(Some)
-                .ok_or_else(|| WpsFormatError::MissingStream(part.clone()).into())
-        };
-        let Some(theme) = link("theme")? else {
+        let Some(theme) = related_part(self, &links, "theme")? else {
             return Ok(None);
         };
         let bytes = self.read_part(theme)?;
         let xml = xml_text(&bytes)?;
         let document = Document::parse(&xml).map_err(|e| invalid(e.to_string()))?;
-        let root = document.root_element();
-        let ns = root
-            .tag_name()
-            .namespace()
-            .filter(|ns| DRAWING_NS.contains(ns))
-            .ok_or_else(|| invalid("expected a DrawingML theme"))?;
-        if !root.has_tag_name((ns, "theme")) {
-            return Err(invalid("expected a DrawingML theme"));
-        }
-        let scheme = child(root, ns, "themeElements")
-            .and_then(|node| child(node, ns, "fontScheme"))
-            .ok_or_else(|| invalid("missing DrawingML font scheme"))?;
+        let (scheme, ns) = scheme(document.root_element(), "fontScheme")?;
         let major = read_set(scheme, ns, "majorFont")?;
         let minor = read_set(scheme, ns, "minorFont")?;
-        let languages = if let Some(settings) = link("settings")? {
+        let languages = if let Some(settings) = related_part(self, &links, "settings")? {
             let raw = self.read_part(settings)?;
             read_languages(&xml_text(&raw)?)?
         } else {
@@ -202,14 +157,7 @@ fn read_set(parent: Node<'_, '_>, ns: &str, name: &str) -> Result<ThemeFontSet, 
 fn read_languages(xml: &str) -> Result<ThemeFontLanguages, WpsError> {
     let doc = Document::parse(xml).map_err(|e| invalid(e.to_string()))?;
     let root = doc.root_element();
-    let ns = root
-        .tag_name()
-        .namespace()
-        .filter(|ns| WORD_NAMESPACES.contains(ns))
-        .ok_or_else(|| invalid("expected WordprocessingML settings"))?;
-    if !root.has_tag_name((ns, "settings")) {
-        return Err(invalid("expected WordprocessingML settings"));
-    }
+    let ns = settings_namespace(root)?;
     let value = |key| {
         child(root, ns, "themeFontLang")
             .and_then(|node| node.attribute((ns, key)))
@@ -287,8 +235,4 @@ fn script(language: &str) -> Option<&str> {
         | "lt" | "ms" | "sw" => "Latn",
         _ => return None,
     })
-}
-
-fn invalid(message: impl Into<String>) -> WpsError {
-    WpsFormatError::Inconsistent(message.into()).into()
 }

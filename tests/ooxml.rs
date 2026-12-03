@@ -1160,3 +1160,182 @@ fn section_header_toggles_create_missing_settings_and_keep_dormant_references() 
             .any(|rel| rel.relationship_type.ends_with("/settings"))
     );
 }
+
+#[test]
+fn theme_colors_resolve_composed_text_borders_and_shading() {
+    use wpsio::WordColor::{Automatic, Rgb};
+
+    let input = story_package(
+        r#"<w:p><w:pPr><w:pBdr><w:top w:val="single" w:color="badbad" w:themeColor="accent3" w:themeShade="80"/></w:pBdr>
+          <w:shd w:val="pct25" w:color="auto" w:fill="000000" w:themeFill="background1" w:themeFillTint="80"/>
+        </w:pPr><w:r><w:t>Theme</w:t></w:r>
+        <w:r><w:rPr><w:color w:val="aBcDeF"/></w:rPr><w:t>Direct</w:t></w:r>
+        <w:r><w:rPr><w:color w:val="auto" w:themeColor="accent6"/></w:rPr><w:t>Fallback</w:t></w:r>
+        </w:p>"#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    assert!(writer.read_theme_colors(DOCUMENT).unwrap().is_none());
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr>
+          <w:color w:val="111111" w:themeColor="text1" w:themeTint="99" w:themeShade="00"/>
+        </w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#,
+    );
+    let settings = format!(
+        r#"<w:settings xmlns:w="{W}"><w:clrSchemeMapping w:t1="accent2" w:bg1="dark1" w:accent3="dark2"/></w:settings>"#,
+    );
+    let drawing_ns = "http://purl.oclc.org/ooxml/drawingml/main";
+    let theme = format!(
+        r#"<a:theme xmlns:a="{drawing_ns}"><a:themeElements><a:clrScheme name="Test">
+          <a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1>
+          <a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>
+          <a:dk2><a:hslClr hue="7200000" sat="100000" lum="50000"/></a:dk2>
+          <a:lt2><a:scrgbClr r="0" g="50%" b="100000"/></a:lt2>
+          <a:accent2><a:srgbClr val="4F81BD"/></a:accent2>
+          <a:accent6><a:srgbClr val="ABCDEF"><a:alpha val="50000"/></a:srgbClr></a:accent6>
+        </a:clrScheme></a:themeElements></a:theme>"#,
+    );
+    for (path, xml, part_type, role) in [
+        ("custom/style.xml", styles, STYLES_TYPE, "styles"),
+        (
+            "custom/settings.xml",
+            settings,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
+            "settings",
+        ),
+        (
+            "custom/palette.xml",
+            theme,
+            "application/vnd.openxmlformats-officedocument.theme+xml",
+            "theme",
+        ),
+    ] {
+        writer
+            .insert_related_part(
+                DOCUMENT,
+                path,
+                xml.into_bytes(),
+                part_type,
+                role,
+                &format!("{OFFICE_REL}/{role}"),
+            )
+            .unwrap();
+    }
+    let result = writer.to_bytes().unwrap();
+    let writer = OoxmlWriter::from_bytes(&result).unwrap();
+    assert_eq!(writer.to_bytes().unwrap(), result);
+    let colors = writer.read_theme_colors(DOCUMENT).unwrap().unwrap();
+    assert_eq!(colors.resolve_selector("dark1"), Some([0, 0, 0]));
+    assert_eq!(colors.resolve_selector("lt1"), Some([255, 255, 255]));
+    assert_eq!(colors.resolve_selector("light2"), Some([0, 188, 255]));
+    let paragraphs = writer.resolve_formatting(DOCUMENT, DOCUMENT).unwrap();
+    let paragraph = &paragraphs[0];
+    assert_eq!(
+        colors.resolve_run(&paragraph.runs[0].properties),
+        Some(Rgb([0x95, 0xb3, 0xd7]))
+    );
+    assert_eq!(
+        colors.resolve_run(&paragraph.runs[1].properties),
+        Some(Rgb([0xab, 0xcd, 0xef]))
+    );
+    assert_eq!(
+        colors.resolve_run(&paragraph.runs[2].properties),
+        Some(Automatic)
+    );
+    let border = &paragraph.properties.get("pBdr").unwrap().children[0];
+    assert_eq!(colors.resolve_foreground(border), Some(Rgb([0, 128, 0])));
+    let shading = paragraph.properties.get("shd").unwrap();
+    assert_eq!(colors.resolve_foreground(shading), Some(Automatic));
+    assert_eq!(
+        colors.resolve_shading_fill(shading),
+        Some(Rgb([127, 127, 127]))
+    );
+}
+
+#[test]
+fn table_and_row_styles_cascade_with_exceptions_and_disable_zero_width_bands() {
+    let input = story_package(
+        r#"
+      <w:tbl><w:tblPr><w:tblStyle w:val="Report"/><w:tblLook w:firstRow="1"/>
+        <w:tblBorders><w:bottom w:val="double"/></w:tblBorders></w:tblPr>
+        <w:tr><w:trPr><w:trHeight w:val="480"/></w:trPr><w:tc><w:p><w:r/></w:p></w:tc></w:tr>
+        <w:tr><w:tblPrEx><w:tblBorders><w:top w:val="dotted"/></w:tblBorders></w:tblPrEx>
+          <w:trPr><w:cnfStyle w:firstRow="1"/><w:cantSplit w:val="0"/></w:trPr><w:tc><w:p/></w:tc></w:tr>
+        <w:tr><w:tc><w:p/></w:tc></w:tr>
+      </w:tbl>
+      <w:tbl><w:tblPr><w:tblStyle w:val="Report"/><w:tblLook w:val="0020" w:noVBand="1"/></w:tblPr>
+        <w:tr><w:tc><w:p/></w:tc></w:tr>
+      </w:tbl>
+    "#,
+    );
+    let style = format!(
+        r#"<w:styles xmlns:w="{W}"><w:style w:type="table" w:styleId="Base">
+      <w:tblPr><w:tblBorders><w:top w:val="single"/></w:tblBorders><w:tblStyleRowBandSize w:val="0"/></w:tblPr>
+      <w:trPr><w:trHeight w:val="200"/><w:hidden/></w:trPr></w:style>
+      <w:style w:type="table" w:styleId="Report"><w:basedOn w:val="Base"/>
+        <w:tblStylePr w:type="firstRow"><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>
+          <w:tcPr><w:shd w:fill="EEFFFF"/></w:tcPr>
+        </w:tblStylePr>
+        <w:tblStylePr w:type="band1Horz"><w:trPr><w:trHeight w:val="900"/></w:trPr></w:tblStylePr>
+      </w:style></w:styles>"#
+    );
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    writer
+        .insert_related_part(
+            DOCUMENT,
+            "custom/table-styles.xml",
+            style.into_bytes(),
+            STYLES_TYPE,
+            "styles",
+            &format!("{OFFICE_REL}/styles"),
+        )
+        .unwrap();
+    let grid = writer.read_tables(DOCUMENT).unwrap();
+    let tables = writer.resolve_table_formatting(DOCUMENT, DOCUMENT).unwrap();
+    let first = &tables[0];
+    assert_eq!(first.xml_range, grid[0].xml_range);
+    let val = |props: &wpsio::WordProperties, name| {
+        props
+            .get(name)
+            .and_then(|p| p.attribute("val"))
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        val(&first.rows[0].properties, "trHeight").as_deref(),
+        Some("480")
+    );
+    assert_eq!(first.rows[1].xml_range, grid[0].rows[1].xml_range);
+    assert!(first.rows[0].properties.get("hidden").is_none());
+    assert!(first.rows[0].properties.get("tblHeader").is_some());
+    assert!(first.rows[1].properties.get("tblHeader").is_some());
+    assert_eq!(
+        val(&first.rows[1].properties, "cantSplit").as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        val(&first.rows[2].properties, "trHeight").as_deref(),
+        Some("200")
+    );
+    assert!(first.rows[2].properties.get("tblHeader").is_none());
+    assert!(tables[1].rows[0].properties.get("tblHeader").is_none());
+    let borders = &first.rows[1]
+        .table_properties
+        .get("tblBorders")
+        .unwrap()
+        .children;
+    assert_eq!(
+        borders
+            .iter()
+            .map(|p| p.attribute("val").unwrap())
+            .collect::<Vec<_>>(),
+        ["dotted", "double"]
+    );
+    let paragraphs = writer.resolve_formatting(DOCUMENT, DOCUMENT).unwrap();
+    assert!(
+        paragraphs[1]
+            .cell_properties
+            .as_ref()
+            .unwrap()
+            .get("shd")
+            .is_some()
+    );
+}

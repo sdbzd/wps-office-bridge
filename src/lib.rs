@@ -77,6 +77,8 @@ mod word_xml;
 pub mod ooxml_styles;
 pub mod style_cascade;
 mod table_conditions;
+mod theme_parts;
+mod theme_colors;
 pub mod theme_fonts;
 pub mod opc;
 pub mod layout;
@@ -87,6 +89,7 @@ mod piece_format;
 mod header_footer;
 mod ooxml_headers;
 mod binary_headers;
+mod binary_numbering;
 pub mod writer;
 
 pub use doc::WpsDocument;
@@ -94,13 +97,17 @@ pub use formatting::{FormatRun, Formatting};
 pub use ooxml::OoxmlWriter;
 pub use ooxml_table::{OoxmlCell, OoxmlRow, OoxmlTable, TableCellAddress};
 pub use ooxml_styles::{OoxmlStyle, OoxmlStyleSheet};
-pub use style_cascade::{EffectiveParagraph, EffectiveRun, WordProperties, WordProperty};
+pub use style_cascade::{
+    EffectiveParagraph, EffectiveRun, EffectiveTable, EffectiveTableRow, WordProperties, WordProperty,
+};
+pub use theme_colors::{ThemeColors, WordColor};
 pub use theme_fonts::{FontFamilies, ThemeFontLanguages, ThemeFontSet, ThemeFonts};
 pub use opc::{Relationship, RelationshipTarget};
 pub use layout::SectionLayout;
 pub use table_layout::TableRowProperties;
 pub use binary_table::{BinaryCell, BinaryRow, BinaryTable};
 pub use binary_cascade::BinaryFormatting;
+pub use binary_numbering::{BinaryListLevel, BinaryListSelection, BinaryNumbering};
 pub use header_footer::{HeaderFooterSlot, SectionHeaders};
 pub use ooxml_headers::OoxmlHeaderFooter;
 pub use writer::{BinaryWriter, WriterSource};
