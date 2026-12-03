@@ -470,7 +470,7 @@ fn escape_id(id: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn section_nodes<'a, 'i>(body: Node<'a, 'i>, ns: &str) -> Vec<Option<Node<'a, 'i>>> {
+pub(crate) fn section_nodes<'a, 'i>(body: Node<'a, 'i>, ns: &str) -> Vec<Option<Node<'a, 'i>>> {
     let mut sections = Vec::new();
     for node in body
         .descendants()
@@ -578,7 +578,9 @@ fn story_payload(payload: &[u8], slot: Slot, ns: Option<&str>) -> Result<(), Wps
     Ok(())
 }
 
-fn document_body<'a, 'i>(doc: &'a Document<'i>) -> Result<(Node<'a, 'i>, &'static str), WpsError> {
+pub(crate) fn document_body<'a, 'i>(
+    doc: &'a Document<'i>,
+) -> Result<(Node<'a, 'i>, &'static str), WpsError> {
     let root = doc.root_element();
     let ns = word_namespace(root, "document")?;
     let body = child(root, ns, "body").ok_or_else(|| invalid("WordprocessingML body is absent"))?;

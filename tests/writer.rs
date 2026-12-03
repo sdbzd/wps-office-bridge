@@ -329,6 +329,10 @@ fn binary_style_and_section_edits_keep_their_physical_records() {
     );
     let sections = reopened.document().layout_sections().unwrap();
     assert_eq!(sections[0].modifiers[1].operand, 720_u16.to_le_bytes());
+    let binary = reopened.document().read_binary_page_sections().unwrap();
+    assert_eq!(binary[0].cp, 0..5);
+    let body = binary[0].setup.column_rectangles(true).unwrap();
+    assert_eq!(body[0].left, 720 * wpsio::page_layout::EMU_PER_TWIP);
     let properties = reopened.document().formatting().unwrap();
     let row = reopened
         .document()

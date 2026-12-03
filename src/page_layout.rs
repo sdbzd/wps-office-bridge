@@ -1,0 +1,815 @@
+//! Page geometry, paragraph flow rules, and pagination of measured lines.
+
+use std::ops::Range;
+
+use roxmltree::{Document, Node};
+
+use crate::float_layout::EmuRect;
+use crate::format::xml_text;
+use crate::ooxml_headers::{document_body, section_nodes};
+use crate::ooxml_table::grid_twips;
+use crate::theme_parts::settings_namespace;
+use crate::word_xml::{WORD_NAMESPACES, child, related_part, value};
+use crate::{
+    BinaryFormatting, EffectiveParagraph, OoxmlWriter, SectionLayout, WpsDocument, WpsError,
+    WpsFormatError,
+};
+
+/// Number of English Metric Units in a WordprocessingML twip.
+pub const EMU_PER_TWIP: i64 = 635;
+
+/// The section's relationship to the previous section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SectionStart {
+    Continuous,
+    NextColumn,
+    #[default]
+    NextPage,
+    EvenPage,
+    OddPage,
+}
+
+/// Page margins in EMU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageMargins {
+    pub left: i64,
+    pub top: i64,
+    pub right: i64,
+    pub bottom: i64,
+    pub header: i64,
+    pub footer: i64,
+    pub gutter: i64,
+}
+
+/// A stored or inherited set of section columns, in EMU.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageColumns {
+    Equal { count: u16, space: i64 },
+    Custom(Vec<ColumnWidth>),
+}
+
+/// Page column width and space to the next column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColumnWidth {
+    pub width: i64,
+    pub space_after: i64,
+}
+
+/// Section-level page and column layout inputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageSection {
+    /// Byte range of the body assigned to this section in decoded XML.
+    pub xml_range: Range<usize>,
+    pub start: SectionStart,
+    pub width: i64,
+    pub height: i64,
+    pub margins: PageMargins,
+    pub columns: PageColumns,
+    pub mirrored_margins: bool,
+    pub gutter_at_top: bool,
+    pub right_gutter: bool,
+    pub right_to_left: bool,
+    pub page_number_start: Option<i64>,
+    pub page_number_format: Option<String>,
+    /// Stored section text direction, such as tbRl.
+    pub text_direction: Option<String>,
+}
+
+/// Pagination rules after paragraph style cascade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageFlow {
+    pub break_before: bool,
+    pub keep_with_next: bool,
+    pub keep_lines: bool,
+    pub widow_control: bool,
+}
+
+impl Default for PageFlow {
+    fn default() -> Self {
+        Self {
+            break_before: false,
+            keep_with_next: false,
+            keep_lines: false,
+            widow_control: true,
+        }
+    }
+}
+
+impl EffectiveParagraph {
+    /// Decode inherited page flow flags including the default widow control.
+    #[must_use]
+    pub fn page_flow(&self) -> PageFlow {
+        let flag = |key, default| {
+            self.properties
+                .get(key)
+                .map_or(default, |property| property.attribute("val").is_none_or(on))
+        };
+        PageFlow {
+            break_before: flag("pageBreakBefore", false),
+            keep_with_next: flag("keepNext", false),
+            keep_lines: flag("keepLines", false),
+            widow_control: flag("widowControl", true),
+        }
+    }
+}
+
+impl BinaryFormatting {
+    /// Decode the composed MS-DOC paragraph's page flow flags.
+    #[must_use]
+    pub fn page_flow(&self) -> PageFlow {
+        let flag = |opcode, default| {
+            self.paragraph
+                .iter()
+                .rev()
+                .find(|op| op.opcode == opcode)
+                .and_then(|op| op.operand.first())
+                .map_or(default, |value| *value != 0)
+        };
+        PageFlow {
+            break_before: flag(0x2407, false),
+            keep_with_next: flag(0x2406, false),
+            keep_lines: flag(0x2405, false),
+            widow_control: flag(0x2431, true),
+        }
+    }
+}
+
+/// A stored page or column break in decoded story XML.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoryFlowBreak {
+    pub xml_range: Range<usize>,
+    pub paragraph_range: Range<usize>,
+    pub kind: FlowBreak,
+}
+
+/// A main-story MS-DOC section associated with its page plan inputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryPageSection {
+    /// Section range in UTF-16 character positions.
+    pub cp: Range<u32>,
+    /// Geometry and flow options. The XML range is empty for binary input.
+    pub setup: PageSection,
+    /// Stored MS-ODRAW text flow code, if present.
+    pub text_flow: Option<u16>,
+}
+
+/// A manual break before a measured line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowBreak {
+    Page,
+    Column,
+}
+
+/// Measured height of a shaped and wrapped line, in EMU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeasuredLine {
+    pub height: i64,
+    pub break_before: Option<FlowBreak>,
+}
+
+/// The measured lines and spacing of one paragraph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeasuredParagraph {
+    pub lines: Vec<MeasuredLine>,
+    pub flow: PageFlow,
+    pub before: i64,
+    pub after: i64,
+}
+
+/// A section and the paragraphs belonging to it, in document order.
+pub struct MeasuredSection<'a> {
+    pub setup: &'a PageSection,
+    pub paragraphs: &'a [MeasuredParagraph],
+}
+
+/// A positioned line in reading order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionedLine {
+    pub section: usize,
+    pub paragraph: usize,
+    pub line: usize,
+    pub column: usize,
+    pub rect: EmuRect,
+}
+
+/// Pagination result for one physical page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedPage {
+    /// Zero-based section with which the page begins.
+    pub section: usize,
+    pub number: i64,
+    pub width: i64,
+    pub height: i64,
+    pub lines: Vec<PositionedLine>,
+}
+
+impl OoxmlWriter<'_> {
+    /// Read explicit page and column breaks. Last-saved layout hints are
+    /// excluded. Use the enclosing paragraph's range to match measured lines.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable story XML.
+    pub fn read_flow_breaks(&self, story: &str) -> Result<Vec<StoryFlowBreak>, WpsError> {
+        let bytes = self.read_part(story)?;
+        let xml = xml_text(&bytes)?;
+        let doc = Document::parse(&xml).map_err(|error| invalid(error.to_string()))?;
+        let ns = doc
+            .root_element()
+            .tag_name()
+            .namespace()
+            .filter(|ns| WORD_NAMESPACES.contains(ns))
+            .ok_or_else(|| invalid("expected a WordprocessingML story"))?;
+        Ok(doc
+            .descendants()
+            .filter(|node| node.has_tag_name((ns, "br")))
+            .filter_map(|node| {
+                let kind = match node.attribute((ns, "type"))? {
+                    "page" => FlowBreak::Page,
+                    "column" => FlowBreak::Column,
+                    _ => return None,
+                };
+                if node.ancestors().any(|node| {
+                    node.has_tag_name((ns, "del")) || node.has_tag_name((ns, "moveFrom"))
+                }) {
+                    return None;
+                }
+                let paragraph = node.ancestors().find(|node| node.has_tag_name((ns, "p")))?;
+                Some(StoryFlowBreak {
+                    xml_range: node.range(),
+                    paragraph_range: paragraph.range(),
+                    kind,
+                })
+            })
+            .collect())
+    }
+
+    /// Read the main document's ordered section page geometry and column setup.
+    /// Unspecified geometry uses Letter and one-inch margins.
+    ///
+    /// # Errors
+    /// Returns an error when the document, settings or page geometry is malformed.
+    pub fn read_page_sections(&self, source: &str) -> Result<Vec<PageSection>, WpsError> {
+        let bytes = self.read_part(source)?;
+        let xml = xml_text(&bytes)?;
+        let doc = Document::parse(&xml).map_err(|error| invalid(error.to_string()))?;
+        let (body, ns) = document_body(&doc)?;
+        let rels = self.relationships(Some(source))?;
+        let mut settings = (false, false);
+        if let Some(settings_part) = related_part(self, &rels, "settings")? {
+            let data = self.read_part(settings_part)?;
+            let xml = xml_text(&data)?;
+            let doc = Document::parse(&xml).map_err(|error| invalid(error.to_string()))?;
+            let root = doc.root_element();
+            let ns = settings_namespace(root)?;
+            settings = (
+                flag(root, ns, "mirrorMargins"),
+                flag(root, ns, "gutterAtTop"),
+            );
+        }
+        let sections = section_nodes(body, ns);
+        let final_section = sections.len() - 1;
+        let mut start = body.range().start;
+        let mut result = Vec::with_capacity(sections.len());
+        for (index, section) in sections.into_iter().enumerate() {
+            let end = section
+                .filter(|_| index != final_section)
+                .and_then(|node| node.parent()?.parent())
+                .map_or(body.range().end, |paragraph| paragraph.range().end);
+            result.push(parse_section(section, ns, start..end, settings)?);
+            start = end;
+        }
+        Ok(result)
+    }
+}
+
+impl WpsDocument {
+    /// Decode the page geometry and columns of standard binary sections.
+    ///
+    /// # Errors
+    /// Returns an error for an unreadable section or missing unequal columns.
+    pub fn read_binary_page_sections(&self) -> Result<Vec<BinaryPageSection>, WpsError> {
+        let mut records = self.layout_sections()?;
+        if records.is_empty() {
+            records.push(SectionLayout {
+                cp: 0..self.fib.ccp_text,
+                sepx_offset: None,
+                modifiers: Vec::new(),
+            });
+        }
+        records.iter().map(binary_section).collect()
+    }
+}
+
+fn binary_section(section: &SectionLayout) -> Result<BinaryPageSection, WpsError> {
+    let bytes = |opcode| {
+        section
+            .modifiers
+            .iter()
+            .rev()
+            .find(|op| op.opcode == opcode)
+            .map(|op| op.operand.as_slice())
+    };
+    let byte = |opcode| bytes(opcode)?.first().copied();
+    let word = |opcode| {
+        bytes(opcode)?
+            .first_chunk::<2>()
+            .copied()
+            .map(u16::from_le_bytes)
+    };
+    let dxa = |opcode, default| i64::from(word(opcode).unwrap_or(default)) * EMU_PER_TWIP;
+    let signed = |opcode, default| {
+        i64::from(
+            word(opcode)
+                .map(|raw| (raw as i16).unsigned_abs())
+                .unwrap_or(default),
+        ) * EMU_PER_TWIP
+    };
+    let count = word(0x500b)
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| invalid("invalid binary column count"))?;
+    let space = dxa(0x900c, 720);
+    let start = match byte(0x3009) {
+        Some(0) => SectionStart::Continuous,
+        Some(1) => SectionStart::NextColumn,
+        Some(3) => SectionStart::EvenPage,
+        Some(4) => SectionStart::OddPage,
+        _ => SectionStart::NextPage,
+    };
+    let columns = if byte(0x3005) == Some(0) {
+        let widths = |opcode, index| {
+            section
+                .modifiers
+                .iter()
+                .rev()
+                .find(|op| {
+                    op.opcode == opcode && op.operand.first().copied().map(u16::from) == Some(index)
+                })
+                .and_then(|op| op.operand.get(1..3)?.first_chunk::<2>().copied())
+                .map(|raw| i64::from(u16::from_le_bytes(raw)) * EMU_PER_TWIP)
+        };
+        PageColumns::Custom(
+            (0..count)
+                .map(|index| {
+                    Ok(ColumnWidth {
+                        width: widths(0xf203, index)
+                            .ok_or_else(|| invalid("missing binary column width"))?,
+                        space_after: widths(0xf204, index).unwrap_or(space),
+                    })
+                })
+                .collect::<Result<_, WpsError>>()?,
+        )
+    } else {
+        PageColumns::Equal { count, space }
+    };
+    let mut number_start = None;
+    if byte(0x3011) == Some(1) {
+        number_start = Some(
+            bytes(0x7044)
+                .and_then(|raw| raw.first_chunk::<4>())
+                .copied()
+                .map(i32::from_le_bytes)
+                .map(i64::from)
+                .unwrap_or_else(|| i64::from(word(0x501c).unwrap_or(0))),
+        );
+    }
+    Ok(BinaryPageSection {
+        cp: section.cp.clone(),
+        text_flow: word(0x5033),
+        setup: PageSection {
+            xml_range: 0..0,
+            start,
+            width: dxa(0xb01f, 12240),
+            height: dxa(0xb020, 15840),
+            margins: PageMargins {
+                left: dxa(0xb021, 1440),
+                top: signed(0x9023, 1440),
+                right: dxa(0xb022, 1440),
+                bottom: signed(0x9024, 1440),
+                header: dxa(0xb017, 720),
+                footer: dxa(0xb018, 720),
+                gutter: dxa(0xb025, 0),
+            },
+            columns,
+            mirrored_margins: false,
+            gutter_at_top: false,
+            right_gutter: byte(0x322a) == Some(1),
+            right_to_left: byte(0x3228) == Some(1),
+            page_number_start: number_start,
+            page_number_format: None,
+            text_direction: None,
+        },
+    })
+}
+
+impl PageSection {
+    /// Calculate the body area and ordered column rectangles for a given
+    /// physical page parity. The first physical page is odd.
+    ///
+    /// # Errors
+    /// Returns an error for a nonpositive body or invalid columns.
+    pub fn column_rectangles(&self, odd: bool) -> Result<Vec<EmuRect>, WpsError> {
+        let margins = self.margins;
+        let mirror = self.mirrored_margins && !odd;
+        let (mut left, mut right) = if mirror {
+            (margins.right, margins.left)
+        } else {
+            (margins.left, margins.right)
+        };
+        let mut top = margins.top;
+        if self.gutter_at_top {
+            top = top.saturating_add(margins.gutter);
+        } else if self.right_gutter ^ mirror {
+            right = right.saturating_add(margins.gutter);
+        } else {
+            left = left.saturating_add(margins.gutter);
+        }
+        let right = self.width.saturating_sub(right);
+        let bottom = self.height.saturating_sub(margins.bottom);
+        let width = right.saturating_sub(left);
+        if width <= 0 || bottom <= top {
+            return Err(invalid("section margins leave no positive page body"));
+        }
+        let sizes = match &self.columns {
+            PageColumns::Equal { count, space } => {
+                let count = i64::from(*count);
+                let usable = width.saturating_sub(space.saturating_mul(count - 1));
+                if count == 0 || *space < 0 || usable < count {
+                    return Err(invalid("invalid equal section columns"));
+                }
+                (0..count)
+                    .map(|i| ColumnWidth {
+                        width: usable / count + if i + 1 == count { usable % count } else { 0 },
+                        space_after: *space,
+                    })
+                    .collect()
+            }
+            PageColumns::Custom(cols) if !cols.is_empty() => cols.clone(),
+            PageColumns::Custom(_) => return Err(invalid("missing custom section columns")),
+        };
+        let mut columns = Vec::with_capacity(sizes.len());
+        let mut x = if self.right_to_left { right } else { left };
+        for size in sizes {
+            let (start, end) = if self.right_to_left {
+                (x.saturating_sub(size.width), x)
+            } else {
+                (x, x.saturating_add(size.width))
+            };
+            if size.width <= 0 || size.space_after < 0 || start < left || end > right {
+                return Err(invalid("section columns exceed the page body"));
+            }
+            columns.push(EmuRect {
+                left: start,
+                top,
+                right: end,
+                bottom,
+            });
+            x = if self.right_to_left {
+                start.saturating_sub(size.space_after)
+            } else {
+                end.saturating_add(size.space_after)
+            };
+        }
+        Ok(columns)
+    }
+}
+
+/// Paginate already measured lines into section columns. Supports explicit
+/// page/column breaks, page-break-before, keep rules, widow/orphan control,
+/// and section starts. A line too tall for an empty frame is placed once
+/// and may extend beyond the frame. Reflow and column balancing are separate.
+///
+/// # Errors
+/// Returns an error for nonpositive line heights or invalid page geometry.
+pub fn paginate(sections: &[MeasuredSection<'_>]) -> Result<Vec<PlannedPage>, WpsError> {
+    let mut cursor = FlowCursor::default();
+    for (index, section) in sections.iter().enumerate() {
+        cursor.start_section(index, section.setup)?;
+        for (paragraph, item) in section.paragraphs.iter().enumerate() {
+            if item.before < 0 || item.after < 0 || item.lines.iter().any(|line| line.height <= 0) {
+                return Err(invalid("invalid line height or paragraph spacing"));
+            }
+            if item.lines.is_empty() {
+                continue;
+            }
+            if item.flow.break_before && (cursor.column != 0 || !cursor.at_top()) {
+                cursor.page(index, section.setup)?;
+            }
+            let chain = if item.flow.keep_with_next {
+                kept_height(&section.paragraphs[paragraph..])
+            } else if item.flow.keep_lines {
+                indivisible_height(item)
+            } else {
+                0
+            };
+            if chain > cursor.remaining() && chain <= cursor.capacity() && !cursor.at_top() {
+                cursor.advance(FlowBreak::Column, index, section.setup)?;
+            }
+            cursor.paragraph(index, paragraph, section.setup, item)?;
+        }
+    }
+    Ok(cursor.pages)
+}
+
+#[derive(Default)]
+struct FlowCursor {
+    pages: Vec<PlannedPage>,
+    columns: Vec<EmuRect>,
+    column: usize,
+    y: i64,
+    next_number: i64,
+}
+
+impl FlowCursor {
+    fn start_section(&mut self, index: usize, setup: &PageSection) -> Result<(), WpsError> {
+        if self.pages.is_empty() {
+            self.next_number = setup.page_number_start.unwrap_or(1);
+            return self.page(index, setup);
+        }
+        let odd = !self.pages.len().is_multiple_of(2);
+        let same = self.columns == setup.column_rectangles(odd)?
+            && self
+                .pages
+                .last()
+                .is_some_and(|page| page.width == setup.width && page.height == setup.height);
+        if setup.start == SectionStart::Continuous && same {
+            if let Some(number) = setup.page_number_start {
+                self.next_number = number;
+            }
+            return Ok(());
+        }
+        if setup.start == SectionStart::NextColumn && same && self.column + 1 < self.columns.len() {
+            self.column += 1;
+            self.y = self.frame().top;
+            return Ok(());
+        }
+        let next_odd = self.pages.len().is_multiple_of(2);
+        if matches!(
+            (setup.start, next_odd),
+            (SectionStart::EvenPage, true) | (SectionStart::OddPage, false)
+        ) {
+            let previous = self
+                .pages
+                .last()
+                .ok_or_else(|| invalid("missing previous page"))?;
+            self.pages.push(PlannedPage {
+                section: previous.section,
+                width: previous.width,
+                height: previous.height,
+                number: self.next_number,
+                lines: Vec::new(),
+            });
+            self.next_number = self.next_number.saturating_add(1);
+        }
+        if let Some(number) = setup.page_number_start {
+            self.next_number = number;
+        }
+        self.page(index, setup)
+    }
+
+    fn page(&mut self, index: usize, setup: &PageSection) -> Result<(), WpsError> {
+        self.columns = setup.column_rectangles(self.pages.len().is_multiple_of(2))?;
+        self.column = 0;
+        self.y = self.frame().top;
+        self.pages.push(PlannedPage {
+            section: index,
+            width: setup.width,
+            height: setup.height,
+            number: self.next_number,
+            lines: Vec::new(),
+        });
+        self.next_number = self.next_number.saturating_add(1);
+        Ok(())
+    }
+
+    fn advance(
+        &mut self,
+        kind: FlowBreak,
+        index: usize,
+        setup: &PageSection,
+    ) -> Result<(), WpsError> {
+        if kind == FlowBreak::Column && self.column + 1 < self.columns.len() {
+            self.column += 1;
+            self.y = self.frame().top;
+            Ok(())
+        } else {
+            self.page(index, setup)
+        }
+    }
+
+    fn frame(&self) -> EmuRect {
+        self.columns[self.column]
+    }
+
+    fn at_top(&self) -> bool {
+        self.y == self.frame().top
+    }
+
+    fn capacity(&self) -> i64 {
+        self.frame().bottom.saturating_sub(self.frame().top)
+    }
+
+    fn remaining(&self) -> i64 {
+        self.frame().bottom.saturating_sub(self.y)
+    }
+
+    fn paragraph(
+        &mut self,
+        section: usize,
+        paragraph: usize,
+        setup: &PageSection,
+        item: &MeasuredParagraph,
+    ) -> Result<(), WpsError> {
+        let mut index = 0;
+        while index < item.lines.len() {
+            if let Some(kind) = item.lines[index].break_before {
+                self.advance(kind, section, setup)?;
+            }
+            let segment = item.lines[index..]
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find(|(_, line)| line.break_before.is_some())
+                .map_or(item.lines.len(), |(offset, _)| index + offset);
+            while index < segment {
+                let before = if index == 0 { item.before } else { 0 };
+                let budget = self.remaining().saturating_sub(before);
+                let mut height = 0i64;
+                let mut fit = 0;
+                for line in &item.lines[index..segment] {
+                    height = height.saturating_add(line.height);
+                    if height > budget {
+                        break;
+                    }
+                    fit += 1;
+                }
+                let left = segment - index;
+                if item.flow.widow_control && fit < left {
+                    if fit > 1 && left - fit == 1 && (fit > 2 || !self.at_top()) {
+                        fit -= 1;
+                    }
+                    if fit == 1 && !self.at_top() {
+                        fit = 0;
+                    }
+                }
+                if fit == 0 && !self.at_top() {
+                    self.advance(FlowBreak::Column, section, setup)?;
+                    continue;
+                }
+                // A line or an orphan-control pair can exceed an empty frame.
+                let end = index + fit.max(1);
+                self.y = self.y.saturating_add(before);
+                for line in index..end {
+                    let frame = self.frame();
+                    let bottom = self.y.saturating_add(item.lines[line].height);
+                    let page = self
+                        .pages
+                        .last_mut()
+                        .ok_or_else(|| invalid("missing page frame"))?;
+                    page.lines.push(PositionedLine {
+                        section,
+                        paragraph,
+                        line,
+                        column: self.column,
+                        rect: EmuRect {
+                            top: self.y,
+                            bottom,
+                            ..frame
+                        },
+                    });
+                    self.y = bottom;
+                }
+                index = end;
+                if index < segment {
+                    self.advance(FlowBreak::Column, section, setup)?;
+                }
+            }
+        }
+        self.y = self.y.saturating_add(item.after);
+        Ok(())
+    }
+}
+
+fn indivisible_height(paragraph: &MeasuredParagraph) -> i64 {
+    if paragraph
+        .lines
+        .iter()
+        .any(|line| line.break_before.is_some())
+    {
+        return i64::MAX;
+    }
+    paragraph.lines.iter().fold(
+        paragraph.before.saturating_add(paragraph.after),
+        |sum, line| sum.saturating_add(line.height),
+    )
+}
+
+fn kept_height(paragraphs: &[MeasuredParagraph]) -> i64 {
+    let mut sum = 0i64;
+    for (index, paragraph) in paragraphs.iter().enumerate() {
+        if index != 0 && paragraph.flow.break_before {
+            break;
+        }
+        sum = sum.saturating_add(indivisible_height(paragraph));
+        if !paragraph.flow.keep_with_next {
+            break;
+        }
+    }
+    sum
+}
+
+fn parse_section(
+    node: Option<Node<'_, '_>>,
+    ns: &str,
+    xml_range: Range<usize>,
+    settings: (bool, bool),
+) -> Result<PageSection, WpsError> {
+    let property = |name| node.and_then(|node| child(node, ns, name));
+    let attr = |element, name| property(element).and_then(|node| node.attribute((ns, name)));
+    let size = |element, attr_name, default: i64| {
+        attr(element, attr_name)
+            .map(twips)
+            .transpose()
+            .map(|value| value.unwrap_or(default * EMU_PER_TWIP))
+    };
+    let start = match node.and_then(|node| value(node, ns, "type")) {
+        Some("continuous") => SectionStart::Continuous,
+        Some("nextColumn") => SectionStart::NextColumn,
+        Some("oddPage") => SectionStart::OddPage,
+        Some("evenPage") => SectionStart::EvenPage,
+        _ => SectionStart::NextPage,
+    };
+    let columns = property("cols");
+    let count = attr("cols", "num")
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(1);
+    let space = size("cols", "space", 720)?;
+    let equal = attr("cols", "equalWidth").is_none_or(on);
+    let columns = if equal {
+        PageColumns::Equal { count, space }
+    } else {
+        let cols = columns
+            .into_iter()
+            .flat_map(|node| node.children())
+            .filter(|node| node.has_tag_name((ns, "col")))
+            .map(|node| {
+                Ok::<_, WpsError>(ColumnWidth {
+                    width: twips(
+                        node.attribute((ns, "w"))
+                            .ok_or_else(|| invalid("missing section column width"))?,
+                    )?,
+                    space_after: node
+                        .attribute((ns, "space"))
+                        .map(twips)
+                        .transpose()?
+                        .unwrap_or(space),
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        PageColumns::Custom(cols)
+    };
+    Ok(PageSection {
+        xml_range,
+        start,
+        width: size("pgSz", "w", 12240)?,
+        height: size("pgSz", "h", 15840)?,
+        margins: PageMargins {
+            left: size("pgMar", "left", 1440)?,
+            top: size("pgMar", "top", 1440)?,
+            right: size("pgMar", "right", 1440)?,
+            bottom: size("pgMar", "bottom", 1440)?,
+            header: size("pgMar", "header", 720)?,
+            footer: size("pgMar", "footer", 720)?,
+            gutter: size("pgMar", "gutter", 0)?,
+        },
+        columns,
+        mirrored_margins: settings.0,
+        gutter_at_top: settings.1,
+        right_gutter: node.is_some_and(|node| flag(node, ns, "rtlGutter")),
+        right_to_left: node.is_some_and(|node| flag(node, ns, "bidi")),
+        page_number_start: attr("pgNumType", "start").and_then(|raw| raw.parse().ok()),
+        page_number_format: attr("pgNumType", "fmt").map(str::to_owned),
+        text_direction: node
+            .and_then(|node| value(node, ns, "textDirection"))
+            .map(str::to_owned),
+    })
+}
+
+fn twips(raw: &str) -> Result<i64, WpsError> {
+    // Negative vertical margin values allow header/footer overlap in Word.
+    // The page body starts at the magnitude of the stored margin.
+    let value = grid_twips(raw.trim().trim_start_matches('-'))?;
+    Ok(i64::from(value) * EMU_PER_TWIP)
+}
+
+fn flag(parent: Node<'_, '_>, ns: &str, tag: &str) -> bool {
+    child(parent, ns, tag).is_some_and(|node| node.attribute((ns, "val")).is_none_or(on))
+}
+
+fn on(raw: &str) -> bool {
+    matches!(raw, "1" | "true" | "on")
+}
+
+fn invalid(message: impl Into<String>) -> WpsError {
+    WpsFormatError::Inconsistent(message.into()).into()
+}

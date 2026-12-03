@@ -1556,3 +1556,172 @@ fn edits_implicit_grid_and_legacy_horizontal_merge_without_losing_surviving_cell
     assert!(xml.contains("Origin") && xml.contains("Continuation") && xml.contains("FFA000"));
     assert!(!xml.contains("hMerge"));
 }
+
+#[test]
+fn parses_ruby_anchors_and_contour_wrap_without_changing_package() {
+    use wpsio::float_layout::{EmuRect, WrapMode, wrap_line};
+    use wpsio::text_layout::line_breaks;
+
+    let wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+    let anchor = |wrap: &str| {
+        format!(
+            r#"<w:drawing><wp:anchor xmlns:wp="{wp}" simplePos="0" distL="100">
+      <wp:positionH relativeFrom="column"><wp:posOffset>2000</wp:posOffset></wp:positionH>
+      <wp:positionV relativeFrom="paragraph"><wp:align>top</wp:align></wp:positionV>
+      <wp:extent cx="3000" cy="3000"/><wp:docPr id="4" name="Shape"/>{wrap}</wp:anchor></w:drawing>"#
+        )
+    };
+    let polygon = r#"<wp:wrapPolygon><wp:start x="0" y="0"/><wp:lineTo x="7200" y="0"/>
+      <wp:lineTo x="7200" y="14400"/><wp:lineTo x="14400" y="14400"/><wp:lineTo x="14400" y="0"/>
+      <wp:lineTo x="21600" y="0"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="0" y="21600"/></wp:wrapPolygon>"#;
+    let word = format!(
+        r#"<w:p><w:r><w:rPr><w:eastAsianLayout w:combine="1" w:combineBrackets="round"/><w:rtl/></w:rPr>
+      <w:ruby><w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/><w:lid w:val="zh-CN"/></w:rubyPr>
+        <w:rt><w:r><w:t>hàn</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>汉</w:t></w:r></w:rubyBase></w:ruby>
+      {}{}{}{}</w:r></w:p>"#,
+        anchor(r#"<wp:wrapSquare wrapText="bothSides" distR="200"/>"#),
+        anchor(&format!(
+            r#"<wp:wrapThrough wrapText="bothSides">{polygon}</wp:wrapThrough>"#
+        )),
+        anchor(&format!(
+            r#"<wp:wrapTight wrapText="bothSides">{polygon}</wp:wrapTight>"#
+        )),
+        anchor("<wp:wrapTopAndBottom/>"),
+    );
+    let input = story_package(&word);
+    let writer = OoxmlWriter::from_bytes(&input).unwrap();
+    let ruby = writer.read_ruby_annotations(DOCUMENT).unwrap();
+    assert_eq!((&*ruby[0].base, &*ruby[0].annotation), ("汉", "hàn"));
+    assert_eq!(ruby[0].annotation_half_points, Some(10));
+    let paragraphs = writer.resolve_formatting(DOCUMENT, DOCUMENT).unwrap();
+    let properties = paragraphs[0].runs[0].complex_text();
+    assert!(properties.combine && properties.right_to_left);
+    assert_eq!(properties.combine_brackets.as_deref(), Some("round"));
+
+    let objects = writer.read_floating_anchors(DOCUMENT).unwrap();
+    let frame = EmuRect {
+        left: 0,
+        top: 0,
+        right: 10_000,
+        bottom: 10_000,
+    };
+    let spans = |index: usize| {
+        let placed = objects
+            .get(index)
+            .and_then(|object| object.place(frame, frame, true))
+            .unwrap();
+        wrap_line(0..10_000, 100..1000, &[placed])
+    };
+    assert_eq!(objects[0].mode, WrapMode::Square);
+    assert_eq!(
+        objects[0].paragraph_range,
+        Some(paragraphs[0].xml_range.clone())
+    );
+    assert_eq!(spans(0), [0..1900, 5200..10_000]);
+    assert_eq!(spans(1), [0..1900, 3000..3900, 5000..10_000]);
+    assert_eq!(spans(2), [0..1900, 5000..10_000]);
+    assert!(spans(3).is_empty());
+    let cuts = line_breaks("中国\nالعربية");
+    assert!(
+        cuts.iter()
+            .any(|cut| cut.byte == "中".len() && !cut.mandatory)
+    );
+    assert!(
+        cuts.iter()
+            .any(|cut| cut.byte == "中国\n".len() && cut.mandatory)
+    );
+    assert_eq!(writer.to_bytes().unwrap(), input);
+}
+
+#[test]
+fn paginates_measured_paragraphs_with_widow_keeps_columns_and_odd_sections() {
+    use wpsio::page_layout::{
+        EMU_PER_TWIP, FlowBreak, MeasuredLine, MeasuredParagraph, MeasuredSection, PageFlow,
+        SectionStart, paginate,
+    };
+
+    let input = story_package(
+        r#"<w:p><w:pPr><w:keepNext/><w:sectPr><w:pgSz w:w="12000" w:h="10000"/>
+      <w:pgMar w:left="2000" w:right="2000" w:top="2000" w:bottom="2000"/>
+      <w:cols w:num="2" w:space="720"/></w:sectPr></w:pPr><w:r><w:br w:type="column"/></w:r></w:p>
+      <w:p><w:r><w:lastRenderedPageBreak/><w:br w:type="page"/></w:r></w:p>
+      <w:sectPr><w:type w:val="oddPage"/><w:pgNumType w:start="7"/></w:sectPr>"#,
+    );
+    let writer = OoxmlWriter::from_bytes(&input).unwrap();
+    let setup = writer.read_page_sections(DOCUMENT).unwrap();
+    assert_eq!(setup.len(), 2);
+    assert_eq!(setup[1].start, SectionStart::OddPage);
+    let columns = setup[0].column_rectangles(true).unwrap();
+    assert_eq!(columns[0].right - columns[0].left, 3640 * EMU_PER_TWIP);
+    assert_eq!(columns[1].left - columns[0].right, 720 * EMU_PER_TWIP);
+    let breaks = writer.read_flow_breaks(DOCUMENT).unwrap();
+    assert_eq!(
+        breaks.iter().map(|x| x.kind).collect::<Vec<_>>(),
+        [FlowBreak::Column, FlowBreak::Page]
+    );
+    let paragraphs = writer.resolve_formatting(DOCUMENT, DOCUMENT).unwrap();
+    let keep = paragraphs[0].page_flow();
+    assert!(keep.keep_with_next);
+    let measured = |lines: &[i64], flow| MeasuredParagraph {
+        lines: lines
+            .iter()
+            .map(|height| MeasuredLine {
+                height: height * EMU_PER_TWIP,
+                break_before: None,
+            })
+            .collect(),
+        flow,
+        before: 0,
+        after: 0,
+    };
+    let section_one = [
+        measured(&[2000, 2000], PageFlow::default()),
+        measured(&[1500], keep),
+        measured(&[1500], PageFlow::default()),
+        measured(&[1000, 1000, 1000, 1000], PageFlow::default()),
+    ];
+    let section_two = [measured(&[300], PageFlow::default())];
+    let pages = paginate(&[
+        MeasuredSection {
+            setup: &setup[0],
+            paragraphs: &section_one,
+        },
+        MeasuredSection {
+            setup: &setup[1],
+            paragraphs: &section_two,
+        },
+    ])
+    .unwrap();
+    assert_eq!(pages.len(), 3);
+    assert_eq!(
+        pages[0]
+            .lines
+            .iter()
+            .map(|line| (line.paragraph, line.column))
+            .collect::<Vec<_>>(),
+        [(0, 0), (0, 0), (1, 1), (2, 1), (3, 1), (3, 1)]
+    );
+    assert_eq!(
+        pages[1]
+            .lines
+            .iter()
+            .map(|line| (line.paragraph, line.line))
+            .collect::<Vec<_>>(),
+        [(3, 2), (3, 3)]
+    );
+    assert_eq!(pages[2].number, 7);
+    assert_eq!(pages[2].lines[0].section, 1);
+    let blanks = paginate(&[
+        MeasuredSection {
+            setup: &setup[0],
+            paragraphs: &section_one[..1],
+        },
+        MeasuredSection {
+            setup: &setup[1],
+            paragraphs: &section_two,
+        },
+    ])
+    .unwrap();
+    assert!(blanks[1].lines.is_empty());
+    assert_eq!(blanks[2].number, 7);
+}
