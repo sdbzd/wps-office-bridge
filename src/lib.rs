@@ -76,6 +76,8 @@ mod ooxml_columns;
 mod word_xml;
 pub mod ooxml_styles;
 pub mod style_cascade;
+mod list_label;
+mod ooxml_numbering;
 mod table_conditions;
 mod theme_parts;
 mod theme_colors;
@@ -90,6 +92,7 @@ mod header_footer;
 mod ooxml_headers;
 mod binary_headers;
 mod binary_numbering;
+mod binary_list_labels;
 pub mod writer;
 
 pub use doc::WpsDocument;
@@ -97,8 +100,10 @@ pub use formatting::{FormatRun, Formatting};
 pub use ooxml::OoxmlWriter;
 pub use ooxml_table::{OoxmlCell, OoxmlRow, OoxmlTable, TableCellAddress};
 pub use ooxml_styles::{OoxmlStyle, OoxmlStyleSheet};
+pub use list_label::ListSuffix;
+pub use ooxml_numbering::{OoxmlListLabel, OoxmlPictureBullet};
 pub use style_cascade::{
-    EffectiveParagraph, EffectiveRun, EffectiveTable, EffectiveTableRow, WordProperties, WordProperty,
+    EffectiveParagraph, EffectiveRun, EffectiveStory, EffectiveTable, EffectiveTableRow, WordProperties, WordProperty,
 };
 pub use theme_colors::{ThemeColors, WordColor};
 pub use theme_fonts::{FontFamilies, ThemeFontLanguages, ThemeFontSet, ThemeFonts};
@@ -107,6 +112,7 @@ pub use layout::SectionLayout;
 pub use table_layout::TableRowProperties;
 pub use binary_table::{BinaryCell, BinaryRow, BinaryTable};
 pub use binary_cascade::BinaryFormatting;
+pub use binary_list_labels::{BinaryListCounter, BinaryListLabel};
 pub use binary_numbering::{BinaryListLevel, BinaryListSelection, BinaryNumbering};
 pub use header_footer::{HeaderFooterSlot, SectionHeaders};
 pub use ooxml_headers::OoxmlHeaderFooter;

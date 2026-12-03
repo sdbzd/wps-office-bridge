@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use roxmltree::{Document, Node};
 
 use crate::format::xml_text;
-use crate::theme_parts::{invalid, related_part, scheme, settings_namespace};
-use crate::word_xml::child;
+use crate::theme_parts::{invalid, scheme, settings_namespace};
+use crate::word_xml::{child, related_part};
 use crate::{OoxmlWriter, WordProperties, WordProperty, WpsError};
 
 const SCHEME: [&str; 12] = [

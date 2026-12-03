@@ -114,6 +114,16 @@ impl WpsDocument {
 }
 
 impl BinaryNumbering {
+    pub(crate) fn level_for(
+        &self,
+        instance: u16,
+        index: usize,
+    ) -> Option<(&BinaryListLevel, Option<i32>)> {
+        let instance = self.instances.get(usize::from(instance.checked_sub(1)?))?;
+        let definition = self.definitions.get(&instance.list_id)?;
+        instance.level(definition, index)
+    }
+
     /// Look up the selected list instance and level from already-composed
     /// paragraph modifiers, with direct formatting taking precedence.
     ///
@@ -152,10 +162,8 @@ impl BinaryNumbering {
             .definitions
             .get(&entry.list_id)
             .ok_or_else(|| invalid("list instance references a missing definition"))?;
-        let override_entry = entry.overrides.get(&level_index);
-        let level = override_entry
-            .and_then(|entry| entry.level.as_ref())
-            .or_else(|| definition.levels.get(usize::from(level_index)))
+        let (level, start_override) = entry
+            .level(definition, usize::from(level_index))
             .ok_or_else(|| invalid("paragraph references a missing list level"))?;
         let style = definition.styles[usize::from(level_index)];
         Ok(Some(BinaryListSelection {
@@ -164,9 +172,23 @@ impl BinaryNumbering {
             level_index,
             level,
             paragraph_style: (style != 0x0fff).then_some(style),
-            start_override: override_entry.and_then(|entry| entry.start_at),
+            start_override,
             preserve_indent: selector < 0,
         }))
+    }
+}
+
+impl ListInstance {
+    fn level<'a>(
+        &'a self,
+        definition: &'a ListDefinition,
+        index: usize,
+    ) -> Option<(&'a BinaryListLevel, Option<i32>)> {
+        let adjustment = self.overrides.get(&u8::try_from(index).ok()?);
+        let level = adjustment
+            .and_then(|entry| entry.level.as_ref())
+            .or_else(|| definition.levels.get(index))?;
+        Some((level, adjustment.and_then(|entry| entry.start_at)))
     }
 }
 

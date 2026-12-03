@@ -582,28 +582,41 @@ fn binary_list_levels_resolve_piece_selectors_and_instance_overrides() {
     let mut container = Container::from_bytes(&input).unwrap();
     let mut word = container.require("WordDocument").unwrap().to_vec();
     let mut table = container.require("1Table").unwrap().to_vec();
-    let append_level = |out: &mut Vec<u8>, start, marker| {
+    let append_level = |out: &mut Vec<u8>, start, marker, index: u8| {
         let mut level = [0; 28];
         u32_at(&mut level, 0, start);
         level[6] = 1;
+        if index != 0 {
+            level[7] = 3;
+        }
+        if index == 2 {
+            level[5] = 8; // Restart only when encountering level 0.
+            level[26] = 1;
+        }
         level[15] = 2;
         level[24] = 3;
         level[25] = 4;
         out.extend_from_slice(&level);
         out.extend_from_slice(&[0x0f, 0x84, 0x20, 0x01]); // left indent
         out.extend_from_slice(&[0x35, 0x08, 1]); // bold label
-        out.extend([2_u16, 0, marker].into_iter().flat_map(u16::to_le_bytes));
+        let template = if index == 0 {
+            vec![2_u16, 0, marker]
+        } else {
+            vec![4_u16, 0, '.' as u16, u16::from(index), marker]
+        };
+        out.extend(template.into_iter().flat_map(u16::to_le_bytes));
     };
 
     let mut lst = [0; 30];
     u16_at(&mut lst, 0, 1);
     u32_at(&mut lst, 2, 101);
     u16_at(&mut lst, 10, 1);
-    lst[28] = 1; // simple list
     u32_at(&mut word, 0x9a + 0x49 * 8, table.len() as u32);
     u32_at(&mut word, 0x9e + 0x49 * 8, lst.len() as u32);
     table.extend_from_slice(&lst);
-    append_level(&mut table, 1, '.' as u16);
+    for index in 0..9 {
+        append_level(&mut table, 1, '.' as u16, index);
+    }
 
     let mut lfo = vec![0; 36];
     u32_at(&mut lfo, 0, 2);
@@ -615,7 +628,7 @@ fn binary_list_levels_resolve_piece_selectors_and_instance_overrides() {
     lfo.extend_from_slice(&[9, 0, 0, 0, 0x10, 0, 0, 0]);
     lfo.extend_from_slice(&[0; 4]); // second LFOData CP
     lfo.extend_from_slice(&[0, 0, 0, 0, 0x30, 0, 0, 0]);
-    append_level(&mut lfo, 6, ')' as u16);
+    append_level(&mut lfo, 6, ')' as u16, 0);
     u32_at(&mut word, 0x9a + 0x4a * 8, table.len() as u32);
     u32_at(&mut word, 0x9e + 0x4a * 8, lfo.len() as u32);
     table.extend_from_slice(&lfo);
@@ -654,5 +667,33 @@ fn binary_list_levels_resolve_piece_selectors_and_instance_overrides() {
         operand: vec![0x0c],
     });
     assert!(numbering.resolve(&format).unwrap().is_none());
+    let mut counter = numbering.counter();
+    let mut label = |instance, level| {
+        let mut properties = format.clone();
+        properties.paragraph.extend([
+            wpsio::Sprm {
+                opcode: 0x460b,
+                operand: vec![instance, 0],
+            },
+            wpsio::Sprm {
+                opcode: 0x260a,
+                operand: vec![level],
+            },
+        ]);
+        counter
+            .push(&properties)
+            .unwrap()
+            .and_then(|label| label.text)
+    };
+    assert_eq!(label(1, 0).as_deref(), Some("9."));
+    assert_eq!(label(1, 1).as_deref(), Some("9.1."));
+    assert_eq!(label(2, 2).as_deref(), Some("9.1."));
+    assert_eq!(label(2, 1).as_deref(), Some("9.2."));
+    assert_eq!(label(1, 2).as_deref(), Some("9.2."));
+    assert_eq!(label(2, 0).as_deref(), Some("6)"));
+    assert_eq!(label(1, 2).as_deref(), Some("6.1."));
+    assert_eq!(label(1, 1).as_deref(), Some("6.2."));
+    assert_eq!(label(1, 0x0c), None);
+    assert_eq!(label(1, 0).as_deref(), Some("7."));
     assert_eq!(source.to_bytes().unwrap().as_ref(), input);
 }

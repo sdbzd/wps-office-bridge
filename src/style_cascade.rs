@@ -7,11 +7,10 @@ use std::{
 
 use roxmltree::{Document, Node};
 
+use crate::ooxml_numbering::{ListLabels, OoxmlListLabel, numbering_part, signed};
 use crate::ooxml_table::{StoryTables, contained, parse_tables};
 use crate::word_xml::{WORD_NAMESPACES, child, value};
-use crate::{
-    OoxmlWriter, RelationshipTarget, TableCellAddress, WpsError, WpsFormatError, format::xml_text,
-};
+use crate::{OoxmlWriter, TableCellAddress, WpsError, WpsFormatError, format::xml_text};
 
 use crate::table_conditions::{
     Conditions, EVEN_COL, EVEN_ROW, FIRST_COL, FIRST_ROW, LAST_COL, LAST_ROW, ODD_COL, ODD_ROW,
@@ -79,6 +78,14 @@ pub struct EffectiveParagraph {
     pub numbering_mark: WordProperties,
 }
 
+/// Effective paragraph formatting and computed numbering labels of an OOXML story.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveStory {
+    pub paragraphs: Vec<EffectiveParagraph>,
+    /// Numbered paragraphs in source order. Match them by XML range.
+    pub numbering: Vec<OoxmlListLabel>,
+}
+
 /// Composed table properties and row formatting in source order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveTable {
@@ -123,6 +130,31 @@ impl OoxmlWriter<'_> {
         source: &str,
         story: &str,
     ) -> Result<Vec<EffectiveParagraph>, WpsError> {
+        self.resolve_story(source, story, false)
+            .map(|story| story.paragraphs)
+    }
+
+    /// Resolve paragraph formatting and numbering labels in one pass.
+    /// Numbering honors style links, level/start overrides, level restart
+    /// rules and configured section restarts.
+    ///
+    /// # Errors
+    /// Returns an error for malformed referenced XML, invalid grids, or
+    /// cyclic style or numbering inheritance.
+    pub fn resolve_story_formatting(
+        &self,
+        source: &str,
+        story: &str,
+    ) -> Result<EffectiveStory, WpsError> {
+        self.resolve_story(source, story, true)
+    }
+
+    fn resolve_story(
+        &self,
+        source: &str,
+        story: &str,
+        collect_labels: bool,
+    ) -> Result<EffectiveStory, WpsError> {
         let story_bytes = self.read_part(story)?;
         let story_xml = xml_text(&story_bytes)?;
         let story = parse(&story_xml)?;
@@ -151,6 +183,7 @@ impl OoxmlWriter<'_> {
             .filter(|n| n.has_tag_name((ns, "tbl")))
             .collect();
         let mut result = Vec::new();
+        let mut labels = collect_labels.then(ListLabels::default);
 
         for paragraph in story.descendants().filter(|n| n.has_tag_name((ns, "p"))) {
             let properties = child(paragraph, ns, "pPr");
@@ -190,14 +223,29 @@ impl OoxmlWriter<'_> {
             }
             merge(&mut list_selector, properties, Mode::Absolute);
             let mut numbering_mark = WordProperties::default();
-            if let Some(numbering) = &numbering {
-                apply_numbering(
-                    numbering,
-                    &styles,
-                    (&list_selector, &para_chain, properties),
+            let selected = numbering
+                .as_ref()
+                .map(|numbering| {
+                    select_numbering(numbering, &styles, &list_selector, &para_chain, properties)
+                })
+                .transpose()?
+                .flatten();
+            if let Some((_, level, levels)) = &selected
+                && let Some(lvl) = levels.level(*level)
+            {
+                merge(
                     &mut paragraph_format,
+                    child(lvl, levels.ns, "pPr"),
+                    Mode::Absolute,
+                );
+                merge(
                     &mut numbering_mark,
-                )?;
+                    child(lvl, levels.ns, "rPr"),
+                    Mode::Absolute,
+                );
+            }
+            if let Some(labels) = &mut labels {
+                labels.paragraph(paragraph, ns, selected);
             }
             for style in para_chain {
                 merge(
@@ -241,7 +289,10 @@ impl OoxmlWriter<'_> {
                 numbering_mark,
             });
         }
-        Ok(result)
+        Ok(EffectiveStory {
+            paragraphs: result,
+            numbering: labels.map_or_else(Vec::new, |labels| labels.labels),
+        })
     }
 
     /// Resolve the table and row layers of the style cascade. Table and row
@@ -568,44 +619,13 @@ impl TableLook<'_> {
     }
 }
 
-fn numbering_part<'a>(
-    writer: &'a OoxmlWriter<'_>,
-    source: &str,
-) -> Result<Option<&'a str>, WpsError> {
-    let relationships = writer.relationships(Some(source))?;
-    let mut matches = relationships.iter().filter(|r| {
-        matches!(
-            r.relationship_type.as_str(),
-            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering"
-                | "http://purl.oclc.org/ooxml/officeDocument/relationships/numbering"
-        )
-    });
-    let Some(rel) = matches.next() else {
-        return Ok(None);
-    };
-    if matches.next().is_some() {
-        return Err(invalid("ambiguous numbering relationship"));
-    }
-    let RelationshipTarget::Internal {
-        part,
-        fragment: None,
-    } = &rel.target
-    else {
-        return Err(invalid("invalid numbering target"));
-    };
-    writer
-        .resolve_part_name(part)?
-        .map(Some)
-        .ok_or_else(|| WpsFormatError::MissingStream(part.clone()).into())
-}
-
-fn apply_numbering(
-    document: &Document<'_>,
+fn select_numbering<'a, 'i>(
+    document: &'a Document<'i>,
     styles: &Styles<'_, '_>,
-    (selector, paragraph_styles, direct): (&WordProperties, &[Node<'_, '_>], Option<Node<'_, '_>>),
-    out: &mut WordProperties,
-    mark: &mut WordProperties,
-) -> Result<(), WpsError> {
+    selector: &WordProperties,
+    paragraph_styles: &[Node<'_, '_>],
+    direct: Option<Node<'_, '_>>,
+) -> Result<Option<(u32, usize, NumberingLevels<'a, 'i>)>, WpsError> {
     let find_field = |name| {
         selector
             .get("numPr")?
@@ -615,7 +635,7 @@ fn apply_numbering(
             .attribute("val")
     };
     let Some(id) = find_field("numId").and_then(number).filter(|&id| id != 0) else {
-        return Ok(());
+        return Ok(None);
     };
     let root = document.root_element();
     let ns = namespace(root)?;
@@ -623,20 +643,20 @@ fn apply_numbering(
         return Err(invalid("expected a WordprocessingML numbering part"));
     }
     let Some(instance) = numbered_child(root, ns, "num", "numId", id) else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(levels) = NumberingLevels::resolve(root, ns, instance, styles)? else {
-        return Ok(());
+        return Ok(None);
     };
 
     let explicit_level = direct.and_then(|p| {
         let ns = p.tag_name().namespace()?;
-        number(value(child(p, ns, "numPr")?, ns, "ilvl")?)
+        level_index(value(child(p, ns, "numPr")?, ns, "ilvl")?)
     });
     let linked_level = || {
         paragraph_styles.iter().rev().find_map(|style| {
             let name = style.attribute((styles.ns, "styleId"))?;
-            (0..9u32).find(|&level| {
+            (0..9).find(|&level| {
                 levels
                     .level(level)
                     .and_then(|node| value(node, ns, "pStyle"))
@@ -655,23 +675,24 @@ fn apply_numbering(
         }) {
             return None;
         }
-        find_field("ilvl").and_then(number)
+        find_field("ilvl").and_then(level_index)
     };
     let level = explicit_level
         .or_else(linked_level)
         .or_else(contextual_level)
         .unwrap_or(0);
-    if let Some(lvl) = levels.level(level) {
-        merge(out, child(lvl, ns, "pPr"), Mode::Absolute);
-        merge(mark, child(lvl, ns, "rPr"), Mode::Absolute);
-    }
-    Ok(())
+    Ok(Some((id, level, levels)))
 }
 
-struct NumberingLevels<'a, 'i> {
-    ns: &'a str,
+fn level_index(raw: &str) -> Option<usize> {
+    number(raw).map(|index| index as usize)
+}
+
+pub(crate) struct NumberingLevels<'a, 'i> {
+    pub(crate) ns: &'a str,
     instances: Vec<Node<'a, 'i>>,
     definition: Node<'a, 'i>,
+    pub(crate) restart_after_section: bool,
 }
 
 impl<'a, 'i> NumberingLevels<'a, 'i> {
@@ -690,6 +711,14 @@ impl<'a, 'i> NumberingLevels<'a, 'i> {
             return Ok(None);
         };
         let mut instances = vec![instance];
+        let restart = |node: Node<'_, '_>| {
+            node.attribute((
+                "http://schemas.microsoft.com/office/word/2012/wordml",
+                "restartNumberingAfterBreak",
+            ))
+            .map(on)
+        };
+        let mut restart_after_section = restart(definition);
         let mut visited = HashSet::new();
         while let Some(style_id) = value(definition, ns, "numStyleLink") {
             if !visited.insert(definition.id()) {
@@ -738,23 +767,55 @@ impl<'a, 'i> NumberingLevels<'a, 'i> {
                 }
                 definition = provider;
             }
+            restart_after_section = restart_after_section.or_else(|| restart(definition));
         }
         Ok(Some(Self {
             ns,
             instances,
             definition,
+            restart_after_section: restart_after_section.unwrap_or(false),
         }))
     }
 
-    fn level(&self, level: u32) -> Option<Node<'a, 'i>> {
+    fn overrides(&self, level: usize) -> impl Iterator<Item = Node<'a, 'i>> + '_ {
+        self.instances.iter().filter_map(move |&instance| {
+            numbered_child(instance, self.ns, "lvlOverride", "ilvl", level as u32)
+        })
+    }
+
+    fn base_level(&self, level: usize) -> Option<Node<'a, 'i>> {
+        numbered_child(self.definition, self.ns, "lvl", "ilvl", level as u32)
+    }
+
+    pub(crate) fn level(&self, level: usize) -> Option<Node<'a, 'i>> {
         // The referencing instance's explicit level wins over linked instances.
-        self.instances
-            .iter()
-            .find_map(|&instance| {
-                numbered_child(instance, self.ns, "lvlOverride", "ilvl", level)
-                    .and_then(|node| child(node, self.ns, "lvl"))
-            })
-            .or_else(|| numbered_child(self.definition, self.ns, "lvl", "ilvl", level))
+        self.overrides(level)
+            .find_map(|node| child(node, self.ns, "lvl"))
+            .or_else(|| self.base_level(level))
+    }
+
+    pub(crate) fn start_override(&self, level: usize) -> Option<i64> {
+        for node in self.overrides(level) {
+            if let Some(start) = value(node, self.ns, "startOverride").and_then(signed) {
+                return Some(start);
+            }
+            if child(node, self.ns, "lvl").is_some() {
+                // Replacing a level also replaces any lower instance start.
+                break;
+            }
+        }
+        None
+    }
+
+    pub(crate) fn restart_limit(&self, level: usize) -> usize {
+        // Word takes lvlRestart from the abstract definition, even if the
+        // instance replaces the rest of the level.
+        self.base_level(level)
+            .and_then(|node| value(node, self.ns, "lvlRestart"))
+            .and_then(number)
+            .map(|value| value as usize)
+            .filter(|&value| value <= level)
+            .unwrap_or(level)
     }
 }
 

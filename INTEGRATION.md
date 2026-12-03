@@ -122,10 +122,30 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   重复查询可先读取 `formatting()`，再调用 `Formatting::resolve_at`。
   `read_numbering()` 读取列表定义及实例覆盖。把某段落的 `BinaryFormatting`
   传给 `BinaryNumbering::resolve`，可获取绑定样式、编号模板、级别、实例起始值、
-  是否保留直接缩进，以及级别的段落和标记属性。计数、标签生成及将列表层并入
-  段落布局由接入方处理。二进制条件表样式仍待实现。
+  是否保留直接缩进，以及级别的段落和标记属性。将列表层并入段落布局由接入方
+  处理。二进制条件表样式仍待实现。
   [MS-DOC 列表格式](https://learn.microsoft.com/en-au/openspecs/office_file_formats/ms-doc/1a0bc623-211f-44f6-828b-51993f16e586)
   [MS-DOC 属性求值](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/4e918665-c4da-41d8-aed5-615c2e96c216)
+
+## 计算编号标签
+
+- OOXML 用 `resolve_story_formatting(main_part, story_part)` 一次读取段落样式
+  和按故事顺序排列的编号标签。使用 XML 范围匹配两者，再用段落的
+  `numbering_mark` 取得级别指定的字形属性。编号计数支持独立实例、样式链接、
+  起始值覆盖、级别重启、配置的分节重启和法定十进制显示。
+  `read_picture_bullets(main_part)` 以编号 ID 提供原始图形和编号部件的资源关系。
+  标签后缀和对齐值由版式引擎应用。
+  [编号模板](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.leveltext) ·
+  [实例起始值](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.startoverridenumberingvalue)
+- 二进制先用 `let numbering = document.read_numbering()?;` 保存列表定义，再用
+  `let mut counter = numbering.counter();` 创建故事计数器。对故事的每个段落按
+  UTF-16 顺序调用 `Formatting::resolve_at`，把结果传给 `counter.push`。
+  每个段落只提交一次，进入新的独立故事时创建新计数器。输出包含级别、计数、
+  标签、后缀及编号标记属性。多个 LFO 可在同一列表定义下续号或从各自覆盖值开始。
+  [MS-DOC 列表计数](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/361e48e1-ae56-4b62-a950-01664b2cc006)
+- 已计算格式包括十进制、补零、全宽数字、罗马数字、拉丁字母、常见圈号和
+  1 至 99 的中文计数。复杂本地化、自定义格式和超出支持范围的值保留原始
+  格式与计数，供接入方渲染。
 
 ## 分节页眉页脚
 
@@ -148,7 +168,7 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
 |---|---|---|
 | 命名样式、主题 | 段落、字符、表格和编号样式。基于、后续、链接、快速样式、默认属性、主题颜色和主题字体。 | OOXML 支持有效段落、字符及表格属性解析，并可解析主题字体和主题颜色。二进制可组合命名样式和直接格式，支持同尺寸替换 STSH。部分特殊级联和实际字形选择待实现。 |
 | 字符和多语言版式 | 中西文字体、字号、颜色、高亮、粗斜体、下划线、删除线、上下标、间距、缩放、字距微调、字形效果、语言和双向文字。拼音、竖排、双行合一、合字、带圈字符和着重号。 | OOXML 可编辑现有 XML，二进制提供直接格式记录。厂商专有属性和字体整形待验证。 |
-| 段落和编号 | 对齐、缩进、制表位、行距和段前段后、边框底纹、首字下沉、分页控制、大纲级别、项目符号、多级编号、重启和标题绑定。 | OOXML 支持编号样式链接和级别格式。二进制支持从段落修饰定位实例、级别、覆盖及标记格式。编号计数和行布局待实现。 |
+| 段落和编号 | 对齐、缩进、制表位、行距和段前段后、边框底纹、首字下沉、分页控制、大纲级别、项目符号、多级编号、重启和标题绑定。 | OOXML 和二进制支持多级计数、重启、常见编号标签和标记格式。图片编号素材可在 OOXML 查询。复杂本地化格式和行布局待实现。 |
 | 表格 | 行列和单元格、宽高及自动调整、网格、合并拆分、嵌套、边框底纹、位置和文字方向、表头重复、跨页和条件样式。 | OOXML 支持逻辑网格、嵌套、横纵合并读取、直接表行增删、显式网格列编辑及矩形单元格合并拆分。二进制能读取单元格、嵌套、初始网格及合并标志，可修改已存储的内联表头、断行和行高。 |
 | 分节和页面布局 | 纸张方向、页边距、装订线、栏、版心、分节符、页眉页脚、首页及奇偶页、页码、页边框、行号、文档网格和公文版式。 | OOXML 支持分节页眉页脚引用、首页及奇偶页设置和跨节继承。二进制支持读取标准 SEPX 和故事区间，以及定长属性或故事文本编辑。页面重排和视觉比对待验证。 |
 | 图形和对象 | 图片、裁剪、定位、文字环绕、水印、形状、文本框、艺术字、公式、图表、嵌入对象及其关系。 | OOXML 可定点更新现有部件并保留其他对象与关系。二进制保真写入保留这些记录。对象布局求值待实现。 |

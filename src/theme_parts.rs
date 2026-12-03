@@ -3,47 +3,12 @@
 use roxmltree::Node;
 
 use crate::word_xml::{WORD_NAMESPACES, child};
-use crate::{OoxmlWriter, Relationship, RelationshipTarget, WpsError, WpsFormatError};
+use crate::{WpsError, WpsFormatError};
 
 const DRAWING_NS: [&str; 2] = [
     "http://schemas.openxmlformats.org/drawingml/2006/main",
     "http://purl.oclc.org/ooxml/drawingml/main",
 ];
-
-pub(crate) fn related_part<'a>(
-    writer: &'a OoxmlWriter<'_>,
-    links: &[Relationship],
-    role: &str,
-) -> Result<Option<&'a str>, WpsError> {
-    let mut matching = links.iter().filter(|rel| {
-        rel.relationship_type
-            .strip_prefix("http://schemas.openxmlformats.org/officeDocument/2006/relationships/")
-            .or_else(|| {
-                rel.relationship_type
-                    .strip_prefix("http://purl.oclc.org/ooxml/officeDocument/relationships/")
-            })
-            == Some(role)
-    });
-    let Some(rel) = matching.next() else {
-        return Ok(None);
-    };
-    if matching.next().is_some() {
-        return Err(invalid(format!("ambiguous {role} relationships")));
-    }
-    let RelationshipTarget::Internal {
-        part,
-        fragment: None,
-    } = &rel.target
-    else {
-        return Err(invalid(format!(
-            "{role} relationship requires an internal part"
-        )));
-    };
-    writer
-        .resolve_part_name(part)?
-        .map(Some)
-        .ok_or_else(|| WpsFormatError::MissingStream(part.clone()).into())
-}
 
 pub(crate) fn scheme<'a, 'i>(
     root: Node<'a, 'i>,

@@ -1339,3 +1339,149 @@ fn table_and_row_styles_cascade_with_exceptions_and_disable_zero_width_bands() {
             .is_some()
     );
 }
+
+#[test]
+fn numbering_labels_track_linked_instances_and_section_restarts() {
+    use wpsio::ListSuffix;
+
+    let item = |id, level| {
+        format!(
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{id}"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>"#
+        )
+    };
+    let mut body = [(8, 0), (8, 1), (8, 1), (8, 0), (8, 1), (9, 0), (8, 1)]
+        .into_iter()
+        .map(|(id, level)| item(id, level))
+        .collect::<String>();
+    body.push_str(&format!(r#"<w:del w:id="1">{}</w:del>"#, item(8, 1)));
+    body.push_str(&item(8, 1));
+    body.push_str("<w:p><w:pPr><w:sectPr/></w:pPr></w:p>");
+    for (id, level) in [
+        (9, 0),
+        (8, 1),
+        (8, 0),
+        (8, 2),
+        (8, 1),
+        (8, 2),
+        (8, 0),
+        (8, 2),
+        (8, 3),
+        (8, 4),
+        (8, 5),
+        (8, 6),
+        (8, 7),
+        (8, 8),
+    ] {
+        body.push_str(&item(id, level));
+    }
+    let input = story_package(&body);
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    let numbering = format!(
+        r#"<w:numbering xmlns:w="{W}" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"
+          xmlns:r="{OFFICE_REL}" xmlns:v="urn:schemas-microsoft-com:vml">
+        <w:numPicBullet w:numPicBulletId="91"><w:pict><v:shape style="width:12pt;height:12pt"><v:imagedata r:id="bulletImage"/></v:shape></w:pict></w:numPicBullet>
+        <w:abstractNum w:abstractNumId="10" w15:restartNumberingAfterBreak="1"><w:numStyleLink w:val="Region"/></w:abstractNum>
+        <w:abstractNum w:abstractNumId="20"><w:styleLink w:val="Region"/>
+         <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="lowerRoman"/><w:lvlText w:val="%1"/><w:suff w:val="nothing"/></w:lvl>
+         <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlRestart w:val="0"/><w:lvlText w:val="%1.%2"/><w:suff w:val="space"/></w:lvl>
+         <w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="lowerRoman"/><w:lvlRestart w:val="1"/><w:isLgl/><w:lvlText w:val="%1.%2.%3%9"/></w:lvl>
+         <w:lvl w:ilvl="3"><w:start w:val="12"/><w:numFmt w:val="chineseCounting"/><w:lvlText w:val="第%4项"/></w:lvl>
+         <w:lvl w:ilvl="4"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlPicBulletId w:val="91"/><w:lvlJc w:val="center"/></w:lvl>
+         <w:lvl w:ilvl="5"><w:start w:val="27"/><w:numFmt w:val="upperLetter"/><w:lvlText w:val="%6"/></w:lvl>
+         <w:lvl w:ilvl="6"><w:numFmt w:val="custom" w:format="x"/><w:lvlText w:val="%7"/></w:lvl>
+         <w:lvl w:ilvl="7"><w:start w:val="3"/><w:numFmt w:val="decimalEnclosedCircle"/><w:lvlText w:val="%8"/></w:lvl>
+         <w:lvl w:ilvl="8"><w:start w:val="11"/><w:numFmt w:val="decimalEnclosedCircleChinese"/><w:lvlText w:val="%9"/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="8"><w:abstractNumId w:val="10"/>
+         <w:lvlOverride w:ilvl="0"><w:startOverride w:val="4"/></w:lvlOverride>
+         <w:lvlOverride w:ilvl="1"><w:startOverride w:val="2"/></w:lvlOverride>
+         <w:lvlOverride w:ilvl="2"><w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="lowerRoman"/><w:lvlRestart w:val="0"/><w:isLgl/><w:lvlText w:val="%1.%2.%3%9"/></w:lvl></w:lvlOverride>
+        </w:num>
+        <w:num w:numId="9"><w:abstractNumId w:val="20"/></w:num>
+        </w:numbering>"#
+    );
+    writer
+        .insert_related_part(
+            DOCUMENT,
+            "word/numbering.xml",
+            numbering.into_bytes(),
+            NUMBERING_TYPE,
+            "numbering",
+            &format!("{OFFICE_REL}/numbering"),
+        )
+        .unwrap();
+    writer
+        .insert_related_part(
+            "word/numbering.xml",
+            "custom/bullet.png",
+            vec![0x89, 0x50, 0x4e, 0x47],
+            "image/png",
+            "bulletImage",
+            &format!("{OFFICE_REL}/image"),
+        )
+        .unwrap();
+    let output = writer.to_bytes().unwrap();
+    let writer = OoxmlWriter::from_bytes(&output).unwrap();
+    let full = writer.resolve_story_formatting(DOCUMENT, DOCUMENT).unwrap();
+    assert_eq!(
+        full.paragraphs,
+        writer.resolve_formatting(DOCUMENT, DOCUMENT).unwrap()
+    );
+    let labels = &full.numbering;
+    assert_eq!(
+        labels
+            .iter()
+            .map(|label| label.text.as_deref())
+            .collect::<Vec<_>>(),
+        [
+            Some("iv"),
+            Some("iv.b"),
+            Some("iv.c"),
+            Some("v"),
+            Some("v.d"),
+            Some("i"),
+            Some("v.e"),
+            Some("v.f"),
+            Some("ii"),
+            Some("iv.b"),
+            Some("v"),
+            Some("5.2.1"),
+            Some("v.c"),
+            Some("5.3.2"),
+            Some("vi"),
+            Some("6.3.1"),
+            Some("第十二项"),
+            Some("•"),
+            Some("AA"),
+            None,
+            Some("③"),
+            Some("11"),
+        ],
+    );
+    assert_eq!(labels[0].suffix, ListSuffix::Nothing);
+    assert_eq!(labels[1].suffix, ListSuffix::Space);
+    assert_eq!(labels[11].suffix, ListSuffix::Tab);
+    assert_eq!(labels[17].picture_bullet_id, Some(91));
+    assert_eq!(labels[17].justification.as_deref(), Some("center"));
+    assert_eq!(labels[17].number, None);
+    assert_eq!(labels[0].number, Some(4));
+    let pictures = writer.read_picture_bullets(DOCUMENT).unwrap();
+    assert_eq!(pictures[0].id, 91);
+    assert_eq!(pictures[0].part, "word/numbering.xml");
+    assert!(pictures[0].xml.contains("width:12pt"));
+    assert_eq!(
+        pictures[0].resources[0].target,
+        wpsio::RelationshipTarget::Internal {
+            part: "custom/bullet.png".into(),
+            fragment: None,
+        }
+    );
+    assert_eq!(labels[19].number_format, "custom");
+    assert_eq!(labels[19].template, "%7");
+    assert!(
+        full.paragraphs
+            .iter()
+            .any(|p| p.xml_range == labels[4].xml_range)
+    );
+    assert_eq!(writer.to_bytes().unwrap(), output);
+}
