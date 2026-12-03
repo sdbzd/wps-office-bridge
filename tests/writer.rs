@@ -1423,3 +1423,146 @@ fn table_footnotes_follow_their_bands_and_repeat_headers_only_as_rows() {
         .is_err()
     );
 }
+
+#[test]
+fn continuation_notices_budget_each_page_and_do_not_appear_after_the_last_band() {
+    use wpsio::page_layout::{
+        AnchoredFootnote, FootnoteDecorationHeights, FootnoteDecorationKind, MeasuredBlock,
+        MeasuredBlockSection, MeasuredFootnoteAnchor, MeasuredLine, MeasuredParagraph,
+        MeasuredTableRow, paginate_blocks_with_footnote_decorations,
+    };
+
+    let setup = footnote_test_page();
+    let paragraph = |height| MeasuredParagraph {
+        lines: vec![MeasuredLine {
+            height,
+            break_before: None,
+        }],
+        flow: Default::default(),
+        before: 0,
+        after: 0,
+    };
+    let anchor = paragraph(8);
+    let rows = [MeasuredTableRow {
+        bands: &[5],
+        repeat_header: false,
+        cannot_split: true,
+    }];
+    let blocks = [
+        MeasuredBlock::Paragraph(&anchor),
+        MeasuredBlock::Table(&rows),
+    ];
+    let sections = [MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }];
+    let note = AnchoredFootnote {
+        section: 0,
+        block: 0,
+        anchor: MeasuredFootnoteAnchor::ParagraphLine(0),
+        reference_cp: 3,
+        bands: &[4, 6, 5, 8, 5],
+    };
+    let heights = FootnoteDecorationHeights {
+        separator: 2,
+        continuation_separator: 3,
+        continuation_notice: 2,
+    };
+    let layout = paginate_blocks_with_footnote_decorations(&sections, &[note], heights).unwrap();
+    assert_eq!(layout.plan.body.pages.len(), 4);
+    assert_eq!(layout.plan.body.table_rows[0].page, 3);
+    assert_eq!(
+        layout
+            .plan
+            .footnotes
+            .iter()
+            .map(|note| (
+                note.page,
+                note.bands.clone(),
+                note.rect.top,
+                note.rect.bottom
+            ))
+            .collect::<Vec<_>>(),
+        [(0, 0..1, 14, 18), (1, 1..3, 7, 18), (2, 3..5, 7, 20)],
+    );
+    use FootnoteDecorationKind::{ContinuationNotice, ContinuationSeparator, Separator};
+    assert_eq!(
+        layout
+            .decorations
+            .iter()
+            .map(|item| (item.page, item.kind, item.rect.top, item.rect.bottom))
+            .collect::<Vec<_>>(),
+        [
+            (0, Separator, 12, 14),
+            (0, ContinuationNotice, 18, 20),
+            (1, ContinuationSeparator, 4, 7),
+            (1, ContinuationNotice, 18, 20),
+            (2, ContinuationSeparator, 4, 7)
+        ],
+    );
+
+    let oversized = AnchoredFootnote {
+        bands: &[4, 16, 2],
+        ..note
+    };
+    let error =
+        paginate_blocks_with_footnote_decorations(&sections, &[oversized], heights).unwrap_err();
+    assert!(error.to_string().contains("continuation band exceeds"));
+
+    let anchor = paragraph(13);
+    let blocks = [MeasuredBlock::Paragraph(&anchor)];
+    let sections = [MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }];
+    let short = AnchoredFootnote {
+        bands: &[4, 1],
+        ..note
+    };
+    let heights = FootnoteDecorationHeights {
+        continuation_notice: 6,
+        ..heights
+    };
+    let layout = paginate_blocks_with_footnote_decorations(&sections, &[short], heights).unwrap();
+    assert_eq!(layout.plan.body.pages.len(), 1);
+    assert_eq!(layout.plan.footnotes[0].bands, 0..2);
+    assert_eq!(layout.decorations.len(), 1);
+    assert_eq!(layout.decorations[0].kind, Separator);
+
+    let rows = [
+        MeasuredTableRow {
+            bands: &[8],
+            repeat_header: false,
+            cannot_split: true,
+        },
+        MeasuredTableRow {
+            bands: &[6],
+            repeat_header: false,
+            cannot_split: true,
+        },
+    ];
+    let blocks = [MeasuredBlock::Table(&rows)];
+    let sections = [MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }];
+    let in_table = AnchoredFootnote {
+        anchor: MeasuredFootnoteAnchor::TableBand { row: 1, band: 0 },
+        bands: &[4, 10],
+        ..note
+    };
+    let heights = FootnoteDecorationHeights {
+        continuation_notice: 2,
+        ..heights
+    };
+    let layout =
+        paginate_blocks_with_footnote_decorations(&sections, &[in_table], heights).unwrap();
+    assert_eq!(layout.plan.body.table_rows[1].page, 1);
+    assert_eq!(layout.plan.footnotes[0].page, 1);
+    assert!(
+        layout
+            .decorations
+            .iter()
+            .any(|item| item.page == 1 && item.kind == ContinuationNotice)
+    );
+}
