@@ -30,6 +30,7 @@ fn public_native_wps_layout_and_round_trip() {
         let breaks = doc.read_binary_flow_breaks().unwrap();
         let anchors = doc.read_binary_floating_anchors().unwrap();
         let notes = doc.read_binary_footnotes().unwrap();
+        doc.read_binary_footnote_stories().unwrap();
         assert!(
             notes
                 .iter()
@@ -121,6 +122,12 @@ fn public_native_wps_layout_and_round_trip() {
             "yuexiu-06.wps" => {
                 assert_eq!(sections.len(), 2);
                 assert_eq!(anchors.len(), 2);
+            }
+            "ujs-paper.wps" => {
+                assert_eq!(sections.len(), 4);
+                assert_eq!(tables.len(), 3);
+                assert_eq!(breaks.len(), 1);
+                assert_eq!(anchors.len(), 3);
             }
             _ => {}
         }

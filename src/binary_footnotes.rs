@@ -16,6 +16,14 @@ pub struct BinaryFootnote {
     pub body: Range<u32>,
 }
 
+/// Footnote separator and continuation stories in the binary piece table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BinaryFootnoteStories {
+    pub separator: Option<Range<u32>>,
+    pub continuation_separator: Option<Range<u32>>,
+    pub continuation_notice: Option<Range<u32>>,
+}
+
 impl WpsDocument {
     pub(crate) fn story_length(&self, index: usize, field: &str) -> Result<u32, WpsError> {
         let word = self.container.require(STREAM_WORD_DOCUMENT)?;
@@ -24,6 +32,35 @@ impl WpsDocument {
             .and_then(<[u8]>::first_chunk::<4>)
             .map(|bytes| u32::from_le_bytes(*bytes))
             .ok_or_else(|| WpsFormatError::Truncated(field.into()).into())
+    }
+
+    /// Read the stored footnote separator, continuation separator and notice.
+    /// Ranges exclude the guard paragraph mark and use global UTF-16 CPs.
+    /// # Errors
+    /// Returns an error when the header story boundaries or guards are invalid.
+    pub fn read_binary_footnote_stories(&self) -> Result<BinaryFootnoteStories, WpsError> {
+        let count = self.layout_sections()?.len().max(1);
+        let Some((offset, cps)) = self.header_story_boundaries(count)? else {
+            return Ok(BinaryFootnoteStories::default());
+        };
+        let units = resolve_units(self.container.require(STREAM_WORD_DOCUMENT)?, &self.clx)?;
+        let mut stories = [None, None, None];
+        for (story, pair) in stories.iter_mut().zip(cps.windows(2)) {
+            let start = offset + pair[0];
+            let end = offset + pair[1];
+            if start != end {
+                if end - start < 2 || units.get((end - 1) as usize) != Some(&13) {
+                    return Err(invalid("invalid footnote separator paragraph guard"));
+                }
+                *story = Some(start..end - 1);
+            }
+        }
+        let [separator, continuation_separator, continuation_notice] = stories;
+        Ok(BinaryFootnoteStories {
+            separator,
+            continuation_separator,
+            continuation_notice,
+        })
     }
 
     /// Read footnote references and body ranges in main-story order.

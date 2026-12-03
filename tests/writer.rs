@@ -1020,8 +1020,13 @@ fn binary_footnotes_keep_reference_and_text_ranges_after_preserving_edit() {
     let mut table = container.require("1Table").unwrap().to_vec();
     let file = wpsio::WpsDocument::from_bytes(&fixture).unwrap();
     let mut clx = file.clx;
-    let note_text = "\u{2}注😀\r※中\r\r\r";
-    let units: Vec<_> = note_text.encode_utf16().collect();
+    let note_text = "\u{2}注😀\r※中\r\r";
+    let header_text = "\u{3}\r\r\u{4}\r\r续\r\r\r";
+    let units: Vec<_> = note_text
+        .encode_utf16()
+        .chain(header_text.encode_utf16())
+        .chain([13])
+        .collect();
     clx.pieces.push(Piece {
         cp_start: 5,
         cp_end: 5 + units.len() as u32,
@@ -1032,7 +1037,8 @@ fn binary_footnotes_keep_reference_and_text_ranges_after_preserving_edit() {
         u16_at(&mut word, 0x840 + index * 2, unit);
     }
     word[0x900] = 2;
-    u32_at(&mut word, 0x50, units.len() as u32 - 1); // ccpFtn, excluding final document guard
+    u32_at(&mut word, 0x50, note_text.encode_utf16().count() as u32);
+    u32_at(&mut word, 0x54, header_text.encode_utf16().count() as u32);
     let mut references: Vec<_> = [0_u32, 3, u32::MAX]
         .into_iter()
         .flat_map(u32::to_le_bytes)
@@ -1042,7 +1048,19 @@ fn binary_footnotes_keep_reference_and_text_ranges_after_preserving_edit() {
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect();
-    for (index, payload) in [(2, references), (3, text_bounds), (33, clx.to_bytes())] {
+    let mut header_bounds = [9_u32; 14];
+    header_bounds[..3].copy_from_slice(&[0, 3, 6]);
+    header_bounds[13] = u32::MAX;
+    let header_bounds = header_bounds
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    for (index, payload) in [
+        (2, references),
+        (3, text_bounds),
+        (11, header_bounds),
+        (33, clx.to_bytes()),
+    ] {
         u32_at(&mut word, 0x9a + index * 8, table.len() as u32);
         u32_at(&mut word, 0x9e + index * 8, payload.len() as u32);
         table.extend(payload);
@@ -1066,6 +1084,15 @@ fn binary_footnotes_keep_reference_and_text_ranges_after_preserving_edit() {
         },
     ];
     assert_eq!(source.document().read_binary_footnotes().unwrap(), notes);
+    let stories = wpsio::BinaryFootnoteStories {
+        separator: Some(14..16),
+        continuation_separator: Some(17..19),
+        continuation_notice: Some(20..22),
+    };
+    assert_eq!(
+        source.document().read_binary_footnote_stories().unwrap(),
+        stories
+    );
     assert_eq!(source.to_bytes().unwrap().as_ref(), input);
     assert!(source.replace_footnote_text(2, 0..1, "试").is_err());
     assert!(source.replace_footnote_text(0, 1..6, "跨越脚注界").is_err());
@@ -1077,7 +1104,14 @@ fn binary_footnotes_keep_reference_and_text_ranges_after_preserving_edit() {
         panic!("expected binary Writer after editing");
     };
     assert_eq!(reopened.document().read_binary_footnotes().unwrap(), notes);
-    assert_eq!(reopened.document().text, "\u{2}😀好\r\u{2}试😀\r※中\r\r\r");
+    assert_eq!(
+        reopened.document().read_binary_footnote_stories().unwrap(),
+        stories
+    );
+    assert_eq!(
+        reopened.document().text,
+        format!("\u{2}😀好\r\u{2}试😀\r※中\r\r{header_text}\r")
+    );
     for stream in ["1Table", "WpsCustomData", "ObjectPool/WordDocument"] {
         assert_eq!(
             reopened.document().container.get(stream),
@@ -1086,14 +1120,8 @@ fn binary_footnotes_keep_reference_and_text_ranges_after_preserving_edit() {
     }
 }
 
-#[test]
-fn measured_footnotes_move_with_references_and_reduce_space_for_tables() {
-    use wpsio::page_layout::{
-        MeasuredBlock, MeasuredBlockSection, MeasuredFootnote, MeasuredLine, MeasuredParagraph,
-        MeasuredTableRow, PageColumns, PageMargins, paginate_blocks,
-        paginate_blocks_with_footnotes,
-    };
-
+fn footnote_test_page() -> wpsio::page_layout::PageSection {
+    use wpsio::page_layout::{PageColumns, PageMargins};
     let input = fixture(cfb::Version::V3);
     let doc = wpsio::WpsDocument::from_bytes(&input).unwrap();
     let mut setup = doc.read_binary_page_sections().unwrap().remove(0).setup;
@@ -1109,6 +1137,17 @@ fn measured_footnotes_move_with_references_and_reduce_space_for_tables() {
         gutter: 0,
     };
     setup.columns = PageColumns::Equal { count: 1, space: 0 };
+    setup
+}
+
+#[test]
+fn measured_footnotes_move_with_references_and_reduce_space_for_tables() {
+    use wpsio::page_layout::{
+        MeasuredBlock, MeasuredBlockSection, MeasuredFootnote, MeasuredLine, MeasuredParagraph,
+        MeasuredTableRow, paginate_blocks, paginate_blocks_with_footnotes,
+    };
+
+    let setup = footnote_test_page();
     let paragraph = |height| MeasuredParagraph {
         lines: vec![MeasuredLine {
             height,
@@ -1185,4 +1224,96 @@ fn measured_footnotes_move_with_references_and_reduce_space_for_tables() {
             .is_err()
     );
     assert!(paginate_blocks_with_footnotes(&sections, &[note, note], 2).is_err());
+}
+
+#[test]
+fn long_notes_continue_before_later_notes_and_reserve_space_for_inline_tables() {
+    use wpsio::page_layout::{
+        MeasuredBlock, MeasuredBlockSection, MeasuredFootnoteBands, MeasuredLine,
+        MeasuredParagraph, MeasuredTableRow, paginate_blocks_with_footnote_bands,
+    };
+
+    let setup = footnote_test_page();
+    let anchor = MeasuredParagraph {
+        lines: vec![MeasuredLine {
+            height: 8,
+            break_before: None,
+        }],
+        flow: Default::default(),
+        before: 0,
+        after: 0,
+    };
+    let rows = [MeasuredTableRow {
+        bands: &[7],
+        repeat_header: false,
+        cannot_split: true,
+    }];
+    let blocks = [
+        MeasuredBlock::Paragraph(&anchor),
+        MeasuredBlock::Table(&rows),
+    ];
+    let sections = [MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }];
+    let note = MeasuredFootnoteBands {
+        section: 0,
+        block: 0,
+        line: 0,
+        reference_cp: 3,
+        bands: &[4, 5, 10, 8, 6],
+    };
+    let later = MeasuredFootnoteBands {
+        reference_cp: 7,
+        bands: &[3, 2],
+        ..note
+    };
+    let plan = paginate_blocks_with_footnote_bands(&sections, &[later, note], 2, 3).unwrap();
+    assert_eq!(plan.body.pages.len(), 4);
+    assert_eq!(plan.body.pages[0].lines.len(), 1);
+    assert!(
+        plan.body.pages[1..]
+            .iter()
+            .all(|page| page.lines.is_empty())
+    );
+    assert_eq!(plan.body.table_rows[0].page, 3);
+    assert_eq!(
+        plan.footnotes
+            .iter()
+            .map(|f| (
+                f.page,
+                f.reference_cp,
+                f.bands.clone(),
+                f.rect.top,
+                f.rect.bottom,
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (0, 3, 0..1, 13, 17),
+            (0, 7, 0..1, 17, 20),
+            (1, 3, 1..3, 5, 20),
+            (2, 3, 3..5, 4, 18),
+            (2, 7, 1..2, 18, 20),
+        ]
+    );
+
+    let blocks = [MeasuredBlock::Paragraph(&anchor)];
+    let sections = [MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }];
+    let note = MeasuredFootnoteBands {
+        bands: &[2, 4, 8],
+        ..note
+    };
+    let tail = paginate_blocks_with_footnote_bands(&sections, &[note], 2, 3).unwrap();
+    assert_eq!(tail.body.pages.len(), 2);
+    assert_eq!(tail.footnotes[0].bands, 0..2);
+    assert_eq!(tail.footnotes[1].bands, 2..3);
+    assert!(tail.body.pages[1].lines.is_empty());
+    let too_tall = MeasuredFootnoteBands {
+        bands: &[2, 18],
+        ..note
+    };
+    assert!(paginate_blocks_with_footnote_bands(&sections, &[too_tall], 2, 3).is_err());
 }

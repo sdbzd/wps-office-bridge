@@ -206,8 +206,13 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   [二进制脚注正文表](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/b30472e7-569e-4c9c-a8ca-07fd5432f365)
 - 用 `paginate_blocks_with_footnotes` 将已测量的脚注绑定到正文段落的行。每页为实际出现的
   脚注及一条分隔线预留空间，引用和脚注可一起移页。输出正文、表格及脚注的页面坐标。
-  当前覆盖单栏页底整条脚注，调用方提供正文、脚注和分隔线的测量高度。
-  跨页续注、多栏脚注和表格单元格中的脚注引用仍待实现。
+  `paginate_blocks_with_footnote_bands` 支持单栏页底续注。调用方传入脚注的逐行
+  或逐段测量高度，以及普通分隔线与续注分隔线的高度。首段跟随引用，后续片段按
+  原顺序排入下一页。同页的正文和表格使用扣除脚注后的空间。输出包含每个片段的
+  源测量段范围，调用方可用起始下标判断是否续注。
+- `read_binary_footnote_stories` 提供普通分隔符、续注分隔符和续注提示的源范围。
+  多栏脚注、表格单元格中的脚注引用及续注提示的摆放仍待实现。
+  [二进制分隔符故事](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/8465bee7-6c79-45a9-812e-58b0c5fd6cdc)
 
 ### 原生二进制 WPS 表格和验证
 
@@ -216,12 +221,13 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   百分比宽度使用五十分之一百分点。这些是直接属性，表格样式仍可独立解析。
 - `replace_table_row_operand` 支持定长编辑独占的内联或外部行属性。外部属性写入
   原始 `Data` 流，格式记录的长度和位置保留。共享或重叠的外部记录会返回错误。
-- 原生样本清单收录 31 个公开发布的 `.wps` 文件，均带有 `WpsCustomData` 流。
+- 原生样本清单收录 32 个公开发布的 `.wps` 文件，均带有 `WpsCustomData` 流。
   样本覆盖纵向合并、逐格边距、浮动表格、浮动对象、分页和分节。测试核对无修改
   导出逐字节相等，并在一个浮动表格中验证外部行高定长写入和回读。烟台 20 行
   表格还用于多页测量回归，重复表头使用受控标记验证。
   [湖北工业大学样本](https://kjcy.hbut.edu.cn/info/1052/11995.htm) ·
-  [烟台市医保局样本](https://ybj.yantai.gov.cn/col/col33364/art/2026/art_77f63f086f48424fae6e54013c29be70.html)
+  [烟台市医保局样本](https://ybj.yantai.gov.cn/col/col33364/art/2026/art_77f63f086f48424fae6e54013c29be70.html) ·
+  [江苏大学论文模板](https://cs.ujs.edu.cn/info/1428/48707.htm)
 
 ```bash
 sample_dir="$(mktemp -d)"
