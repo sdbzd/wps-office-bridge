@@ -868,3 +868,146 @@ fn reads_binary_manual_break_positions_as_utf16() {
         ]
     );
 }
+
+#[test]
+fn binary_tables_repeat_leading_headers_between_columns_and_pages() {
+    use wpsio::page_layout::{
+        MeasuredBlock, MeasuredBlockSection, MeasuredLine, MeasuredParagraph, MeasuredTableRow,
+        PageColumns, PageMargins, paginate_blocks,
+    };
+
+    let input = fixture(cfb::Version::V3);
+    let doc = wpsio::WpsDocument::from_bytes(&input).unwrap();
+    let mut setup = doc.read_binary_page_sections().unwrap().remove(0).setup;
+    setup.width = 20;
+    setup.height = 10;
+    setup.margins = PageMargins {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+        header: 0,
+        footer: 0,
+        gutter: 0,
+    };
+    setup.columns = PageColumns::Equal { count: 2, space: 0 };
+
+    let properties = |repeat_header, cannot_split| {
+        doc.table_row_properties(&wpsio::PapxRun {
+            fc_start: 0,
+            fc_end: 5,
+            istd: 1,
+            papx: vec![
+                0x17,
+                0x24,
+                1,
+                0x04,
+                0x34,
+                repeat_header,
+                0x66,
+                0x34,
+                cannot_split,
+            ],
+        })
+        .unwrap()
+        .unwrap()
+    };
+    let header = wpsio::BinaryRow {
+        cp: 0..1,
+        cells: vec![],
+        properties: properties(1, 0),
+    };
+    let kept = wpsio::BinaryRow {
+        cp: 1..2,
+        cells: vec![],
+        properties: properties(0, 1),
+    };
+    let split = wpsio::BinaryRow {
+        cp: 2..3,
+        cells: vec![],
+        properties: properties(0, 0),
+    };
+    let rows = [
+        MeasuredTableRow::from_binary(&header, &[2]),
+        MeasuredTableRow::from_binary(&header, &[2]),
+        MeasuredTableRow::from_binary(&kept, &[3, 3]),
+        MeasuredTableRow::from_binary(&split, &[3, 3, 3, 3]),
+        MeasuredTableRow::from_binary(&header, &[3]), // Only the leading header flags count.
+    ];
+    let paragraph = |height| MeasuredParagraph {
+        lines: vec![MeasuredLine {
+            height,
+            break_before: None,
+        }],
+        flow: Default::default(),
+        before: 0,
+        after: 0,
+    };
+    let before = paragraph(7);
+    let after = paragraph(1);
+    let blocks = [
+        MeasuredBlock::Paragraph(&before),
+        MeasuredBlock::Table(&rows),
+        MeasuredBlock::Paragraph(&after),
+    ];
+    let result = paginate_blocks(&[MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }])
+    .unwrap();
+    assert_eq!(result.pages.len(), 3);
+    assert_eq!(result.pages[0].lines[0].paragraph, 0);
+    assert_eq!(result.pages[2].lines[0].paragraph, 2);
+    assert_eq!(result.pages[2].lines[0].rect.top, 7);
+    let fragments: Vec<_> = result
+        .table_rows
+        .iter()
+        .map(|row| {
+            (
+                row.page,
+                row.column,
+                row.row,
+                row.bands.clone(),
+                row.repeated,
+            )
+        })
+        .collect();
+    assert_eq!(
+        fragments,
+        [
+            (0, 1, 0, 0..1, false),
+            (0, 1, 1, 0..1, false),
+            (0, 1, 2, 0..2, false),
+            (1, 0, 0, 0..1, true),
+            (1, 0, 1, 0..1, true),
+            (1, 0, 3, 0..2, false),
+            (1, 1, 0, 0..1, true),
+            (1, 1, 1, 0..1, true),
+            (1, 1, 3, 2..4, false),
+            (2, 0, 0, 0..1, true),
+            (2, 0, 1, 0..1, true),
+            (2, 0, 4, 0..1, false),
+        ]
+    );
+    assert!(
+        result
+            .table_rows
+            .iter()
+            .all(|row| row.rect.bottom <= setup.height)
+    );
+
+    let oversized = [
+        MeasuredTableRow::from_binary(&header, &[8]),
+        MeasuredTableRow::from_binary(&kept, &[7, 7]),
+    ];
+    let blocks = [MeasuredBlock::Table(&oversized)];
+    let result = paginate_blocks(&[MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }])
+    .unwrap();
+    assert_eq!(result.table_rows.len(), 3);
+    assert!(result.table_rows.iter().all(|row| !row.repeated));
+    assert_eq!(result.table_rows[1].bands, 0..1);
+    assert_eq!(result.table_rows[2].bands, 1..2);
+}

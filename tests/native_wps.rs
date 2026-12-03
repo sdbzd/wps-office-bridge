@@ -71,6 +71,7 @@ fn public_native_wps_layout_and_round_trip() {
                     (margins.top, margins.left, margins.bottom, margins.right),
                     (0, 108, 0, 108)
                 );
+                check_measured_pagination(&tables[0], &sections[0].setup);
             }
             "yantai-04.wps" => {
                 let row = &tables[0].rows[0];
@@ -117,5 +118,63 @@ fn public_native_wps_layout_and_round_trip() {
             }
             _ => {}
         }
+    }
+}
+
+fn check_measured_pagination(table: &wpsio::BinaryTable, source: &wpsio::page_layout::PageSection) {
+    use wpsio::page_layout::{
+        EMU_PER_TWIP, MeasuredBlock, MeasuredBlockSection, MeasuredTableRow, paginate_blocks,
+    };
+
+    // Use the stored heights as a floor and a controlled viewport to exercise
+    // pagination independently of the rendering application's font metrics.
+    let bands: Vec<_> = table
+        .rows
+        .iter()
+        .map(|row| {
+            let height = match row.geometry().height {
+                RowHeight::Exact(value) | RowHeight::AtLeast(value) => i64::from(value),
+                RowHeight::Auto => 0,
+            };
+            [height.max(1200) * EMU_PER_TWIP]
+        })
+        .collect();
+    let mut setup = source.clone();
+    setup.height = setup.margins.top + setup.margins.bottom + 4800 * EMU_PER_TWIP;
+    let mut rows: Vec<_> = table
+        .rows
+        .iter()
+        .zip(&bands)
+        .map(|(row, bands)| MeasuredTableRow::from_binary(row, bands))
+        .collect();
+    let plan = |rows: &[MeasuredTableRow<'_>]| {
+        paginate_blocks(&[MeasuredBlockSection {
+            setup: &setup,
+            blocks: &[MeasuredBlock::Table(rows)],
+        }])
+        .unwrap()
+    };
+    let original = plan(&rows);
+    assert!(original.pages.len() > 1);
+    assert_eq!(original.table_rows.len(), table.rows.len());
+    assert!(original.table_rows.iter().all(|row| !row.repeated));
+
+    // Exercise the optional title with these same native rows and geometry.
+    rows[0].repeat_header = true;
+    let repeated = plan(&rows);
+    assert_eq!(
+        repeated
+            .table_rows
+            .iter()
+            .filter(|row| !row.repeated)
+            .count(),
+        table.rows.len()
+    );
+    for page in 1..repeated.pages.len() {
+        let mut page_rows = repeated.table_rows.iter().filter(|row| row.page == page);
+        let header = page_rows.next().unwrap();
+        assert!(header.repeated);
+        assert_eq!(header.row, 0);
+        assert!(page_rows.any(|row| !row.repeated));
     }
 }

@@ -175,7 +175,14 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   OOXML 和二进制手动分页与分栏符。二进制分节位置从段落流中的手动分页剔除。
   `page_layout::paginate` 输入已测量的行高、段前段后间距和手动换页换栏信息，
   输出页码、分栏和每行坐标。第一个物理页为奇数页。连续分节可在页面几何不变时
-  接着排，跨几何变化会开始新页。脚注、表格重复表头和分栏平衡仍需测量及重排。
+  接着排，跨几何变化会开始新页。脚注和分栏平衡仍需测量及重排。
+- `page_layout::paginate_blocks` 在同一版心内按源顺序排段落和行内表格。
+  `MeasuredTableRow::from_binary` 读取原生 WPS 行的重复标题行及禁止跨页断行标记。
+  调用方提供横跨各单元格、可断开的测量带高度，包含行高约束、留白和边框。
+  输出标明源块、源行、测量带范围、页栏和是否重复的表头。连续首部标题行会在
+  有正文空间的续页或续栏重复。超高行按测量带拆分。嵌套表格和纵向合并需要在
+  单元格测量时确定合适的拆分带，浮动表格继续走独立定位接口。
+  [WPS 重复标题行和跨页断行](https://www.wps.cn/learning/course/detail/id/14381?sid=610)
 - `read_floating_anchors` 读取 DrawingML 和 VML 浮动对象。从
   `mc:AlternateContent` 选择可识别的绘图分支，内嵌图形由行测量处理。
   `read_binary_floating_anchors` 读取 DOC/WPS 正文及页眉页脚的 Spa 锚点和 OfficeArt
@@ -200,7 +207,8 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   原始 `Data` 流，格式记录的长度和位置保留。共享或重叠的外部记录会返回错误。
 - 原生样本清单收录 31 个公开发布的 `.wps` 文件，均带有 `WpsCustomData` 流。
   样本覆盖纵向合并、逐格边距、浮动表格、浮动对象、分页和分节。测试核对无修改
-  导出逐字节相等，并在一个浮动表格中验证外部行高定长写入和回读。
+  导出逐字节相等，并在一个浮动表格中验证外部行高定长写入和回读。烟台 20 行
+  表格还用于多页测量回归，重复表头使用受控标记验证。
   [湖北工业大学样本](https://kjcy.hbut.edu.cn/info/1052/11995.htm) ·
   [烟台市医保局样本](https://ybj.yantai.gov.cn/col/col33364/art/2026/art_77f63f086f48424fae6e54013c29be70.html)
 

@@ -192,6 +192,59 @@ pub struct MeasuredSection<'a> {
     pub paragraphs: &'a [MeasuredParagraph],
 }
 
+/// Measured row, with one height in EMU per indivisible band across its cells.
+/// Measurements include row padding, borders and any explicit height constraint.
+#[derive(Debug, Clone, Copy)]
+pub struct MeasuredTableRow<'a> {
+    pub bands: &'a [i64],
+    pub repeat_header: bool,
+    pub cannot_split: bool,
+}
+
+impl<'a> MeasuredTableRow<'a> {
+    /// Use the row's stored binary WPS pagination flags.
+    #[must_use]
+    pub fn from_binary(row: &crate::BinaryRow, bands: &'a [i64]) -> Self {
+        Self {
+            bands,
+            repeat_header: row.properties.repeat_header == Some(true),
+            cannot_split: row.properties.cannot_split == Some(true),
+        }
+    }
+}
+
+/// One paragraph or inline table in the main document flow.
+pub enum MeasuredBlock<'a> {
+    Paragraph(&'a MeasuredParagraph),
+    Table(&'a [MeasuredTableRow<'a>]),
+}
+
+/// Measured paragraphs and inline tables in source order.
+pub struct MeasuredBlockSection<'a> {
+    pub setup: &'a PageSection,
+    pub blocks: &'a [MeasuredBlock<'a>],
+}
+
+/// A table row fragment in the shared page and column coordinate system.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionedTableRow {
+    pub page: usize,
+    pub section: usize,
+    pub block: usize,
+    pub row: usize,
+    pub bands: Range<usize>,
+    pub column: usize,
+    pub repeated: bool,
+    pub rect: EmuRect,
+}
+
+/// Paginated block layout. Paragraph positions refer to indices in `blocks`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedBlockFlow {
+    pub pages: Vec<PlannedPage>,
+    pub table_rows: Vec<PositionedTableRow>,
+}
+
 /// A positioned line in reading order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PositionedLine {
@@ -531,29 +584,54 @@ pub fn paginate(sections: &[MeasuredSection<'_>]) -> Result<Vec<PlannedPage>, Wp
     for (index, section) in sections.iter().enumerate() {
         cursor.start_section(index, section.setup)?;
         for (paragraph, item) in section.paragraphs.iter().enumerate() {
-            if item.before < 0 || item.after < 0 || item.lines.iter().any(|line| line.height <= 0) {
-                return Err(invalid("invalid line height or paragraph spacing"));
-            }
-            if item.lines.is_empty() {
-                continue;
-            }
-            if item.flow.break_before && (cursor.column != 0 || !cursor.at_top()) {
-                cursor.page(index, section.setup)?;
-            }
-            let chain = if item.flow.keep_with_next {
-                kept_height(&section.paragraphs[paragraph..])
-            } else if item.flow.keep_lines {
-                indivisible_height(item)
-            } else {
-                0
-            };
-            if chain > cursor.remaining() && chain <= cursor.capacity() && !cursor.at_top() {
-                cursor.advance(FlowBreak::Column, index, section.setup)?;
-            }
-            cursor.paragraph(index, paragraph, section.setup, item)?;
+            cursor.flow_paragraph(
+                index,
+                paragraph,
+                section.setup,
+                item,
+                section.paragraphs[paragraph..].iter(),
+            )?;
         }
     }
     Ok(cursor.pages)
+}
+
+/// Paginate measured paragraphs and inline tables together. The contiguous
+/// leading header rows repeat on a continuation column or page when they fit
+/// alongside body content. Overheight rows can continue at band boundaries.
+/// # Errors
+/// Returns an error for invalid measurements or page geometry.
+pub fn paginate_blocks(
+    sections: &[MeasuredBlockSection<'_>],
+) -> Result<PlannedBlockFlow, WpsError> {
+    let mut cursor = FlowCursor::default();
+    let mut table_rows = Vec::new();
+    for (index, section) in sections.iter().enumerate() {
+        cursor.start_section(index, section.setup)?;
+        for (block, item) in section.blocks.iter().enumerate() {
+            match item {
+                MeasuredBlock::Paragraph(item) => cursor.flow_paragraph(
+                    index,
+                    block,
+                    section.setup,
+                    item,
+                    section.blocks[block..]
+                        .iter()
+                        .map_while(|block| match block {
+                            MeasuredBlock::Paragraph(paragraph) => Some(*paragraph),
+                            MeasuredBlock::Table(_) => None,
+                        }),
+                )?,
+                MeasuredBlock::Table(rows) => {
+                    cursor.table(index, block, section.setup, rows, &mut table_rows)?
+                }
+            }
+        }
+    }
+    Ok(PlannedBlockFlow {
+        pages: cursor.pages,
+        table_rows,
+    })
 }
 
 #[derive(Default)]
@@ -658,6 +736,137 @@ impl FlowCursor {
         self.frame().bottom.saturating_sub(self.y)
     }
 
+    fn flow_paragraph<'a>(
+        &mut self,
+        section: usize,
+        paragraph: usize,
+        setup: &PageSection,
+        item: &MeasuredParagraph,
+        chain: impl Iterator<Item = &'a MeasuredParagraph>,
+    ) -> Result<(), WpsError> {
+        if item.before < 0 || item.after < 0 || item.lines.iter().any(|line| line.height <= 0) {
+            return Err(invalid("invalid line height or paragraph spacing"));
+        }
+        if item.lines.is_empty() {
+            return Ok(());
+        }
+        if item.flow.break_before && (self.column != 0 || !self.at_top()) {
+            self.page(section, setup)?;
+        }
+        let keep_height = if item.flow.keep_with_next {
+            kept_height(chain)
+        } else if item.flow.keep_lines {
+            indivisible_height(item)
+        } else {
+            0
+        };
+        if keep_height > self.remaining() && keep_height <= self.capacity() && !self.at_top() {
+            self.advance(FlowBreak::Column, section, setup)?;
+        }
+        self.paragraph(section, paragraph, setup, item)
+    }
+
+    fn table(
+        &mut self,
+        section: usize,
+        block: usize,
+        setup: &PageSection,
+        rows: &[MeasuredTableRow<'_>],
+        output: &mut Vec<PositionedTableRow>,
+    ) -> Result<(), WpsError> {
+        if rows
+            .iter()
+            .any(|row| row.bands.is_empty() || row.bands.iter().any(|&height| height <= 0))
+        {
+            return Err(invalid("invalid measured table bands"));
+        }
+        let capacity = self.capacity();
+        let headers = rows.iter().take_while(|row| row.repeat_header).count();
+        let header_height = rows[..headers]
+            .iter()
+            .flat_map(|row| row.bands)
+            .copied()
+            .fold(0, i64::saturating_add);
+        if headers > 0 {
+            let first_body = rows.get(headers).map_or(0, |row| row.minimum(capacity));
+            let start_height = header_height.saturating_add(first_body);
+            if start_height <= capacity && start_height > self.remaining() && !self.at_top() {
+                self.advance(FlowBreak::Column, section, setup)?;
+            }
+        }
+        for (row, item) in rows.iter().enumerate() {
+            let row_height = item.height();
+            let mut start = 0;
+            while start < item.bands.len() {
+                let minimum =
+                    if start == 0 && (item.cannot_split || row < headers) && row_height <= capacity
+                    {
+                        row_height
+                    } else {
+                        item.bands[start]
+                    };
+                let oversized_kept_row =
+                    item.cannot_split && row_height > capacity && (headers == 0 || row != headers);
+                if !self.at_top() && (start > 0 || minimum > self.remaining() || oversized_kept_row)
+                {
+                    self.advance(FlowBreak::Column, section, setup)?;
+                    if row >= headers && minimum <= self.remaining().saturating_sub(header_height) {
+                        for (row, header) in rows[..headers].iter().enumerate() {
+                            output.push(self.row_fragment(
+                                section,
+                                block,
+                                row,
+                                0..header.bands.len(),
+                                header.height(),
+                                true,
+                            ));
+                        }
+                    }
+                }
+                let mut height = item.bands[start];
+                let mut end = start + 1;
+                while let Some(&band) = item.bands.get(end) {
+                    let next = height.saturating_add(band);
+                    if next > self.remaining() {
+                        break;
+                    }
+                    height = next;
+                    end += 1;
+                }
+                output.push(self.row_fragment(section, block, row, start..end, height, false));
+                start = end;
+            }
+        }
+        Ok(())
+    }
+
+    fn row_fragment(
+        &mut self,
+        section: usize,
+        block: usize,
+        row: usize,
+        bands: Range<usize>,
+        height: i64,
+        repeated: bool,
+    ) -> PositionedTableRow {
+        let rect = EmuRect {
+            top: self.y,
+            bottom: self.y.saturating_add(height),
+            ..self.frame()
+        };
+        self.y = rect.bottom;
+        PositionedTableRow {
+            page: self.pages.len() - 1,
+            section,
+            block,
+            row,
+            bands,
+            column: self.column,
+            repeated,
+            rect,
+        }
+    }
+
     fn paragraph(
         &mut self,
         section: usize,
@@ -749,9 +958,24 @@ fn indivisible_height(paragraph: &MeasuredParagraph) -> i64 {
     )
 }
 
-fn kept_height(paragraphs: &[MeasuredParagraph]) -> i64 {
+impl MeasuredTableRow<'_> {
+    fn height(&self) -> i64 {
+        self.bands.iter().copied().fold(0, i64::saturating_add)
+    }
+
+    fn minimum(&self, capacity: i64) -> i64 {
+        let height = self.height();
+        if self.cannot_split && height <= capacity {
+            height
+        } else {
+            self.bands[0]
+        }
+    }
+}
+
+fn kept_height<'a>(paragraphs: impl Iterator<Item = &'a MeasuredParagraph>) -> i64 {
     let mut sum = 0i64;
-    for (index, paragraph) in paragraphs.iter().enumerate() {
+    for (index, paragraph) in paragraphs.enumerate() {
         if index != 0 && paragraph.flow.break_before {
             break;
         }
