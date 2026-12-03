@@ -628,7 +628,7 @@ fn grid_twips(raw: &str) -> Result<u32, WpsError> {
     Err(invalid("invalid grid column width"))
 }
 
-fn contained<'a, 'i>(
+pub(crate) fn contained<'a, 'i>(
     node: Node<'a, 'i>,
     ns: &'a str,
     tag: &'a str,
@@ -673,6 +673,6 @@ fn merge(node: Option<Node<'_, '_>>, ns: &str, field: &str) -> Result<Option<Mer
     }
 }
 
-fn invalid(message: impl Into<String>) -> WpsError {
+pub(crate) fn invalid(message: impl Into<String>) -> WpsError {
     WpsFormatError::Inconsistent(message.into()).into()
 }

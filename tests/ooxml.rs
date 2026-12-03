@@ -639,3 +639,177 @@ fn rectangular_merge_preserves_text_order_and_outside_cells() {
     assert!(writer.merge_table_cells(DOCUMENT, 0, 0..2, 1..3).is_err());
     assert_eq!(writer.to_bytes().unwrap(), output);
 }
+
+#[test]
+fn column_edits_shrink_spans_and_preserve_vertical_merges_and_unaffected_cells() {
+    let bytes = story_package(
+        r#"
+      <w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="600"/></w:tblPr>
+        <w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="200"/><w:gridCol w:w="300"/></w:tblGrid>
+        <w:tr><w:tc><w:tcPr><w:tcW w:type="dxa" w:w="300"/><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>Keep origin</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Outside</w:t></w:r></w:p></w:tc></w:tr>
+        <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>
+      </w:tbl>
+    "#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&bytes).unwrap();
+    let original = writer.read_part(DOCUMENT).unwrap().into_owned();
+    let unchanged = writer.read_tables(DOCUMENT).unwrap()[0].rows[0].cells[1]
+        .xml_range
+        .clone();
+
+    writer
+        .insert_table_columns(DOCUMENT, 0, 1, &[50, 60])
+        .unwrap();
+    let table = writer.read_tables(DOCUMENT).unwrap().remove(0);
+    assert_eq!(
+        table.grid_widths,
+        [Some(100), Some(50), Some(60), Some(200), Some(300)]
+    );
+    assert_eq!(table.rows[0].cells[0].columns, 0..4);
+    assert_eq!(table.rows[0].cells[0].row_span, 2);
+    writer.delete_table_columns(DOCUMENT, 0, 0..3).unwrap();
+    let output = writer.to_bytes().unwrap();
+    let reopened = OoxmlWriter::from_bytes(&output).unwrap();
+    let table = reopened.read_tables(DOCUMENT).unwrap().remove(0);
+    assert_eq!(table.grid_widths, [Some(200), Some(300)]);
+    assert_eq!(table.rows[0].cells[0].columns, 0..1);
+    assert_eq!(table.rows[0].cells[0].row_span, 2);
+    assert_eq!(
+        table.rows[1].cells[0].merged_into,
+        Some(wpsio::TableCellAddress {
+            table: 0,
+            row: 0,
+            cell: 0
+        })
+    );
+    let document = reopened.read_part(DOCUMENT).unwrap();
+    let xml = std::str::from_utf8(&document).unwrap();
+    assert!(xml.contains(r#"w:type="dxa" w:w="500""#));
+    assert!(xml.contains("Keep origin"));
+    assert_eq!(
+        &document[table.rows[0].cells[1].xml_range.clone()],
+        &original[unchanged]
+    );
+    assert_eq!(
+        reopened.read_part(VENDOR).unwrap().as_ref(),
+        b"keep extension data"
+    );
+}
+
+#[test]
+fn column_edits_adjust_omitted_columns_and_fail_atomically_when_a_row_would_empty() {
+    let bytes = story_package(
+        r#"
+        <w:tbl>
+          <w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="200"/><w:gridCol w:w="300"/></w:tblGrid>
+          <w:tr><w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/><w:wBefore w:type="dxa" w:w="100"/></w:trPr><w:tc><w:p><w:r><w:t>Kept</w:t></w:r></w:p></w:tc></w:tr>
+          <w:tr><w:tc><w:p><w:r><w:t>Removed</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>
+        </w:tbl>
+    "#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&bytes).unwrap();
+    assert!(writer.delete_table_columns(DOCUMENT, 0, 1..2).is_err());
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), bytes);
+    writer.insert_table_columns(DOCUMENT, 0, 0, &[20]).unwrap();
+    let table = writer.read_tables(DOCUMENT).unwrap().remove(0);
+    assert_eq!(table.rows[0].grid_before, 2);
+    assert_eq!(table.rows[1].cells.len(), 4);
+    writer.delete_table_columns(DOCUMENT, 0, 0..2).unwrap();
+    let table = writer.read_tables(DOCUMENT).unwrap().remove(0);
+    assert_eq!(
+        (table.rows[0].grid_before, table.rows[0].grid_after),
+        (0, 1)
+    );
+    let xml = writer.read_part(DOCUMENT).unwrap();
+    let text = std::str::from_utf8(&xml).unwrap();
+    assert!(text.contains("Kept") && !text.contains("Removed") && !text.contains("w:wBefore"));
+}
+
+#[test]
+fn splitting_a_rectangular_merge_retains_content_in_the_origin() {
+    let bytes = story_package(
+        r#"
+        <w:tbl>
+          <w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="200"/></w:tblGrid>
+          <w:tr><w:tc><w:tcPr><w:tcW w:type="dxa" w:w="300"/><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/><w:shd w:fill="AABBCC"/></w:tcPr><w:p><w:r><w:t>Retained</w:t></w:r></w:p></w:tc></w:tr>
+          <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>
+        </w:tbl>
+    "#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&bytes).unwrap();
+    writer
+        .split_table_cell(
+            DOCUMENT,
+            wpsio::TableCellAddress {
+                table: 0,
+                row: 1,
+                cell: 0,
+            },
+        )
+        .unwrap();
+    let table = writer.read_tables(DOCUMENT).unwrap().remove(0);
+    assert!(table.rows.iter().all(|r| {
+        r.cells.len() == 2
+            && r.cells
+                .iter()
+                .all(|c| c.row_span == 1 && c.column_span == 1 && c.merged_into.is_none())
+    }));
+    let xml = writer.read_part(DOCUMENT).unwrap();
+    let text = std::str::from_utf8(&xml).unwrap();
+    let first = &text[table.rows[0].cells[0].xml_range.clone()];
+    assert!(
+        first.contains("Retained") && first.contains("AABBCC") && first.contains(r#"w:w="100""#)
+    );
+    for cell in table.rows.iter().flat_map(|r| &r.cells).skip(1) {
+        assert!(!text[cell.xml_range.clone()].contains("Retained"));
+    }
+}
+
+#[test]
+fn theme_font_families_use_settings_languages_and_later_literal_overrides() {
+    let bytes = story_package(
+        r#"
+      <w:p><w:r><w:rPr><w:rFonts w:asciiTheme="majorAscii" w:hAnsiTheme="minorHAnsi" w:eastAsiaTheme="majorEastAsia" w:cstheme="minorBidi" w:cs="Unused"/></w:rPr><w:t>Font test</w:t></w:r></w:p>
+      <w:p><w:r><w:rPr><w:rFonts w:ascii="Fixed" w:eastAsiaTheme="minorEastAsia" w:eastAsia="East Asian fallback"/></w:rPr><w:t>Direct</w:t></w:r></w:p>
+    "#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&bytes).unwrap();
+    assert!(writer.read_theme_fonts(DOCUMENT).unwrap().is_none());
+    let theme = br#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:fontScheme>
+        <a:majorFont><a:latin typeface="Major Latin"/><a:ea typeface=""/><a:cs typeface="Major Complex"/><a:font script="Jpan" typeface="Japanese"/><a:font script="Hant" typeface="Traditional"/></a:majorFont>
+        <a:minorFont><a:latin typeface="Minor Latin"/><a:ea typeface=""/><a:cs typeface="Minor Complex"/><a:font script="Arab" typeface="Arabic"/></a:minorFont>
+    </a:fontScheme></a:themeElements></a:theme>"#;
+    writer
+        .insert_related_part(
+            DOCUMENT,
+            "custom/theme.xml",
+            theme.to_vec(),
+            "application/vnd.openxmlformats-officedocument.theme+xml",
+            "customTheme",
+            &format!("{OFFICE_REL}/theme"),
+        )
+        .unwrap();
+    let settings = format!(
+        r#"<w:settings xmlns:w="{W}"><w:themeFontLang w:val="ja-JP" w:eastAsia="zh-HK" w:bidi="ar-SA"/></w:settings>"#
+    );
+    writer
+        .insert_related_part(
+            DOCUMENT,
+            "word/settings.xml",
+            settings.into_bytes(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
+            "settings",
+            &format!("{OFFICE_REL}/settings"),
+        )
+        .unwrap();
+    let fonts = writer.read_theme_fonts(DOCUMENT).unwrap().unwrap();
+    let paragraphs = writer.resolve_formatting(DOCUMENT, DOCUMENT).unwrap();
+    let first = fonts.resolve_run(&paragraphs[0].runs[0].properties);
+    assert_eq!(first.ascii.as_deref(), Some("Japanese"));
+    assert_eq!(first.high_ansi.as_deref(), Some("Minor Latin"));
+    assert_eq!(first.east_asia.as_deref(), Some("Traditional"));
+    assert_eq!(first.complex_script.as_deref(), Some("Arabic"));
+    let second = fonts.resolve_run(&paragraphs[1].runs[0].properties);
+    assert_eq!(second.ascii.as_deref(), Some("Fixed"));
+    assert_eq!(second.east_asia.as_deref(), Some("East Asian fallback"));
+}
