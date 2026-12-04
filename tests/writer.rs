@@ -1173,6 +1173,104 @@ fn binary_footnotes_keep_reference_and_text_ranges_after_preserving_edit() {
     }
 }
 
+#[test]
+fn binary_endnote_edit_preserves_other_stories_and_reference_tables() {
+    let fixture = fixture(cfb::Version::V3);
+    let mut container = Container::from_bytes(&fixture).unwrap();
+    let mut word = container.require("WordDocument").unwrap().to_vec();
+    let mut table = container.require("1Table").unwrap().to_vec();
+    let mut clx = wpsio::WpsDocument::from_bytes(&fixture).unwrap().clx;
+    let separators = "\u{3}\r\r\u{4}\r\r续\r\r\r";
+    let comment = "评\r";
+    let endnotes = "\u{2}尾😀\r标记\r\r";
+    let units: Vec<_> = separators
+        .encode_utf16()
+        .chain(comment.encode_utf16())
+        .chain(endnotes.encode_utf16())
+        .chain([13])
+        .collect();
+    clx.pieces.push(Piece {
+        cp_start: 5,
+        cp_end: 5 + units.len() as u32,
+        fc: 0x840,
+        compressed: false,
+    });
+    for (index, unit) in units.into_iter().enumerate() {
+        u16_at(&mut word, 0x840 + index * 2, unit);
+    }
+    word[0x900] = 2;
+    for (at, story) in [(0x54, separators), (0x5c, comment), (0x60, endnotes)] {
+        u32_at(&mut word, at, story.encode_utf16().count() as u32);
+    }
+    let cps = |values: &[u32]| {
+        values
+            .iter()
+            .copied()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>()
+    };
+    let mut references = cps(&[0, 3, u32::MAX]);
+    references.extend([1, 0, 0, 0]);
+    for (index, payload) in [
+        (11, cps(&[0, 0, 0, 0, 3, 6, 9, 9, 9, 9, 9, 9, 9, u32::MAX])),
+        (33, clx.to_bytes()),
+        (46, references),
+        (47, cps(&[0, 5, 8, u32::MAX])),
+    ] {
+        u32_at(&mut word, 0x9a + index * 8, table.len() as u32);
+        u32_at(&mut word, 0x9e + index * 8, payload.len() as u32);
+        table.extend(payload);
+    }
+    container.set("WordDocument", word);
+    container.set("1Table", table);
+    let input = container.to_bytes().unwrap();
+    let WriterSource::Binary(mut source) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    let expected = [
+        wpsio::BinaryEndnote {
+            reference_cp: 0,
+            automatic: true,
+            body: 17..22,
+        },
+        wpsio::BinaryEndnote {
+            reference_cp: 3,
+            automatic: false,
+            body: 22..25,
+        },
+    ];
+    assert_eq!(source.document().read_binary_endnotes().unwrap(), expected);
+    assert_eq!(
+        source.document().read_binary_endnote_stories().unwrap(),
+        wpsio::BinaryEndnoteStories {
+            separator: Some(5..7),
+            continuation_separator: Some(8..10),
+            continuation_notice: Some(11..13),
+        }
+    );
+    assert!(
+        source
+            .document()
+            .read_binary_footnotes()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(source.to_bytes().unwrap().as_ref(), input);
+    assert!(source.replace_endnote_text(0, 2..3, "末").is_err());
+    assert!(source.replace_endnote_text(0, 1..6, "越界").is_err());
+    source.replace_endnote_text(0, 1..2, "末").unwrap();
+    let output = source.to_bytes().unwrap();
+    let reopened = wpsio::WpsDocument::from_bytes(&output).unwrap();
+    assert_eq!(reopened.read_binary_endnotes().unwrap(), expected);
+    assert_eq!(
+        reopened.text,
+        format!("\u{2}😀好\r{separators}{comment}\u{2}末😀\r标记\r\r\r")
+    );
+    for stream in ["1Table", "WpsCustomData", "ObjectPool/WordDocument"] {
+        assert_eq!(reopened.container.get(stream), container.get(stream));
+    }
+}
+
 fn footnote_test_page() -> wpsio::page_layout::PageSection {
     use wpsio::page_layout::{PageColumns, PageMargins};
     let input = fixture(cfb::Version::V3);
@@ -1191,6 +1289,135 @@ fn footnote_test_page() -> wpsio::page_layout::PageSection {
     };
     setup.columns = PageColumns::Equal { count: 1, space: 0 };
     setup
+}
+
+#[test]
+fn iterative_float_reflow_moves_anchors_with_the_body_and_stops_on_a_cycle() {
+    use std::num::NonZeroUsize;
+    use wpsio::float_layout::{
+        AnchorOffset, AnchorPosition, WrapInsets, WrapMode, WrapSide, wrap_line,
+    };
+    use wpsio::page_layout::{
+        BinaryFloatHost, BinaryFloatPlacement, FixedPageFloat, FloatReflowStop, MeasuredFloatPass,
+        MeasuredLine, MeasuredParagraph, MeasuredSection, PlannedBlockFlow, paginate,
+        reflow_binary_floats,
+    };
+    use wpsio::{BinaryAnchorStory, BinaryFloatingAnchor};
+
+    let mut setup = footnote_test_page();
+    let unit = 635;
+    setup.width *= unit;
+    setup.height *= unit;
+    let anchor = |shape_id| BinaryFloatingAnchor {
+        cp: shape_id,
+        story: BinaryAnchorStory::Main,
+        shape_id,
+        bounds_twips: (0, 0, 5, 4),
+        horizontal: AnchorPosition {
+            relative_from: "column".into(),
+            offset: AnchorOffset::Emu(0),
+        },
+        vertical: AnchorPosition {
+            relative_from: "line".into(),
+            offset: AnchorOffset::Emu(0),
+        },
+        anchor_locked: false,
+        mode: WrapMode::Square,
+        side: WrapSide::Both,
+        distances: WrapInsets::default(),
+        polygon: Vec::new(),
+        behind_text: false,
+        allow_overlap: false,
+        layout_in_cell: false,
+        stacking_order: None,
+    };
+    let left = anchor(1);
+    let following = anchor(2);
+    let mut fixed = anchor(3);
+    fixed.horizontal.offset = AnchorOffset::Emu(4 * unit);
+    let frame = setup.column_rectangles(true).unwrap()[0];
+    let fixed = fixed.place(frame, frame, true).unwrap();
+    let measure = |wraps: bool| {
+        let para = |height| MeasuredParagraph {
+            lines: vec![MeasuredLine {
+                height,
+                break_before: None,
+            }],
+            before: 0,
+            after: 0,
+            flow: Default::default(),
+        };
+        let paragraphs = [
+            para(if wraps { 20 * unit } else { 5 * unit }),
+            para(5 * unit),
+        ];
+        let pages = paginate(&[MeasuredSection {
+            setup: &setup,
+            paragraphs: &paragraphs,
+        }])
+        .unwrap();
+        MeasuredFloatPass {
+            body: PlannedBlockFlow {
+                pages,
+                table_rows: Vec::new(),
+            },
+            hosts: [0, 1]
+                .map(|block| {
+                    Some(BinaryFloatHost {
+                        section: 0,
+                        block,
+                        line: 0,
+                        character_x: None,
+                    })
+                })
+                .to_vec(),
+            fixed: vec![FixedPageFloat {
+                page: 0,
+                placed: fixed.clone(),
+                allow_overlap: false,
+            }],
+        }
+    };
+    let anchors = [&left, &following];
+    let limit = NonZeroUsize::new(6).unwrap();
+    let layout = reflow_binary_floats(&[&setup], &anchors, measure(false), limit, |pass| {
+        let available = wrap_line(0..setup.width, 4 * unit..5 * unit, &pass.page_objects[0]);
+        assert_eq!(available.len(), 1);
+        assert_eq!(available[0], 5 * unit..setup.width);
+        Ok(measure(true))
+    })
+    .unwrap();
+    assert_eq!((layout.stop, layout.passes), (FloatReflowStop::Stable, 3));
+    assert_eq!(
+        layout.layout.placements,
+        [
+            BinaryFloatPlacement::Placed { page: 0, object: 1 },
+            BinaryFloatPlacement::Placed { page: 1, object: 0 }
+        ]
+    );
+    assert_eq!(layout.layout.page_objects[0][1].object.top, 4 * unit);
+    assert_eq!(layout.layout.page_objects[1][0].object.top, 0);
+    assert_eq!(layout.layout.body.pages[1].lines[0].paragraph, 1);
+
+    let cycle = reflow_binary_floats(&[&setup], &anchors, measure(false), limit, |pass| {
+        Ok(measure(pass.body.pages.len() == 1))
+    })
+    .unwrap();
+    assert_eq!((cycle.stop, cycle.passes), (FloatReflowStop::Cycle, 3));
+    let limited = reflow_binary_floats(
+        &[&setup],
+        &anchors,
+        measure(false),
+        NonZeroUsize::MIN,
+        |_| {
+            panic!("the one-pass limit must not invoke remeasurement");
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (limited.stop, limited.passes),
+        (FloatReflowStop::PassLimit, 1)
+    );
 }
 
 #[test]

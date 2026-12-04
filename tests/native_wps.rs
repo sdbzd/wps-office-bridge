@@ -35,6 +35,13 @@ fn public_native_wps_layout_and_round_trip() {
         assert!(groups.iter().all(|group| anchors.contains(&group.anchor)));
         let notes = doc.read_binary_footnotes().unwrap();
         doc.read_binary_footnote_stories().unwrap();
+        let endnotes = doc.read_binary_endnotes().unwrap();
+        doc.read_binary_endnote_stories().unwrap();
+        assert!(
+            endnotes
+                .iter()
+                .all(|note| note.reference_cp < doc.fib.ccp_text)
+        );
         doc.read_binary_kinsoku().unwrap();
         assert!(
             notes
@@ -168,10 +175,80 @@ fn public_native_wps_layout_and_round_trip() {
                 let expected_x = placed.object.left as f64 + (18328. - 16132.) * scale_x;
                 assert!((nested.corners[0].0 - expected_x).abs() < 1e-6);
                 assert!((nested.corners[0].1 - placed.object.top as f64).abs() < 1e-6);
+                check_native_anchor_reflow(&sections[0].setup, &group.anchor);
             }
             _ => {}
         }
     }
+}
+
+fn check_native_anchor_reflow(
+    setup: &wpsio::page_layout::PageSection,
+    anchor: &wpsio::BinaryFloatingAnchor,
+) {
+    use std::num::NonZeroUsize;
+    use wpsio::page_layout::{
+        BinaryFloatHost, BinaryFloatPlacement, FloatReflowStop, MeasuredFloatPass, MeasuredLine,
+        MeasuredParagraph, MeasuredSection, PlannedBlockFlow, paginate, reflow_binary_floats,
+    };
+    let frame = setup.column_rectangles(true).unwrap()[0];
+    let capacity = frame.bottom - frame.top;
+    let measure = |wrapped| {
+        let paragraph = |height| MeasuredParagraph {
+            lines: vec![MeasuredLine {
+                height,
+                break_before: None,
+            }],
+            flow: Default::default(),
+            before: 0,
+            after: 0,
+        };
+        let paragraphs = [
+            paragraph(if wrapped { capacity } else { capacity / 100 }),
+            paragraph(capacity / 100),
+        ];
+        let pages = paginate(&[MeasuredSection {
+            setup,
+            paragraphs: &paragraphs,
+        }])
+        .unwrap();
+        MeasuredFloatPass {
+            body: PlannedBlockFlow {
+                pages,
+                table_rows: Vec::new(),
+            },
+            // The native anchor supplies geometry. The host and measurements
+            // are controlled here to reproduce a page change deterministically.
+            hosts: vec![Some(BinaryFloatHost {
+                section: 0,
+                block: 1,
+                line: 0,
+                character_x: None,
+            })],
+            fixed: Vec::new(),
+        }
+    };
+    let reflow = reflow_binary_floats(
+        &[setup],
+        &[anchor],
+        measure(false),
+        NonZeroUsize::new(4).unwrap(),
+        |pass| {
+            assert_eq!(pass.page_objects.iter().map(Vec::len).sum::<usize>(), 1);
+            Ok(measure(true))
+        },
+    )
+    .unwrap();
+    assert_eq!(reflow.stop, FloatReflowStop::Stable);
+    assert_eq!(
+        reflow.layout.placements,
+        [BinaryFloatPlacement::Placed { page: 1, object: 0 }]
+    );
+    assert!(reflow.layout.page_objects[0].is_empty());
+    assert_eq!(
+        reflow.layout.page_objects[1][0].object.top,
+        reflow.layout.body.pages[1].lines[0].rect.top + 695960
+    );
 }
 
 fn check_floating_table_pagination(

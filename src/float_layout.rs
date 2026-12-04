@@ -124,7 +124,18 @@ pub struct CollisionFloat {
 /// or has unrepresentable geometry, and does not block subsequent objects.
 #[must_use]
 pub fn resolve_float_collisions(objects: &[CollisionFloat]) -> Vec<Option<PlacedFloat>> {
+    resolve_float_collisions_around(objects, std::iter::empty())
+}
+
+pub(crate) fn resolve_float_collisions_around(
+    objects: &[CollisionFloat],
+    fixed: impl IntoIterator<Item = (EmuRect, bool)>,
+) -> Vec<Option<PlacedFloat>> {
     let mut accepted = BTreeMap::<(i64, usize), (EmuRect, bool)>::new();
+    for (index, (rect, allows_overlap)) in fixed.into_iter().enumerate() {
+        accepted.insert((rect.top, index), (rect, allows_overlap));
+    }
+    let first_movable = accepted.len();
     objects
         .iter()
         .enumerate()
@@ -153,7 +164,10 @@ pub fn resolve_float_collisions(objects: &[CollisionFloat]) -> Vec<Option<Placed
                 return None;
             }
             let placed = entry.placed.translate_down(top.checked_sub(rect.top)?)?;
-            accepted.insert((top, index), (placed.object, entry.allow_overlap));
+            accepted.insert(
+                (top, first_movable + index),
+                (placed.object, entry.allow_overlap),
+            );
             Some(placed)
         })
         .collect()

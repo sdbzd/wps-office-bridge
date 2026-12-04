@@ -24,10 +24,15 @@ use crate::{
 mod balance;
 mod floating_table;
 mod merged_cells;
+mod reflow;
 pub(crate) use balance::edit_column_balancing;
 pub use balance::paginate_balanced_columns;
 pub use floating_table::{FloatingTableFrame, PositionedFloatingTable};
 pub use merged_cells::PositionedVerticalMerge;
+pub use reflow::{
+    BinaryFloatHost, BinaryFloatPlacement, BinaryFloatReflow, FixedPageFloat, FloatReflowPass,
+    FloatReflowStop, MeasuredFloatPass, reflow_binary_floats,
+};
 
 /// Number of English Metric Units in a WordprocessingML twip.
 pub const EMU_PER_TWIP: i64 = 635;

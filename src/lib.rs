@@ -110,7 +110,9 @@ pub use binary_float::{
     PositionedGroupShape,
 };
 pub use binary_ruby::BinaryRubyAnnotation;
-pub use binary_footnotes::{BinaryFootnote, BinaryFootnoteStories};
+pub use binary_footnotes::{
+    BinaryEndnote, BinaryEndnoteStories, BinaryFootnote, BinaryFootnoteStories,
+};
 pub use formatting::{FormatRun, Formatting};
 pub use ooxml::OoxmlWriter;
 pub use ooxml_table::{OoxmlCell, OoxmlFloatingTable, OoxmlRow, OoxmlTable, TableCellAddress};
