@@ -211,7 +211,10 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   `resolve_float_collisions` 按传入顺序处理同一页的对象碰撞。在允许的纵向范围内
   下移后排对象，连同环绕轮廓与排除区一起移动。无法放置的对象由调用方重选页面。
   `FontStack::fit_wrapped_line` 可在移动后的对象周围重新测量并排列单个横排行带。
-  多页浮动表格拆分、组合图形变换及锚点随正文换页的整页联动仍需处理。
+  跨页浮动表格用 `FloatingTablePosition::paginate`，传入实测宽度、逐行测量带、
+  首锚点纵向基准和各页可用范围。续页从各自可用范围顶部开始，按页重算横向锚点，
+  空间充足时重复标题行。返回每页的源行及测量带、文字环绕范围和允许重叠标记。
+  组合图形变换，以及环绕推动正文导致锚点再次换页的整页联动仍需处理。
   [OOXML 浮动表格定位](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/4175e818-958f-4b4f-b6f7-17003f1721b5) ·
   [MS-DOC 表格属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/b39a6648-501c-4361-8366-4f042f579469)
 

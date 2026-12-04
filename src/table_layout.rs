@@ -195,13 +195,17 @@ impl FloatingTablePosition {
             height,
             odd_page,
         )?;
+        self.wrap_at(EmuRect {
+            left,
+            top,
+            right: left.checked_add(width)?,
+            bottom: top.checked_add(height)?,
+        })
+    }
+
+    pub(crate) fn wrap_at(&self, rect: EmuRect) -> Option<PlacedFloat> {
         PlacedFloat::from_geometry(
-            EmuRect {
-                left,
-                top,
-                right: left.checked_add(width)?,
-                bottom: top.checked_add(height)?,
-            },
+            rect,
             WrapMode::Square,
             WrapSide::Both,
             WrapInsets::default(),

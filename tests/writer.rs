@@ -1194,6 +1194,105 @@ fn footnote_test_page() -> wpsio::page_layout::PageSection {
 }
 
 #[test]
+fn floating_tables_reanchor_and_wrap_each_page_with_repeated_headers() {
+    use wpsio::FloatingTablePosition;
+    use wpsio::float_layout::{AnchorOffset, AnchorPosition, EmuRect, WrapInsets, wrap_line};
+    use wpsio::page_layout::{FloatingTableFrame, MeasuredTableRow};
+
+    let position = FloatingTablePosition {
+        horizontal: AnchorPosition {
+            relative_from: "margin".into(),
+            offset: AnchorOffset::Align("inside".into()),
+        },
+        vertical: AnchorPosition {
+            relative_from: "paragraph".into(),
+            offset: AnchorOffset::Emu(1),
+        },
+        distances: WrapInsets {
+            left: 1,
+            top: 2,
+            right: 3,
+            bottom: 2,
+        },
+        allow_overlap: false,
+    };
+    let body = EmuRect {
+        left: 10,
+        top: 0,
+        right: 90,
+        bottom: 10,
+    };
+    let frame = |available, odd_page| FloatingTableFrame {
+        available,
+        horizontal_reference: body,
+        odd_page,
+    };
+    let frames = [
+        frame(body, true),
+        frame(EmuRect { bottom: 1, ..body }, false),
+        frame(body, false),
+        frame(body, true),
+    ];
+    let rows = [
+        MeasuredTableRow {
+            bands: &[2],
+            repeat_header: true,
+            cannot_split: true,
+        },
+        MeasuredTableRow {
+            bands: &[2, 2, 2, 2],
+            repeat_header: false,
+            cannot_split: false,
+        },
+        MeasuredTableRow {
+            bands: &[4, 4],
+            repeat_header: false,
+            cannot_split: true,
+        },
+    ];
+    let first_ref = EmuRect { top: 3, ..body };
+    let plan = position.paginate(20, &rows, &frames, first_ref).unwrap();
+    assert_eq!(
+        plan.iter().map(|item| item.page).collect::<Vec<_>>(),
+        [0, 2, 3]
+    );
+    assert_eq!(
+        plan.iter()
+            .flat_map(|item| &item.rows)
+            .map(|row| (row.page, row.row, row.bands.clone(), row.repeated))
+            .collect::<Vec<_>>(),
+        [
+            (0, 0, 0..1, false),
+            (0, 1, 0..2, false),
+            (2, 0, 0..1, true),
+            (2, 1, 2..4, false),
+            (3, 0, 0..1, true),
+            (3, 2, 0..2, false),
+        ]
+    );
+    assert_eq!(
+        plan.iter()
+            .map(|item| (
+                item.wrap.object.left,
+                item.wrap.object.top,
+                item.wrap.object.bottom
+            ))
+            .collect::<Vec<_>>(),
+        [(10, 4, 10), (70, 0, 6), (10, 0, 10)]
+    );
+    assert_eq!(
+        wrap_line(0..100, 5..6, std::slice::from_ref(&plan[1].wrap)),
+        [0..69, 93..100]
+    );
+    assert!(plan.iter().all(|item| !item.allow_overlap));
+    assert!(
+        position
+            .paginate(20, &rows, &frames[..3], first_ref)
+            .is_err()
+    );
+}
+
+#[test]
 fn continuous_column_balancing_respects_widows_and_uses_only_the_section_tail() {
     use wpsio::page_layout::{
         MeasuredLine, MeasuredParagraph, MeasuredSection, PageColumns, SectionStart,

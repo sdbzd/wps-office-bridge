@@ -86,6 +86,7 @@ fn public_native_wps_layout_and_round_trip() {
                 let row = &tables[0].rows[0];
                 assert!(row.properties.floating_position().is_some());
                 assert_eq!(row.geometry().height, RowHeight::Exact(599));
+                check_floating_table_pagination(&tables[0], &sections[0].setup);
                 let cp = row.cp.end - 1;
                 let original_streams = doc.container.clone();
                 source
@@ -136,6 +137,53 @@ fn public_native_wps_layout_and_round_trip() {
             _ => {}
         }
     }
+}
+
+fn check_floating_table_pagination(
+    table: &wpsio::BinaryTable,
+    setup: &wpsio::page_layout::PageSection,
+) {
+    use wpsio::page_layout::{FloatingTableFrame, MeasuredTableRow};
+    let position = table.rows[0].properties.floating_position().unwrap();
+    let body = setup.column_rectangles(true).unwrap()[0];
+    let band = 3 * (body.bottom - body.top) / 4;
+    // Native anchors and row properties with bands chosen to force continuation.
+    let bands = [band, band];
+    let rows: Vec<_> = table
+        .rows
+        .iter()
+        .map(|row| MeasuredTableRow::from_binary(row, &bands))
+        .collect();
+    let frames: Vec<_> = (0..2 * rows.len() + 2)
+        .map(|page| {
+            let available = setup.column_rectangles(page % 2 == 0).unwrap()[0];
+            FloatingTableFrame {
+                available,
+                horizontal_reference: available,
+                odd_page: page % 2 == 0,
+            }
+        })
+        .collect();
+    let width = (body.right - body.left) / 2;
+    let plan = position.paginate(width, &rows, &frames, body).unwrap();
+    assert!(plan.len() > 1);
+    for item in &plan {
+        let frame = frames[item.page];
+        assert!(item.wrap.object.top >= frame.available.top);
+        assert!(item.wrap.object.bottom <= frame.available.bottom);
+        assert_eq!(item.wrap.object.right - item.wrap.object.left, width);
+        assert_eq!(item.allow_overlap, position.allow_overlap);
+    }
+    let actual_bands: Vec<_> = plan
+        .iter()
+        .flat_map(|item| &item.rows)
+        .filter(|row| !row.repeated)
+        .flat_map(|row| row.bands.clone().map(|band| (row.row, band)))
+        .collect();
+    let expected: Vec<_> = (0..rows.len())
+        .flat_map(|row| [(row, 0), (row, 1)])
+        .collect();
+    assert_eq!(actual_bands, expected);
 }
 
 fn check_vertical_merge_pagination(

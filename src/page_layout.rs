@@ -22,9 +22,11 @@ use crate::{
 };
 
 mod balance;
+mod floating_table;
 mod merged_cells;
 pub(crate) use balance::edit_column_balancing;
 pub use balance::paginate_balanced_columns;
+pub use floating_table::{FloatingTableFrame, PositionedFloatingTable};
 pub use merged_cells::PositionedVerticalMerge;
 
 /// Number of English Metric Units in a WordprocessingML twip.
@@ -936,7 +938,7 @@ fn paginate_flow<'a>(
                 MeasuredBlock::Table(rows) => cursor.table(
                     index,
                     block,
-                    section.setup,
+                    |cursor| cursor.advance(FlowBreak::Column, index, section.setup),
                     rows,
                     in_block(block),
                     &mut table_rows,
@@ -969,6 +971,7 @@ struct FlowCursor<'a> {
     band_top: Option<i64>,
     completed_column_bottom: Option<i64>,
     page_body: Option<EmuRect>,
+    floating_table_capacity: Option<i64>,
     next_number: i64,
     footnotes: FootnoteFlow<'a>,
 }
@@ -1028,14 +1031,29 @@ impl<'a> FlowCursor<'a> {
     }
 
     fn page(&mut self, index: usize, setup: &PageSection) -> Result<(), WpsError> {
+        let odd = self.pages.len().is_multiple_of(2);
+        self.open_page(
+            index,
+            (setup.width, setup.height),
+            setup.column_rectangles(odd)?,
+            setup.body_rectangle(odd)?,
+        )
+    }
+
+    fn open_page(
+        &mut self,
+        index: usize,
+        size: (i64, i64),
+        columns: Vec<EmuRect>,
+        body: EmuRect,
+    ) -> Result<(), WpsError> {
         if !self.pages.is_empty() {
             self.fill_footnotes();
             let frame = self.note_frame();
             self.footnotes.close_page(self.pages.len() - 1, frame);
         }
-        let odd = self.pages.len().is_multiple_of(2);
-        self.columns = setup.column_rectangles(odd)?;
-        self.page_body = Some(setup.body_rectangle(odd)?);
+        self.columns = columns;
+        self.page_body = Some(body);
         self.column = 0;
         self.band_top = None;
         self.completed_column_bottom = None;
@@ -1043,8 +1061,8 @@ impl<'a> FlowCursor<'a> {
         self.footnotes.new_page();
         self.pages.push(PlannedPage {
             section: index,
-            width: setup.width,
-            height: setup.height,
+            width: size.0,
+            height: size.1,
             number: self.next_number,
             lines: Vec::new(),
         });
@@ -1206,7 +1224,7 @@ impl<'a> FlowCursor<'a> {
         &mut self,
         section: usize,
         block: usize,
-        setup: &PageSection,
+        mut advance: impl FnMut(&mut Self) -> Result<(), WpsError>,
         rows: &[MeasuredTableRow<'_>],
         mut notes: &[AnchoredFootnote<'a>],
         output: &mut Vec<PositionedTableRow>,
@@ -1219,7 +1237,11 @@ impl<'a> FlowCursor<'a> {
         {
             return Err(invalid("invalid measured table bands"));
         }
-        let capacity = i128::from(self.capacity());
+        let floating = self.floating_table_capacity.is_some();
+        let capacity = i128::from(
+            self.floating_table_capacity
+                .unwrap_or_else(|| self.capacity()),
+        );
         let separator = self.footnotes.first_separator();
         let headers = rows.iter().take_while(|row| row.repeat_header).count();
         let header_height = rows[..headers]
@@ -1267,9 +1289,9 @@ impl<'a> FlowCursor<'a> {
                 };
             while start_height(separator).fresh(&self.footnotes) <= capacity
                 && !start_height(self.note_separator()).fits(self, self.remaining())
-                && (!self.at_top() || self.footnotes.reserved() > 0 || self.column > 0)
+                && (floating || !self.at_top() || self.footnotes.reserved() > 0 || self.column > 0)
             {
-                self.advance(FlowBreak::Column, section, setup)?;
+                advance(self)?;
             }
         }
 
@@ -1302,14 +1324,18 @@ impl<'a> FlowCursor<'a> {
                     minimum(cursor.note_separator()).fits(cursor, cursor.remaining())
                 };
                 if (!self.at_top() && (start > 0 || !fits(self) || oversized_kept_row))
-                    || ((self.footnotes.reserved() > 0 || (self.column > 0 && initial_notes > 0))
+                    || ((floating
+                        || self.footnotes.reserved() > 0
+                        || (self.column > 0 && initial_notes > 0))
                         && !fits(self))
                 {
-                    self.advance(FlowBreak::Column, section, setup)?;
-                    while (self.footnotes.reserved() > 0 || (self.column > 0 && initial_notes > 0))
+                    advance(self)?;
+                    while (floating
+                        || self.footnotes.reserved() > 0
+                        || (self.column > 0 && initial_notes > 0))
                         && !fits(self)
                     {
-                        self.advance(FlowBreak::Column, section, setup)?;
+                        advance(self)?;
                     }
                     if row >= headers
                         && minimum(self.note_separator())
