@@ -48,6 +48,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 需要局部编辑时，使用 `BinaryWriter::replace_text_range` 并传入 UTF-16 范围。支持的编辑需要保留原有结构，包括文本长度和控制字符。
 
+## GitHub 构建下载
+
+打开 [GitHub Actions 的 CI](https://github.com/sdbzd/wps-office-bridge/actions/workflows/ci.yml)，
+选择对应的 main 提交，构建成功后在 **Artifacts** 下载：
+
+- `wpsio-cargo-source`：已通过 Cargo 验包的源码，可按接入文档集成到 Wordcraft。
+- `wpsio-release-<系统>-<架构>`：各平台的优化 Rust 库和编译器信息，不是安装程序。
+
 ## 验证
 
 ```bash
