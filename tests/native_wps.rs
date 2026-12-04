@@ -568,6 +568,48 @@ fn check_multicolumn_footnotes(setup: &wpsio::page_layout::PageSection) {
         frames[0].top + height
     );
     assert_eq!(mixed.fixed_footnote_areas().len(), 1);
+    let by_column = paginate_continuous_blocks_with_footnotes(
+        &[
+            MeasuredBlockSection {
+                setup,
+                blocks: &first,
+            },
+            MeasuredBlockSection {
+                setup: &following,
+                blocks: &second,
+            },
+        ],
+        &[
+            AnchoredFootnote {
+                section: 0,
+                block: 0,
+                anchor: MeasuredFootnoteAnchor::ParagraphLine(0),
+                reference_cp: note.reference_cp - 1,
+                bands: &[unit],
+            },
+            AnchoredFootnote {
+                section: 1,
+                anchor: MeasuredFootnoteAnchor::TableBand { row: 0, band: 0 },
+                ..note
+            },
+        ],
+        decorations,
+        FootnoteLayout::ColumnBottom,
+    )
+    .unwrap();
+    assert_eq!(by_column.plan.body.pages.len(), 1);
+    let old_note = by_column.plan.footnotes[0].rect;
+    let new_note = by_column.plan.footnotes[1].rect;
+    assert_eq!(
+        (old_note.left, old_note.right),
+        (frames[0].left, frames[0].right)
+    );
+    assert_eq!(old_note.bottom, by_column.plan.body.table_rows[0].rect.top);
+    assert_eq!(
+        (new_note.left, new_note.right),
+        (frames[0].left, frames[1].right)
+    );
+    assert!(new_note.top > old_note.bottom);
 }
 
 fn check_continuous_columns(

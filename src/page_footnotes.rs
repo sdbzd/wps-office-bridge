@@ -16,7 +16,7 @@ pub(crate) struct FootnoteFlow<'a> {
     reserved: i64,
     fragments: Vec<(FootnoteArea, PositionedFootnoteFragment)>,
     notices: BTreeMap<FootnoteArea, PositionedFootnoteDecoration>,
-    text_bottoms: BTreeMap<FootnoteArea, i64>,
+    area_bottoms: BTreeMap<FootnoteArea, i64>,
     pending: VecDeque<PendingFootnote<'a>>,
     pending_height: i128,
 }
@@ -24,6 +24,7 @@ pub(crate) struct FootnoteFlow<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct FootnoteArea {
     pub(crate) page: usize,
+    pub(crate) band: usize,
     pub(crate) column: usize,
 }
 
@@ -173,22 +174,18 @@ impl<'a> FootnoteFlow<'a> {
     }
 
     pub(crate) fn close_area(&mut self, area: FootnoteArea, frame: EmuRect, text_end: i64) {
-        let notice = if self.has_pending() {
-            self.decorations.continuation_notice
-        } else {
-            0
-        };
+        let notice = self.continuation_notice_height();
         let bottom = if self.layout == FootnoteLayout::BeneathText && self.reserved > 0 {
             let bottom = text_end
                 .saturating_add(self.reserved)
                 .saturating_add(notice)
                 .min(frame.bottom);
-            self.text_bottoms.insert(area, bottom);
+            self.area_bottoms.insert(area, bottom);
             bottom
         } else {
             frame.bottom
         };
-        if notice > 0 {
+        if notice > 0 && self.reserved > 0 {
             self.notices.insert(
                 area,
                 PositionedFootnoteDecoration {
@@ -201,6 +198,26 @@ impl<'a> FootnoteFlow<'a> {
                     },
                 },
             );
+        }
+    }
+
+    pub(crate) fn continuation_notice_height(&self) -> i64 {
+        if self.has_pending() {
+            self.decorations.continuation_notice
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn end_column_band(&mut self, last: FootnoteArea, bottom: i64) {
+        for column in 0..=last.column {
+            let area = FootnoteArea { column, ..last };
+            self.area_bottoms.insert(area, bottom);
+            if let Some(notice) = self.notices.get_mut(&area) {
+                let height = notice.rect.bottom.saturating_sub(notice.rect.top);
+                notice.rect.top = bottom.saturating_sub(height);
+                notice.rect.bottom = bottom;
+            }
         }
     }
 
@@ -218,7 +235,7 @@ impl<'a> FootnoteFlow<'a> {
                     || {
                         self.notices.get(area).map_or_else(
                             || {
-                                self.text_bottoms
+                                self.area_bottoms
                                     .get(area)
                                     .copied()
                                     .unwrap_or(note.rect.bottom)

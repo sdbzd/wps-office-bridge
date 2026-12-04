@@ -951,9 +951,9 @@ pub fn paginate_blocks_with_footnote_layout(
 /// When the page size and body rectangle agree, a change of column geometry
 /// starts below the deepest occupied column on the same page, provided room
 /// remains after page-wide footnote reservations. Measure the blocks for
-/// their own section widths. Column-bottom notes use the standard section
-/// flow. The preceding section's existing line positions determine the band
-/// start.
+/// their own section widths. Column-bottom notes stay inside their original
+/// band. If a note still needs continuation at a width change, finish it in
+/// the old section's frames before starting the new section on another page.
 ///
 /// # Errors
 /// Returns an error for invalid measurements, note references or page geometry.
@@ -1077,6 +1077,7 @@ struct FlowCursor<'a> {
     column: usize,
     y: i64,
     band_top: Option<i64>,
+    note_band: usize,
     completed_column_bottom: Option<i64>,
     page_content_bottom: Option<i64>,
     page_body: Option<EmuRect>,
@@ -1114,27 +1115,14 @@ impl<'a> FlowCursor<'a> {
         if self.continuous_bands
             && setup.start == SectionStart::Continuous
             && same_page
-            && !self.footnotes.per_column()
             && previous.is_some_and(|previous| previous.text_direction == setup.text_direction)
             && self.page_body == Some(setup.body_rectangle(odd)?)
+            && self.start_continuous_band(setup, next_columns)
         {
-            let top = self.note_text_end();
-            let bottom = next_columns[0]
-                .bottom
-                .saturating_sub(self.footnotes.reserved())
-                .saturating_sub(self.footnotes.notice_space(0));
-            if top < bottom {
-                self.band_top = (top > next_columns[0].top).then_some(top);
-                self.completed_column_bottom = self.band_top;
-                self.columns = next_columns;
-                self.column = 0;
-                self.y = self.frame().top;
-                self.next_number = setup.page_number_start.unwrap_or(self.next_number);
-                return Ok(());
-            }
+            return Ok(());
         }
         if setup.start == SectionStart::NextColumn && same && self.column + 1 < self.columns.len() {
-            self.next_column()?;
+            self.next_column(index, setup)?;
             return Ok(());
         }
         if let Some(previous) = previous {
@@ -1164,6 +1152,48 @@ impl<'a> FlowCursor<'a> {
         self.page(index, setup)
     }
 
+    fn start_continuous_band(&mut self, setup: &PageSection, columns: Vec<EmuRect>) -> bool {
+        let per_column = self.footnotes.per_column();
+        let (top, bottom) = if per_column {
+            self.fill_footnotes();
+            if self.footnotes.has_pending() {
+                return false;
+            }
+            let end = self.column_note_end();
+            (
+                self.completed_column_bottom
+                    .map_or(end, |previous| previous.max(end)),
+                columns[0].bottom,
+            )
+        } else {
+            (
+                self.note_text_end(),
+                columns[0]
+                    .bottom
+                    .saturating_sub(self.footnotes.reserved())
+                    .saturating_sub(self.footnotes.notice_space(0)),
+            )
+        };
+        if top >= bottom {
+            return false;
+        }
+        if per_column {
+            let area = self.note_area();
+            let frame = self.note_frame();
+            self.footnotes.close_area(area, frame, self.y);
+            self.footnotes.end_column_band(area, top);
+            self.footnotes.new_area();
+            self.note_band += 1;
+        }
+        self.band_top = (top > columns[0].top).then_some(top);
+        self.completed_column_bottom = self.band_top;
+        self.columns = columns;
+        self.column = 0;
+        self.y = self.frame().top;
+        self.next_number = setup.page_number_start.unwrap_or(self.next_number);
+        true
+    }
+
     fn page(&mut self, index: usize, setup: &PageSection) -> Result<(), WpsError> {
         let odd = self.pages.len().is_multiple_of(2);
         self.open_page(
@@ -1188,6 +1218,7 @@ impl<'a> FlowCursor<'a> {
         self.page_body = Some(body);
         self.column = 0;
         self.band_top = None;
+        self.note_band = 0;
         self.completed_column_bottom = None;
         self.page_content_bottom = None;
         self.y = self.frame().top;
@@ -1262,33 +1293,52 @@ impl<'a> FlowCursor<'a> {
         setup: &PageSection,
     ) -> Result<(), WpsError> {
         if kind == FlowBreak::Column && self.column + 1 < self.columns.len() {
-            self.next_column()
+            self.next_column(index, setup)
         } else {
             self.page(index, setup)
         }
     }
 
-    fn next_column(&mut self) -> Result<(), WpsError> {
+    fn next_column(&mut self, index: usize, setup: &PageSection) -> Result<(), WpsError> {
         let per_column = self.footnotes.per_column();
         if per_column {
             self.close_note_area();
-            self.footnotes.new_area();
         }
+        let end = if per_column && self.continuous_bands {
+            self.column_note_end()
+        } else {
+            self.y
+        };
         self.completed_column_bottom = Some(
             self.completed_column_bottom
-                .map_or(self.y, |bottom| bottom.max(self.y)),
+                .map_or(end, |bottom| bottom.max(end)),
         );
         self.column += 1;
         self.y = self.frame().top;
         if per_column {
-            self.start_pending_notes()?;
+            self.footnotes.new_area();
+            if self.band_top.is_some() {
+                self.fill_footnotes();
+                if self.footnotes.has_pending() && self.footnotes.reserved() == 0 {
+                    return self.page(index, setup);
+                }
+            } else {
+                self.start_pending_notes()?;
+            }
         }
         Ok(())
+    }
+
+    fn column_note_end(&self) -> i64 {
+        self.y
+            .saturating_add(self.footnotes.reserved())
+            .saturating_add(self.footnotes.continuation_notice_height())
     }
 
     fn note_area(&self) -> FootnoteArea {
         FootnoteArea {
             page: self.pages.len() - 1,
+            band: self.note_band,
             column: if self.footnotes.per_column() {
                 self.column
             } else {

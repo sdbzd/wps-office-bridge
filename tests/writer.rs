@@ -1776,7 +1776,7 @@ fn continuous_column_changes_share_page_notes_and_move_rows_that_cannot_fit() {
             bands: &[1],
         },
     ];
-    let run = |height, layout| {
+    let run = |height, layout, first_bands: &[i64]| {
         let bands = [height];
         let row = [MeasuredTableRow {
             bands: &bands,
@@ -1794,9 +1794,16 @@ fn continuous_column_changes_share_page_notes_and_move_rows_that_cannot_fit() {
                 blocks: &second,
             },
         ];
+        let notes = [
+            AnchoredFootnote {
+                bands: first_bands,
+                ..notes[0]
+            },
+            notes[1],
+        ];
         paginate_continuous_blocks_with_footnotes(&sections, &notes, decorations, layout).unwrap()
     };
-    let shared = run(4, FootnoteLayout::PageBottom);
+    let shared = run(4, FootnoteLayout::PageBottom, &[2]);
     assert_eq!(shared.plan.body.pages.len(), 1);
     let row = &shared.plan.body.table_rows[0];
     assert_eq!(
@@ -1872,18 +1879,57 @@ fn continuous_column_changes_share_page_notes_and_move_rows_that_cannot_fit() {
     };
     assert_eq!(fragments[0].page, 1);
 
-    let moved = run(8, FootnoteLayout::PageBottom);
+    let moved = run(8, FootnoteLayout::PageBottom, &[2]);
     assert_eq!(moved.plan.body.pages.len(), 2);
     assert_eq!(moved.plan.body.table_rows[0].page, 1);
     assert_eq!(moved.plan.body.table_rows[0].rect.top, 0);
     assert_eq!(moved.plan.footnotes[1].page, 1);
     assert_eq!(
-        run(4, FootnoteLayout::BeneathText).decorations[0].rect.top,
+        run(4, FootnoteLayout::BeneathText, &[2]).decorations[0]
+            .rect
+            .top,
         14
     );
+    let by_column = run(4, FootnoteLayout::ColumnBottom, &[2]);
+    assert_eq!(by_column.plan.body.pages.len(), 1);
+    assert_eq!(by_column.plan.body.table_rows[0].rect.top, 13);
     assert_eq!(
-        run(4, FootnoteLayout::ColumnBottom).plan.body.pages.len(),
-        2
+        by_column
+            .plan
+            .footnotes
+            .iter()
+            .map(|note| (
+                note.reference_cp,
+                note.page,
+                note.rect.right,
+                note.rect.top,
+                note.rect.bottom
+            ))
+            .collect::<Vec<_>>(),
+        [(10, 0, 9, 11, 13), (20, 0, 20, 19, 20)]
+    );
+    assert_eq!(by_column.fixed_footnote_areas().len(), 2);
+    let continued = run(4, FootnoteLayout::ColumnBottom, &[2, 8]);
+    assert_eq!(continued.plan.body.pages.len(), 1);
+    assert_eq!(continued.plan.body.table_rows[0].rect.top, 13);
+    assert_eq!(continued.plan.footnotes[1].bands, 1..2);
+    assert_eq!(
+        (
+            continued.plan.footnotes[1].rect.left,
+            continued.plan.footnotes[1].rect.bottom
+        ),
+        (11, 13)
+    );
+
+    let deferred = run(4, FootnoteLayout::ColumnBottom, &[2, 11, 11]);
+    assert_eq!(deferred.plan.body.table_rows[0].page, 2);
+    assert_eq!(deferred.plan.footnotes[2].bands, 2..3);
+    assert_eq!(
+        (
+            deferred.plan.footnotes[2].page,
+            deferred.plan.footnotes[2].rect.right
+        ),
+        (1, 9)
     );
 }
 

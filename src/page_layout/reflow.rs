@@ -56,25 +56,28 @@ impl PlannedDecoratedFootnoteFlow {
     /// reserves this space, so these obstacles do not add text wrapping.
     #[must_use]
     pub fn fixed_footnote_areas(&self) -> Vec<FixedPageFloat> {
-        let mut areas = BTreeMap::<_, EmuRect>::new();
-        let rectangles = self
+        let mut rectangles: Vec<_> = self
             .plan
             .footnotes
             .iter()
             .map(|note| (note.page, note.rect))
-            .chain(self.decorations.iter().map(|item| (item.page, item.rect)));
+            .chain(self.decorations.iter().map(|item| (item.page, item.rect)))
+            .collect();
+        rectangles.sort_unstable_by_key(|&(page, rect)| (page, rect.left, rect.right, rect.top));
+        let mut areas: Vec<(usize, EmuRect)> = Vec::new();
         for (page, rect) in rectangles {
-            areas
-                .entry((page, rect.left, rect.right))
-                .and_modify(|area| {
-                    area.top = area.top.min(rect.top);
-                    area.bottom = area.bottom.max(rect.bottom);
-                })
-                .or_insert(rect);
+            if let Some((previous_page, area)) = areas.last_mut()
+                && (*previous_page, area.left, area.right) == (page, rect.left, rect.right)
+                && rect.top <= area.bottom
+            {
+                area.bottom = area.bottom.max(rect.bottom);
+            } else {
+                areas.push((page, rect));
+            }
         }
         areas
             .into_iter()
-            .filter_map(|((page, _, _), rect)| {
+            .filter_map(|(page, rect)| {
                 PlacedFloat::from_geometry(
                     rect,
                     WrapMode::None,
