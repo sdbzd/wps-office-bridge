@@ -989,6 +989,59 @@ fn binary_tables_repeat_leading_headers_between_columns_and_pages() {
             (2, 0, 4, 0..1, false),
         ]
     );
+    let merged_row = |mut row: wpsio::BinaryRow, span, origin: Option<usize>| {
+        row.cells.push(wpsio::BinaryCell {
+            text: 0..0,
+            mark: 0,
+            edges: Some((0, 100)),
+            flags: None,
+            columns: Some(0..1),
+            column_span: 1,
+            row_span: span,
+            merged_into: origin.map(|row| wpsio::TableCellAddress {
+                table: 0,
+                row,
+                cell: 0,
+            }),
+        });
+        row
+    };
+    let table = wpsio::BinaryTable {
+        cp: 0..5,
+        depth: 1,
+        parent: None,
+        grid_edges: vec![0, 100],
+        rows: vec![
+            merged_row(header.clone(), 2, None),
+            merged_row(header.clone(), 1, Some(0)),
+            merged_row(kept.clone(), 3, None),
+            merged_row(split.clone(), 1, Some(2)),
+            merged_row(header.clone(), 1, Some(2)),
+        ],
+    };
+    let merges = table.position_vertical_merges(&result, 0, 1).unwrap();
+    assert_eq!(
+        merges
+            .iter()
+            .map(|item| (
+                item.origin.0,
+                item.repeated,
+                item.row_fragments.clone(),
+                item.continues_from_previous,
+                item.continues_on_next
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (0, false, 0..2, false, false),
+            (2, false, 2..3, false, true),
+            (0, true, 3..5, false, false),
+            (2, false, 5..6, true, true),
+            (0, true, 6..8, false, false),
+            (2, false, 8..9, true, true),
+            (0, true, 9..11, false, false),
+            (2, false, 11..12, true, false),
+        ]
+    );
     assert!(
         result
             .table_rows

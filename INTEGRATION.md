@@ -192,8 +192,10 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   `MeasuredTableRow::from_binary` 读取原生 WPS 行的重复标题行及禁止跨页断行标记。
   调用方提供横跨各单元格、可断开的测量带高度，包含行高约束、留白和边框。
   输出标明源块、源行、测量带范围、页栏和是否重复的表头。连续首部标题行会在
-  有正文空间的续页或续栏重复。超高行按测量带拆分。嵌套表格和纵向合并需要在
-  单元格测量时确定合适的拆分带，浮动表格继续走独立定位接口。
+  有正文空间的续页或续栏重复。超高行按测量带拆分，浮动表格继续走独立定位接口。
+  对纵向合并单元格，用 `BinaryTable::position_vertical_merges` 从同一分页结果取得
+  各页各栏的可见上下边界、来源行片段、跨页续接标记及重复表头位置。调用方测量
+  单元格横向边界，并把合并单元格内容分配到测量带。
   [WPS 重复标题行和跨页断行](https://www.wps.cn/learning/course/detail/id/14381?sid=610)
 - `read_floating_anchors` 读取 DrawingML 和 VML 浮动对象。从
   `mc:AlternateContent` 选择可识别的绘图分支，内嵌图形由行测量处理。

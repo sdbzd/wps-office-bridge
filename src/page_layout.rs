@@ -22,8 +22,10 @@ use crate::{
 };
 
 mod balance;
+mod merged_cells;
 pub(crate) use balance::edit_column_balancing;
 pub use balance::paginate_balanced_columns;
+pub use merged_cells::PositionedVerticalMerge;
 
 /// Number of English Metric Units in a WordprocessingML twip.
 pub const EMU_PER_TWIP: i64 = 635;

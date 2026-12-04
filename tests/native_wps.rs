@@ -50,6 +50,7 @@ fn public_native_wps_layout_and_round_trip() {
                 assert_eq!(breaks.len(), 6);
                 let row = &tables[0].rows[0];
                 assert_eq!(row.cells[0].row_span, 11);
+                check_vertical_merge_pagination(&tables[0], &sections[0].setup);
                 assert_eq!(row.properties.cannot_split, Some(true));
                 let geometry = row.geometry();
                 assert_eq!(geometry.height, RowHeight::AtLeast(312));
@@ -135,6 +136,53 @@ fn public_native_wps_layout_and_round_trip() {
             _ => {}
         }
     }
+}
+
+fn check_vertical_merge_pagination(
+    table: &wpsio::BinaryTable,
+    setup: &wpsio::page_layout::PageSection,
+) {
+    use wpsio::page_layout::{
+        MeasuredBlock, MeasuredBlockSection, MeasuredTableRow, paginate_blocks,
+    };
+    let frame = setup.column_rectangles(true).unwrap()[0];
+    let band = [(frame.bottom - frame.top) / 4];
+    let rows: Vec<_> = table
+        .rows
+        .iter()
+        .map(|row| MeasuredTableRow::from_binary(row, &band))
+        .collect();
+    let blocks = [MeasuredBlock::Table(&rows)];
+    let plan = paginate_blocks(&[MeasuredBlockSection {
+        setup,
+        blocks: &blocks,
+    }])
+    .unwrap();
+    let merges = table.position_vertical_merges(&plan, 0, 0).unwrap();
+    let origin: Vec<_> = merges
+        .iter()
+        .filter(|item| item.origin == (0, 0) && !item.repeated)
+        .collect();
+    assert!(origin.len() >= 3);
+    assert!(!origin.first().unwrap().continues_from_previous);
+    assert!(!origin.last().unwrap().continues_on_next);
+    for pair in origin.windows(2) {
+        assert!(pair[0].continues_on_next && pair[1].continues_from_previous);
+        assert_ne!(
+            (pair[0].page, pair[0].column),
+            (pair[1].page, pair[1].column)
+        );
+    }
+    let actual_rows: Vec<_> = origin
+        .iter()
+        .flat_map(|item| {
+            let rows = &plan.table_rows[item.row_fragments.clone()];
+            assert_eq!(item.top, rows.first().unwrap().rect.top);
+            assert_eq!(item.bottom, rows.last().unwrap().rect.bottom);
+            rows.iter().map(|row| row.row)
+        })
+        .collect();
+    assert_eq!(actual_rows, (0..11).collect::<Vec<_>>());
 }
 
 fn check_multicolumn_footnotes(setup: &wpsio::page_layout::PageSection) {
