@@ -27,7 +27,7 @@ mod merged_cells;
 mod note_reflow;
 mod reflow;
 pub(crate) use balance::edit_column_balancing;
-pub use balance::paginate_balanced_columns;
+pub use balance::{BalancedColumnTail, balance_column_tail, paginate_balanced_columns};
 pub use floating_table::{FloatingTableFrame, PositionedFloatingTable};
 pub use merged_cells::PositionedVerticalMerge;
 use note_reflow::FootnoteReflowTrial;

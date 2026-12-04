@@ -537,7 +537,9 @@ fn check_continuous_columns(
     columns: &wpsio::page_layout::PageSection,
     next: &wpsio::page_layout::PageSection,
 ) {
-    use wpsio::page_layout::{MeasuredLine, MeasuredParagraph, MeasuredSection, SectionStart};
+    use wpsio::page_layout::{
+        ColumnWidth, MeasuredLine, MeasuredParagraph, MeasuredSection, PageColumns, SectionStart,
+    };
     assert_eq!(next.start, SectionStart::Continuous);
     let frames = columns.column_rectangles(true).unwrap();
     let frame = frames[0];
@@ -608,6 +610,40 @@ fn check_continuous_columns(
         [0, 0, 0, 1, 1, 1, 0]
     );
     assert_eq!(balanced[0].lines[6].rect.top, frame.top + 3 * height);
+
+    let mut unequal = columns.clone();
+    let width = frame.right - frame.left;
+    let delta = width / 3;
+    unequal.columns = PageColumns::Custom(vec![
+        ColumnWidth {
+            width: width - delta,
+            space_after: frames[1].left - frame.right,
+        },
+        ColumnWidth {
+            width: frames[1].right - frames[1].left + delta,
+            space_after: 0,
+        },
+    ]);
+    let mut narrow = paragraphs.clone();
+    for item in &mut narrow {
+        item.lines.push(item.lines[0]);
+    }
+    let measured = [&narrow[..], &paragraphs[..]];
+    assert!(
+        disabled
+            .document()
+            .balance_binary_column_tail(&unequal, true, frame.top, &measured)
+            .unwrap()
+            .is_none()
+    );
+    let tail = enabled
+        .document()
+        .balance_binary_column_tail(&unequal, true, frame.top, &measured)
+        .unwrap()
+        .unwrap();
+    assert_eq!(tail.bottom, frame.top + 4 * height);
+    assert_eq!(tail.lines.iter().filter(|line| line.column == 0).count(), 4);
+    assert_eq!(tail.lines.iter().filter(|line| line.column == 1).count(), 4);
 }
 
 fn check_measured_pagination(table: &wpsio::BinaryTable, source: &wpsio::page_layout::PageSection) {

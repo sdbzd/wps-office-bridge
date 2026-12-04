@@ -1723,6 +1723,77 @@ fn floating_tables_reanchor_and_wrap_each_page_with_repeated_headers() {
 }
 
 #[test]
+fn unequal_column_tail_uses_each_widths_line_measurements_and_keep_rules() {
+    use wpsio::page_layout::{
+        ColumnWidth, FlowBreak, MeasuredLine, MeasuredParagraph, PageColumns, balance_column_tail,
+    };
+    let mut setup = footnote_test_page();
+    setup.right_to_left = true;
+    setup.columns = PageColumns::Custom(vec![
+        ColumnWidth {
+            width: 6,
+            space_after: 2,
+        },
+        ColumnWidth {
+            width: 12,
+            space_after: 0,
+        },
+    ]);
+    let paragraph = |lines| MeasuredParagraph {
+        lines: vec![
+            MeasuredLine {
+                height: 2,
+                break_before: None
+            };
+            lines
+        ],
+        flow: Default::default(),
+        before: 0,
+        after: 0,
+    };
+    let mut narrow = vec![paragraph(3); 3];
+    let mut wide = vec![paragraph(1); 3];
+    let plan = balance_column_tail(&setup, true, 3, &[&narrow, &wide])
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.bottom, 9);
+    assert_eq!(
+        plan.lines
+            .iter()
+            .map(|line| (line.paragraph, line.column, line.rect.left, line.rect.right))
+            .collect::<Vec<_>>(),
+        [
+            (0, 0, 14, 20),
+            (0, 0, 14, 20),
+            (0, 0, 14, 20),
+            (1, 1, 0, 12),
+            (2, 1, 0, 12)
+        ]
+    );
+
+    narrow[0].flow.keep_with_next = true;
+    wide[0].flow.keep_with_next = true;
+    let kept = balance_column_tail(&setup, true, 3, &[&narrow, &wide])
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.bottom, 15);
+    assert_eq!(kept.lines[5].column, 0);
+    assert_eq!(kept.lines[6].column, 1);
+    assert!(
+        balance_column_tail(&setup, true, 10, &[&narrow, &wide])
+            .unwrap()
+            .is_none()
+    );
+    wide[2].lines[0].break_before = Some(FlowBreak::Column);
+    assert!(
+        balance_column_tail(&setup, true, 3, &[&narrow, &wide])
+            .unwrap()
+            .is_none()
+    );
+    assert!(balance_column_tail(&setup, true, 3, &[&narrow, &wide[..2]]).is_err());
+}
+
+#[test]
 fn continuous_column_balancing_respects_widows_and_uses_only_the_section_tail() {
     use wpsio::page_layout::{
         MeasuredLine, MeasuredParagraph, MeasuredSection, PageColumns, SectionStart,

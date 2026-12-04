@@ -20,7 +20,150 @@ pub fn paginate_balanced_columns(
     paginate_paragraphs(sections, true)
 }
 
+/// A balanced section tail measured separately at each column width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BalancedColumnTail {
+    /// The next continuous section can begin at this page coordinate.
+    pub bottom: i64,
+    /// Lines retain paragraph indices within the supplied tail. The section
+    /// index is zero and line indices refer to the selected column's measurement.
+    pub lines: Vec<PositionedLine>,
+}
+
+/// Balance an already identified section tail made of complete paragraphs.
+///
+/// Supply one measurement slice for each column, in reading order as
+/// returned by [`PageSection::column_rectangles`]. Each slice represents
+/// the same source paragraphs, wrapped at that column's actual width. This
+/// keeps each paragraph and its keep-with-next chain in a single column.
+/// Pass the top of the available band and the physical page parity.
+/// Returns no plan if explicit breaks are present or no partition fits.
+///
+/// # Errors
+/// Returns an error for invalid geometry, inconsistent input slices or
+/// nonpositive line heights.
+pub fn balance_column_tail(
+    setup: &PageSection,
+    odd_page: bool,
+    top: i64,
+    measurements: &[&[MeasuredParagraph]],
+) -> Result<Option<BalancedColumnTail>, WpsError> {
+    use super::invalid;
+
+    let columns = setup.column_rectangles(odd_page)?;
+    if measurements.len() != columns.len() || top < columns[0].top || top > columns[0].bottom {
+        return Err(invalid("invalid measured column tail geometry"));
+    }
+    let first = measurements[0];
+    let mut active = Vec::new();
+    let mut split = vec![true];
+    for (index, paragraph) in first.iter().enumerate() {
+        if !paragraph.lines.is_empty() {
+            active.push(index);
+            split.push(!paragraph.flow.keep_with_next);
+        }
+    }
+    if let Some(last) = split.last_mut() {
+        *last = true;
+    }
+    let mut heights = Vec::with_capacity(columns.len());
+    let mut explicit_break = false;
+    for slice in measurements {
+        if slice.len() != first.len() {
+            return Err(invalid(
+                "column tail measurements have different paragraph counts",
+            ));
+        }
+        let mut prefix = vec![0];
+        for (paragraph, source) in slice.iter().zip(first) {
+            if paragraph.flow != source.flow
+                || paragraph.lines.is_empty() != source.lines.is_empty()
+                || paragraph.before < 0
+                || paragraph.after < 0
+                || paragraph.lines.iter().any(|line| line.height <= 0)
+            {
+                return Err(invalid("invalid or inconsistent column tail paragraph"));
+            }
+            if paragraph.lines.is_empty() {
+                continue;
+            }
+            explicit_break |= paragraph.flow.break_before
+                || paragraph
+                    .lines
+                    .iter()
+                    .any(|line| line.break_before.is_some());
+            let height = paragraph
+                .lines
+                .iter()
+                .map(|line| i128::from(line.height))
+                .sum::<i128>()
+                + i128::from(paragraph.before)
+                + i128::from(paragraph.after);
+            prefix.push(prefix[prefix.len() - 1] + height);
+        }
+        heights.push(prefix);
+    }
+    if explicit_break || active.is_empty() {
+        return Ok(None);
+    }
+    let span = i128::from(columns[0].bottom) - i128::from(top);
+    let needs_pair = vec![false; split.len()];
+    let Some((height, cuts)) = smallest_fit(span, |height| {
+        find_cuts(height, columns.len(), &split, &needs_pair, |column| {
+            &heights[column]
+        })
+    }) else {
+        return Ok(None);
+    };
+
+    let mut lines = Vec::new();
+    for (column, pair) in cuts.windows(2).enumerate() {
+        let mut y = top;
+        for &index in &active[pair[0]..pair[1]] {
+            let paragraph = &measurements[column][index];
+            y += paragraph.before;
+            for (line, measured) in paragraph.lines.iter().enumerate() {
+                let bottom = y + measured.height;
+                lines.push(PositionedLine {
+                    section: 0,
+                    paragraph: index,
+                    line,
+                    column,
+                    rect: EmuRect {
+                        top: y,
+                        bottom,
+                        ..columns[column]
+                    },
+                });
+                y = bottom;
+            }
+            y += paragraph.after;
+        }
+    }
+    let bottom = i64::try_from(i128::from(top) + height)
+        .map_err(|_| invalid("balanced column height overflow"))?;
+    Ok(Some(BalancedColumnTail { bottom, lines }))
+}
+
 impl WpsDocument {
+    /// Balance separately measured columns if the binary document enables
+    /// balancing. See [`balance_column_tail`] for the measured tail format.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable document options or invalid measurements.
+    pub fn balance_binary_column_tail(
+        &self,
+        setup: &PageSection,
+        odd_page: bool,
+        top: i64,
+        measurements: &[&[MeasuredParagraph]],
+    ) -> Result<Option<BalancedColumnTail>, WpsError> {
+        if !self.read_binary_column_balancing()? {
+            return Ok(None);
+        }
+        balance_column_tail(setup, odd_page, top, measurements)
+    }
+
     /// Paginate measured binary Writer paragraphs using the document's
     /// continuous-section column balancing setting.
     ///
@@ -202,55 +345,11 @@ impl Balance {
     // Find the smallest feasible common height. At each height, enumerate
     // reachable cut positions for each number of columns in reading order.
     fn fit(&self, capacity: i128, columns: usize) -> Option<(i128, Vec<usize>)> {
-        self.cuts(capacity, columns)?;
-        let mut high = capacity;
-        let mut low = 1;
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if self.cuts(middle, columns).is_some() {
-                high = middle;
-            } else {
-                low = middle + 1;
-            }
-        }
-        Some((low, self.cuts(low, columns)?))
-    }
-
-    fn cuts(&self, height: i128, columns: usize) -> Option<Vec<usize>> {
-        let end = self.heights.len() - 1;
-        let mut layers = vec![vec![0]];
-        let mut fit = None;
-        for count in 1..=columns.min(end) {
-            let last = &layers[count - 1];
-            let reachable = (count..=end)
-                .filter(|&cut| self.split[cut] && self.predecessor(last, cut, height).is_some())
-                .collect::<Vec<_>>();
-            if reachable.is_empty() {
-                break;
-            }
-            if reachable.last() == Some(&end) {
-                fit = Some(count);
-            }
-            layers.push(reachable);
-        }
-        let mut cuts = vec![end];
-        let mut cut = end;
-        for count in (0..fit?).rev() {
-            cut = self.predecessor(&layers[count], cut, height)?;
-            cuts.push(cut);
-        }
-        cuts.reverse();
-        Some(cuts)
-    }
-
-    fn predecessor(&self, starts: &[usize], cut: usize, height: i128) -> Option<usize> {
-        let exclusive = cut - usize::from(self.needs_pair[cut]);
-        let start = *starts.get(
-            starts
-                .partition_point(|&start| start < exclusive)
-                .checked_sub(1)?,
-        )?;
-        (self.heights[cut] - self.heights[start] <= height).then_some(start)
+        smallest_fit(capacity, |height| {
+            find_cuts(height, columns, &self.split, &self.needs_pair, |_| {
+                &self.heights
+            })
+        })
     }
 
     fn position(
@@ -278,6 +377,66 @@ impl Balance {
             }
         }
     }
+}
+
+fn smallest_fit(
+    capacity: i128,
+    cuts: impl Fn(i128) -> Option<Vec<usize>>,
+) -> Option<(i128, Vec<usize>)> {
+    cuts(capacity)?;
+    let mut high = capacity;
+    let mut low = 1;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if cuts(middle).is_some() {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    Some((low, cuts(low)?))
+}
+
+fn find_cuts<'a>(
+    height: i128,
+    columns: usize,
+    split: &[bool],
+    needs_pair: &[bool],
+    prefix: impl Fn(usize) -> &'a [i128],
+) -> Option<Vec<usize>> {
+    let end = split.len() - 1;
+    let predecessor = |column, starts: &[usize], cut: usize| {
+        let exclusive = cut - usize::from(needs_pair[cut]);
+        let start = *starts.get(
+            starts
+                .partition_point(|&start| start < exclusive)
+                .checked_sub(1)?,
+        )?;
+        let heights = prefix(column);
+        (heights[cut] - heights[start] <= height).then_some(start)
+    };
+    let mut layers = vec![vec![0]];
+    let mut fit = None;
+    for column in 0..columns.min(end) {
+        let reachable = (column + 1..=end)
+            .filter(|&cut| split[cut] && predecessor(column, &layers[column], cut).is_some())
+            .collect::<Vec<_>>();
+        if reachable.is_empty() {
+            break;
+        }
+        if reachable.last() == Some(&end) {
+            fit = Some(column + 1);
+        }
+        layers.push(reachable);
+    }
+    let mut cuts = vec![end];
+    let mut cut = end;
+    for column in (0..fit?).rev() {
+        cut = predecessor(column, &layers[column], cut)?;
+        cuts.push(cut);
+    }
+    cuts.reverse();
+    Some(cuts)
 }
 
 fn spacing(item: &MeasuredParagraph, line: usize) -> (i64, i64) {
