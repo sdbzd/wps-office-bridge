@@ -525,7 +525,7 @@ fn contour_intervals(points: &[(i64, i64)], band: Range<i64>) -> Vec<Range<i64>>
             edges.push((x(middle), x(low), x(high)));
         }
         edges.sort_by(|a, b| a.0.total_cmp(&b.0));
-        intervals.extend(edges.chunks_exact(2).map(|pair| {
+        intervals.extend(edges.as_chunks::<2>().0.iter().map(|pair| {
             let left = pair[0].1.min(pair[0].2).floor() as i64;
             let right = pair[1].1.max(pair[1].2).ceil() as i64;
             left..right

@@ -468,7 +468,7 @@ fn read_shape(
             0xf00b | 0xf121 | 0xf122 => {
                 let count = usize::from(child.version_instance >> 4);
                 let properties = child.bytes.get(..count * 6).ok_or_else(truncated_art)?;
-                for prop in properties.chunks_exact(6) {
+                for prop in properties.as_chunks::<6>().0 {
                     if le16(prop) == 4 {
                         rotation = le32(&prop[2..]) as i32;
                     }

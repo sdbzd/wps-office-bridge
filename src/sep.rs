@@ -62,7 +62,7 @@ pub(crate) fn section_offsets(plc: &[u8]) -> Result<Vec<(Range<u32>, u32)>, WpsE
         return Err(WpsFormatError::Truncated("PlcfSed".into()).into());
     };
     let (cps, seds) = plc.split_at((entries / (4 + SED_SIZE) + 1) * 4);
-    seds.chunks_exact(SED_SIZE)
+    seds.as_chunks::<SED_SIZE>().0.iter()
         .enumerate()
         .map(|(index, sed)| {
             let start = read_u32(cps, index * 4, "PlcfSed CP")?;

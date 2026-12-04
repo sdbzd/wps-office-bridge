@@ -77,7 +77,7 @@ fn indexed_bookmarks(
     names
         .into_iter()
         .zip(starts)
-        .zip(records.chunks_exact(4))
+        .zip(records.as_chunks::<4>().0)
         .map(|((name, cp_start), record)| {
             let index = usize::from(read_u16(record, 0)?);
             let seen = used
