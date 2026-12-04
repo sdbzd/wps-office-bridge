@@ -193,7 +193,9 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   段内跨栏用 `WpsDocument::balance_binary_source_column_tail`。测量回调接收段落索引、
   当前 UTF-16 后缀和栏宽，返回下一条可排的行。换栏时从已消费的 CP 续排，按目标栏宽
   重断行。输出保留各行的源 CP 范围，遵守段中不分页、与下段同页和孤行控制。
-  手动换栏符、表格或脚注的混合节尾仍走各自的分页路径。
+  含表格和页底脚注的连续分节可用 `paginate_continuous_blocks_with_footnotes`。
+  版心和纸张尺寸一致时，新栏区接在前段最低位置下方，脚注共用整页预留区。
+  保持整行的表格放不进余下区域时会移到下一页。混合节尾的分栏平衡仍待实现。
 - `page_layout::paginate_blocks` 在同一版心内按源顺序排段落和行内表格。
   `MeasuredTableRow::from_binary` 读取原生 WPS 行的重复标题行及禁止跨页断行标记。
   调用方提供横跨各单元格、可断开的测量带高度，包含行高约束、留白和边框。
@@ -231,7 +233,8 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   `AnchoredFloatingTable` 传入原生定位、实测表宽和行测量带，并在每轮映射前置段落。
   分页器在宿主换页后重算表格片段、重复表头和环绕范围，必要时增加仅含续表的页。
   固定页对象可用 `FixedPageFloat` 输入。浮动表格按传入顺序避让固定对象及前面的表格，
-  然后参与正文图形避让。页眉页脚对象的逐页锚定待实现。
+  然后参与正文图形避让。可用 `fixed_footnote_areas` 把脚注正文和分隔符所占区域作为
+  固定障碍传入，每次重排更新障碍；页眉页脚对象的逐页锚定待实现。
   [OfficeArt 形状容器](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-odraw/16194cb9-b4b0-476c-9678-a6ac1f06b034)
   [OOXML 浮动表格定位](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/4175e818-958f-4b4f-b6f7-17003f1721b5) ·
   [MS-DOC 表格属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/b39a6648-501c-4361-8366-4f042f579469)
@@ -362,7 +365,8 @@ WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- 
 2. **整页环绕和锚点重排**。正文浮动图形与跨页浮动表格已支持随宿主换页、页内避让
    和收敛检测。待补页眉页脚对象逐页定位和 WPS 桌面逐页对照。
 3. **脚注及栏尾版式**。逐栏脚注、跨栏续注、紧随正文脚注及整页页底脚注回排已接入。
-   异宽正文支持段落之间和段内跨栏重断行。待补脚注、表格、浮动对象共同参与的连续分节。
+   异宽正文支持段落之间和段内跨栏重断行。同页连续分节可混排脚注和行内表格，脚注区
+   可参与浮动对象避让。待补混合节尾平衡及逐栏脚注的同页异宽分节。
 4. **复杂文字和段落版式**。补齐完整竖排页面、首字下沉、带圈字符、公文及文档网格，
    核验混合脚本、替换字体、厂商编号、图片项目符号和标题跨页。
 5. **表格与页眉页脚的结构写入**。原生插删行列、合并拆分、嵌套和自动列宽；

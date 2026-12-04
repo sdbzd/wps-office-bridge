@@ -34,7 +34,7 @@ pub fn paginate_blocks_with_page_footnote_reflow(
     let attempt = |floors: &BTreeMap<usize, i64>| {
         let trial = FootnoteReflowTrial::new(floors);
         let flow = FootnoteFlow::new(decorations, FootnoteLayout::PageBottom)?;
-        let plan = paginate_flow(sections, &by_block, flow, Some(&trial))?;
+        let plan = paginate_flow(sections, &by_block, flow, Some(&trial), false)?;
         Ok::<_, WpsError>((plan, trial.proposals.into_inner()))
     };
     let mut floors = BTreeMap::new();

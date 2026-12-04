@@ -422,9 +422,10 @@ fn check_multicolumn_footnotes(setup: &wpsio::page_layout::PageSection) {
     use wpsio::page_layout::{
         AnchoredFootnote, FlowBreak, FootnoteDecorationHeights, FootnoteLayout, MeasuredBlock,
         MeasuredBlockSection, MeasuredFootnote, MeasuredFootnoteAnchor, MeasuredLine,
-        MeasuredParagraph, paginate_blocks_with_footnote_decorations,
-        paginate_blocks_with_footnote_layout, paginate_blocks_with_footnotes,
-        paginate_blocks_with_page_footnote_reflow,
+        MeasuredParagraph, MeasuredTableRow, PageColumns, SectionStart,
+        paginate_blocks_with_footnote_decorations, paginate_blocks_with_footnote_layout,
+        paginate_blocks_with_footnotes, paginate_blocks_with_page_footnote_reflow,
+        paginate_continuous_blocks_with_footnotes,
     };
     let frames = setup.column_rectangles(true).unwrap();
     let height = (frames[0].bottom - frames[0].top) / 5;
@@ -530,6 +531,43 @@ fn check_multicolumn_footnotes(setup: &wpsio::page_layout::PageSection) {
             .collect::<Vec<_>>(),
         [0, 0, 1, 1, 1]
     );
+    let mut following = setup.clone();
+    following.start = SectionStart::Continuous;
+    following.columns = PageColumns::Equal { count: 1, space: 0 };
+    let row_bands = [height];
+    let rows = [MeasuredTableRow {
+        bands: &row_bands,
+        repeat_header: false,
+        cannot_split: true,
+    }];
+    let first = [MeasuredBlock::Paragraph(&paragraph)];
+    let second = [MeasuredBlock::Table(&rows)];
+    let mixed = paginate_continuous_blocks_with_footnotes(
+        &[
+            MeasuredBlockSection {
+                setup,
+                blocks: &first,
+            },
+            MeasuredBlockSection {
+                setup: &following,
+                blocks: &second,
+            },
+        ],
+        &[AnchoredFootnote {
+            section: 1,
+            anchor: MeasuredFootnoteAnchor::TableBand { row: 0, band: 0 },
+            ..note
+        }],
+        decorations,
+        FootnoteLayout::PageBottom,
+    )
+    .unwrap();
+    assert_eq!(mixed.plan.body.pages.len(), 1);
+    assert_eq!(
+        mixed.plan.body.table_rows[0].rect.top,
+        frames[0].top + height
+    );
+    assert_eq!(mixed.fixed_footnote_areas().len(), 1);
 }
 
 fn check_continuous_columns(

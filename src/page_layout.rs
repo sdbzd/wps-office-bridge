@@ -803,8 +803,14 @@ fn paginate_paragraphs(
 pub fn paginate_blocks(
     sections: &[MeasuredBlockSection<'_>],
 ) -> Result<PlannedBlockFlow, WpsError> {
-    paginate_flow(sections, &BTreeMap::new(), FootnoteFlow::default(), None)
-        .map(|layout| layout.plan.body)
+    paginate_flow(
+        sections,
+        &BTreeMap::new(),
+        FootnoteFlow::default(),
+        None,
+        false,
+    )
+    .map(|layout| layout.plan.body)
 }
 
 /// Reserve page-bottom space for measured notes and keep each note on the
@@ -937,7 +943,29 @@ pub fn paginate_blocks_with_footnote_layout(
 ) -> Result<PlannedDecoratedFootnoteFlow, WpsError> {
     let flow = FootnoteFlow::new(decorations, layout)?;
     let by_block = index_footnotes(sections, notes)?;
-    paginate_flow(sections, &by_block, flow, None)
+    paginate_flow(sections, &by_block, flow, None, false)
+}
+
+/// Paginate paragraphs, tables and notes across continuous sections.
+///
+/// When the page size and body rectangle agree, a change of column geometry
+/// starts below the deepest occupied column on the same page, provided room
+/// remains after page-wide footnote reservations. Measure the blocks for
+/// their own section widths. Column-bottom notes use the standard section
+/// flow. The preceding section's existing line positions determine the band
+/// start.
+///
+/// # Errors
+/// Returns an error for invalid measurements, note references or page geometry.
+pub fn paginate_continuous_blocks_with_footnotes(
+    sections: &[MeasuredBlockSection<'_>],
+    notes: &[AnchoredFootnote<'_>],
+    decorations: FootnoteDecorationHeights,
+    layout: FootnoteLayout,
+) -> Result<PlannedDecoratedFootnoteFlow, WpsError> {
+    let flow = FootnoteFlow::new(decorations, layout)?;
+    let by_block = index_footnotes(sections, notes)?;
+    paginate_flow(sections, &by_block, flow, None, true)
 }
 
 fn index_footnotes<'a>(
@@ -983,10 +1011,12 @@ fn paginate_flow<'a>(
     notes: &BTreeMap<(usize, usize), Vec<AnchoredFootnote<'a>>>,
     footnotes: FootnoteFlow<'a>,
     footnote_reflow: Option<&'a FootnoteReflowTrial<'a>>,
+    continuous_bands: bool,
 ) -> Result<PlannedDecoratedFootnoteFlow, WpsError> {
     let mut cursor = FlowCursor {
         footnotes,
         footnote_reflow,
+        continuous_bands,
         ..FlowCursor::default()
     };
     let mut table_rows = Vec::new();
@@ -1054,6 +1084,7 @@ struct FlowCursor<'a> {
     next_number: i64,
     footnotes: FootnoteFlow<'a>,
     footnote_reflow: Option<&'a FootnoteReflowTrial<'a>>,
+    continuous_bands: bool,
 }
 
 impl<'a> FlowCursor<'a> {
@@ -1068,16 +1099,39 @@ impl<'a> FlowCursor<'a> {
             return self.page(index, setup);
         }
         let odd = !self.pages.len().is_multiple_of(2);
-        let same = self.columns == setup.column_rectangles(odd)?
-            && self
-                .pages
-                .last()
-                .is_some_and(|page| page.width == setup.width && page.height == setup.height);
+        let next_columns = setup.column_rectangles(odd)?;
+        let same_page = self
+            .pages
+            .last()
+            .is_some_and(|page| page.width == setup.width && page.height == setup.height);
+        let same = same_page && self.columns == next_columns;
         if setup.start == SectionStart::Continuous && same {
             if let Some(number) = setup.page_number_start {
                 self.next_number = number;
             }
             return Ok(());
+        }
+        if self.continuous_bands
+            && setup.start == SectionStart::Continuous
+            && same_page
+            && !self.footnotes.per_column()
+            && previous.is_some_and(|previous| previous.text_direction == setup.text_direction)
+            && self.page_body == Some(setup.body_rectangle(odd)?)
+        {
+            let top = self.note_text_end();
+            let bottom = next_columns[0]
+                .bottom
+                .saturating_sub(self.footnotes.reserved())
+                .saturating_sub(self.footnotes.notice_space(0));
+            if top < bottom {
+                self.band_top = (top > next_columns[0].top).then_some(top);
+                self.completed_column_bottom = self.band_top;
+                self.columns = next_columns;
+                self.column = 0;
+                self.y = self.frame().top;
+                self.next_number = setup.page_number_start.unwrap_or(self.next_number);
+                return Ok(());
+            }
         }
         if setup.start == SectionStart::NextColumn && same && self.column + 1 < self.columns.len() {
             self.next_column()?;
@@ -1244,7 +1298,7 @@ impl<'a> FlowCursor<'a> {
     }
 
     fn note_frame(&self) -> EmuRect {
-        if self.columns.len() > 1 && !self.footnotes.per_column() {
+        if (self.columns.len() > 1 || self.continuous_bands) && !self.footnotes.per_column() {
             self.page_body.unwrap_or_else(|| self.frame())
         } else {
             self.frame()
@@ -1388,9 +1442,11 @@ impl<'a> FlowCursor<'a> {
             return Err(invalid("invalid measured table bands"));
         }
         let floating = self.floating_table_capacity.is_some();
+        // A table can move from a shortened section band onto a full page.
+        let nominal = self.columns[self.column];
         let capacity = i128::from(
             self.floating_table_capacity
-                .unwrap_or_else(|| self.capacity()),
+                .unwrap_or_else(|| nominal.bottom.saturating_sub(nominal.top)),
         );
         let separator = self.footnotes.first_separator();
         let headers = rows.iter().take_while(|row| row.repeat_header).count();
@@ -1443,6 +1499,7 @@ impl<'a> FlowCursor<'a> {
                     || !self.at_top()
                     || self.footnotes.reserved() > 0
                     || self.column > 0
+                    || self.band_top.is_some()
                     || self.extra_body_reservation() > 0)
             {
                 advance(self)?;
@@ -1479,6 +1536,7 @@ impl<'a> FlowCursor<'a> {
                 };
                 let can_wait_on_empty_column = |cursor: &Self| {
                     floating
+                        || cursor.band_top.is_some()
                         || cursor.footnotes.reserved() > 0
                         || (cursor.column > 0 && initial_notes > 0)
                         || (keep && row_fits && cursor.extra_body_reservation() > 0)

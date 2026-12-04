@@ -3,10 +3,16 @@ use std::{
     num::NonZeroUsize,
 };
 
-use crate::float_layout::{CollisionFloat, EmuRect, PlacedFloat, resolve_float_collisions_around};
+use crate::float_layout::{
+    CollisionFloat, EmuRect, PlacedFloat, WrapInsets, WrapMode, WrapSide,
+    resolve_float_collisions_around,
+};
 use crate::{BinaryAnchorStory, BinaryFloatingAnchor, WpsError};
 
-use super::{PageSection, PlannedBlockFlow, PlannedPage, PositionedLine, invalid};
+use super::{
+    PageSection, PlannedBlockFlow, PlannedDecoratedFootnoteFlow, PlannedPage, PositionedLine,
+    invalid,
+};
 
 mod tables;
 pub use tables::{
@@ -42,6 +48,49 @@ pub struct FixedPageFloat {
     pub page: usize,
     pub placed: PlacedFloat,
     pub allow_overlap: bool,
+}
+
+impl PlannedDecoratedFootnoteFlow {
+    /// Footnote areas as fixed collision obstacles for shape and table reflow.
+    /// Pass these through [`MeasuredFloatPass::fixed`]. The body plan already
+    /// reserves this space, so these obstacles do not add text wrapping.
+    #[must_use]
+    pub fn fixed_footnote_areas(&self) -> Vec<FixedPageFloat> {
+        let mut areas = BTreeMap::<_, EmuRect>::new();
+        let rectangles = self
+            .plan
+            .footnotes
+            .iter()
+            .map(|note| (note.page, note.rect))
+            .chain(self.decorations.iter().map(|item| (item.page, item.rect)));
+        for (page, rect) in rectangles {
+            areas
+                .entry((page, rect.left, rect.right))
+                .and_modify(|area| {
+                    area.top = area.top.min(rect.top);
+                    area.bottom = area.bottom.max(rect.bottom);
+                })
+                .or_insert(rect);
+        }
+        areas
+            .into_iter()
+            .filter_map(|((page, _, _), rect)| {
+                PlacedFloat::from_geometry(
+                    rect,
+                    WrapMode::None,
+                    WrapSide::Both,
+                    WrapInsets::default(),
+                    WrapInsets::default(),
+                    &[],
+                )
+                .map(|placed| FixedPageFloat {
+                    page,
+                    placed,
+                    allow_overlap: false,
+                })
+            })
+            .collect()
+    }
 }
 
 /// Status of one anchor, in source input order.

@@ -1723,6 +1723,171 @@ fn floating_tables_reanchor_and_wrap_each_page_with_repeated_headers() {
 }
 
 #[test]
+fn continuous_column_changes_share_page_notes_and_move_rows_that_cannot_fit() {
+    use std::num::NonZeroUsize;
+    use wpsio::FloatingTablePosition;
+    use wpsio::float_layout::{AnchorOffset, AnchorPosition, WrapInsets};
+    use wpsio::page_layout::{
+        AnchoredFloatingTable, BinaryFloatHost, FloatingTablePlacement, MeasuredFloatPass,
+        MeasuredTableReflowPass, reflow_binary_tables,
+    };
+    use wpsio::page_layout::{
+        AnchoredFootnote, FlowBreak, FootnoteDecorationHeights, FootnoteLayout, MeasuredBlock,
+        MeasuredBlockSection, MeasuredFootnoteAnchor, MeasuredLine, MeasuredParagraph,
+        MeasuredTableRow, PageColumns, SectionStart, paginate_continuous_blocks_with_footnotes,
+    };
+    let mut columns = footnote_test_page();
+    columns.columns = PageColumns::Equal { count: 2, space: 2 };
+    let mut following = footnote_test_page();
+    following.start = SectionStart::Continuous;
+    let paragraph = MeasuredParagraph {
+        lines: vec![
+            MeasuredLine {
+                height: 10,
+                break_before: None,
+            },
+            MeasuredLine {
+                height: 3,
+                break_before: Some(FlowBreak::Column),
+            },
+        ],
+        flow: Default::default(),
+        before: 0,
+        after: 0,
+    };
+    let first = [MeasuredBlock::Paragraph(&paragraph)];
+    let decorations = FootnoteDecorationHeights {
+        separator: 1,
+        ..FootnoteDecorationHeights::default()
+    };
+    let notes = [
+        AnchoredFootnote {
+            section: 0,
+            block: 0,
+            anchor: MeasuredFootnoteAnchor::ParagraphLine(0),
+            reference_cp: 10,
+            bands: &[2],
+        },
+        AnchoredFootnote {
+            section: 1,
+            block: 0,
+            anchor: MeasuredFootnoteAnchor::TableBand { row: 0, band: 0 },
+            reference_cp: 20,
+            bands: &[1],
+        },
+    ];
+    let run = |height, layout| {
+        let bands = [height];
+        let row = [MeasuredTableRow {
+            bands: &bands,
+            repeat_header: false,
+            cannot_split: true,
+        }];
+        let second = [MeasuredBlock::Table(&row)];
+        let sections = [
+            MeasuredBlockSection {
+                setup: &columns,
+                blocks: &first,
+            },
+            MeasuredBlockSection {
+                setup: &following,
+                blocks: &second,
+            },
+        ];
+        paginate_continuous_blocks_with_footnotes(&sections, &notes, decorations, layout).unwrap()
+    };
+    let shared = run(4, FootnoteLayout::PageBottom);
+    assert_eq!(shared.plan.body.pages.len(), 1);
+    let row = &shared.plan.body.table_rows[0];
+    assert_eq!(
+        (
+            row.page,
+            row.section,
+            row.rect.top,
+            row.rect.bottom,
+            row.rect.right
+        ),
+        (0, 1, 10, 14, 20)
+    );
+    assert_eq!(shared.decorations.len(), 1);
+    assert_eq!(shared.decorations[0].rect.top, 16);
+    assert!(
+        shared
+            .plan
+            .footnotes
+            .iter()
+            .all(|note| (note.page, note.rect.left, note.rect.right) == (0, 0, 20))
+    );
+
+    let fixed = shared.fixed_footnote_areas();
+    assert_eq!(fixed.len(), 1);
+    assert_eq!(
+        (fixed[0].placed.object.top, fixed[0].placed.object.bottom),
+        (16, 20)
+    );
+    let position = FloatingTablePosition {
+        horizontal: AnchorPosition {
+            relative_from: "margin".into(),
+            offset: AnchorOffset::Emu(0),
+        },
+        vertical: AnchorPosition {
+            relative_from: "margin".into(),
+            offset: AnchorOffset::Emu(15),
+        },
+        distances: WrapInsets::default(),
+        allow_overlap: true,
+    };
+    let floating = [AnchoredFloatingTable {
+        position: &position,
+        width: 4,
+        rows: &[MeasuredTableRow {
+            bands: &[4],
+            repeat_header: false,
+            cannot_split: true,
+        }],
+    }];
+    let combined = reflow_binary_tables(
+        &[&columns, &following],
+        &[],
+        &floating,
+        MeasuredTableReflowPass {
+            floats: MeasuredFloatPass {
+                body: shared.plan.body,
+                hosts: Vec::new(),
+                fixed,
+            },
+            table_hosts: vec![Some(BinaryFloatHost {
+                section: 0,
+                block: 0,
+                line: 0,
+                character_x: None,
+            })],
+        },
+        NonZeroUsize::MIN,
+        |_| panic!("one pass"),
+    )
+    .unwrap();
+    let [FloatingTablePlacement::Placed(fragments)] = combined.layout.tables.as_slice() else {
+        panic!("the floating table should advance beyond the footnote area");
+    };
+    assert_eq!(fragments[0].page, 1);
+
+    let moved = run(8, FootnoteLayout::PageBottom);
+    assert_eq!(moved.plan.body.pages.len(), 2);
+    assert_eq!(moved.plan.body.table_rows[0].page, 1);
+    assert_eq!(moved.plan.body.table_rows[0].rect.top, 0);
+    assert_eq!(moved.plan.footnotes[1].page, 1);
+    assert_eq!(
+        run(4, FootnoteLayout::BeneathText).decorations[0].rect.top,
+        14
+    );
+    assert_eq!(
+        run(4, FootnoteLayout::ColumnBottom).plan.body.pages.len(),
+        2
+    );
+}
+
+#[test]
 fn source_column_tail_reshapes_from_the_split_cp_and_obeys_widow_control() {
     use wpsio::page_layout::{
         ColumnTailLine, ColumnTailParagraph, ColumnWidth, PageColumns, balance_source_column_tail,
