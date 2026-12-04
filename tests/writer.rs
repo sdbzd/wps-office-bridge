@@ -1723,6 +1723,81 @@ fn floating_tables_reanchor_and_wrap_each_page_with_repeated_headers() {
 }
 
 #[test]
+fn source_column_tail_reshapes_from_the_split_cp_and_obeys_widow_control() {
+    use wpsio::page_layout::{
+        ColumnTailLine, ColumnTailParagraph, ColumnWidth, PageColumns, balance_source_column_tail,
+    };
+    let mut setup = footnote_test_page();
+    setup.right_to_left = true;
+    setup.columns = PageColumns::Custom(vec![
+        ColumnWidth {
+            width: 6,
+            space_after: 2,
+        },
+        ColumnWidth {
+            width: 12,
+            space_after: 0,
+        },
+    ]);
+    let mut paragraphs = [ColumnTailParagraph {
+        source: 20..32,
+        flow: Default::default(),
+        before: 0,
+        after: 0,
+        has_manual_break: false,
+    }];
+    let measure = |_, suffix: std::ops::Range<u32>, width: i64| {
+        Ok(ColumnTailLine {
+            end: (suffix.start + (width / 3) as u32).min(suffix.end),
+            height: 3,
+        })
+    };
+    let result = balance_source_column_tail(&setup, true, 1, &paragraphs, measure)
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.bottom, 7);
+    assert_eq!(
+        result
+            .lines
+            .iter()
+            .map(|line| (line.source.clone(), line.column, line.rect.left))
+            .collect::<Vec<_>>(),
+        [
+            (20..22, 0, 14),
+            (22..24, 0, 14),
+            (24..28, 1, 0),
+            (28..32, 1, 0)
+        ]
+    );
+    paragraphs[0].source.end = 26;
+    assert!(
+        balance_source_column_tail(&setup, true, 14, &paragraphs, measure)
+            .unwrap()
+            .is_none()
+    );
+    paragraphs[0].flow.widow_control = false;
+    assert!(
+        balance_source_column_tail(&setup, true, 14, &paragraphs, measure)
+            .unwrap()
+            .is_some()
+    );
+    paragraphs[0].flow.keep_lines = true;
+    assert!(
+        balance_source_column_tail(&setup, true, 14, &paragraphs, measure)
+            .unwrap()
+            .is_none()
+    );
+    paragraphs[0].has_manual_break = true;
+    assert!(
+        balance_source_column_tail(&setup, true, 1, &paragraphs, |_, _, _| panic!(
+            "explicit break"
+        ))
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[test]
 fn unequal_column_tail_uses_each_widths_line_measurements_and_keep_rules() {
     use wpsio::page_layout::{
         ColumnWidth, FlowBreak, MeasuredLine, MeasuredParagraph, PageColumns, balance_column_tail,

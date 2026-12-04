@@ -538,7 +538,8 @@ fn check_continuous_columns(
     next: &wpsio::page_layout::PageSection,
 ) {
     use wpsio::page_layout::{
-        ColumnWidth, MeasuredLine, MeasuredParagraph, MeasuredSection, PageColumns, SectionStart,
+        ColumnTailLine, ColumnTailParagraph, ColumnWidth, MeasuredLine, MeasuredParagraph,
+        MeasuredSection, PageColumns, SectionStart,
     };
     assert_eq!(next.start, SectionStart::Continuous);
     let frames = columns.column_rectangles(true).unwrap();
@@ -644,6 +645,59 @@ fn check_continuous_columns(
     assert_eq!(tail.bottom, frame.top + 4 * height);
     assert_eq!(tail.lines.iter().filter(|line| line.column == 0).count(), 4);
     assert_eq!(tail.lines.iter().filter(|line| line.column == 1).count(), 4);
+
+    let doc = enabled.document();
+    let native = doc.read_binary_page_sections().unwrap();
+    let start = native[2].cp.start;
+    let units: Vec<_> = doc.text.encode_utf16().collect();
+    let offset = units[start as usize..native[2].cp.end as usize]
+        .windows(12)
+        .position(|run| {
+            run.iter()
+                .all(|&unit| char::from_u32(u32::from(unit)).is_some_and(|ch| !ch.is_control()))
+                && run
+                    .iter()
+                    .any(|&unit| char::from_u32(u32::from(unit)).is_some_and(char::is_alphanumeric))
+        })
+        .unwrap() as u32;
+    let cp = start + offset;
+    let source_tail = [ColumnTailParagraph {
+        source: cp..cp + 12,
+        flow: Default::default(),
+        before: 0,
+        after: 0,
+        has_manual_break: false,
+    }];
+    let result = doc
+        .balance_binary_source_column_tail(
+            &unequal,
+            true,
+            frame.top,
+            &source_tail,
+            |_, suffix, actual| {
+                let advance = if actual < width { 2 } else { 4 };
+                Ok(ColumnTailLine {
+                    end: (suffix.start + advance).min(suffix.end),
+                    height,
+                })
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.bottom, frame.top + 2 * height);
+    assert_eq!(
+        result
+            .lines
+            .iter()
+            .map(|line| (line.column, line.source.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (0, cp..cp + 2),
+            (0, cp + 2..cp + 4),
+            (1, cp + 4..cp + 8),
+            (1, cp + 8..cp + 12)
+        ]
+    );
 }
 
 fn check_measured_pagination(table: &wpsio::BinaryTable, source: &wpsio::page_layout::PageSection) {

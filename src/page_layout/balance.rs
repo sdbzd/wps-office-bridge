@@ -3,6 +3,12 @@ use super::{
     PlannedPage, PositionedLine, SectionStart, WpsDocument, WpsError, paginate_paragraphs,
 };
 
+mod source_tail;
+pub use source_tail::{
+    BalancedSourceTail, ColumnTailLine, ColumnTailParagraph, PositionedSourceLine,
+    balance_source_column_tail,
+};
+
 /// Paginate measured paragraph sections with column balancing at continuous
 /// section breaks. A compatible next section starts below the preceding text
 /// on the same page, including when its column count changes.
