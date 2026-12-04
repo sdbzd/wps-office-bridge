@@ -67,10 +67,10 @@ impl Container {
     pub fn from_reader<R: Read + Seek>(mut reader: R) -> Result<Self, WpsError> {
         let mut cf = cfb::CompoundFile::open(&mut reader).map_err(io_error)?;
 
-        let paths: Vec<String> = cf
+        let paths: Vec<_> = cf
             .walk()
             .filter(|e| e.is_stream())
-            .map(|e| e.path().to_string_lossy().to_string())
+            .map(|e| e.path().to_owned())
             .collect();
 
         let mut streams = Vec::with_capacity(paths.len());
@@ -78,8 +78,16 @@ impl Container {
             let mut stream = cf.open_stream(&path).map_err(io_error)?;
             let mut bytes = Vec::new();
             stream.read_to_end(&mut bytes).map_err(io_error)?;
-            // The walk yields paths such as "/WordDocument"; keep the bare name.
-            let name = path.trim_start_matches('/').to_string();
+            // CFB lookup and the public stream API use slash-separated names
+            // regardless of the host PathBuf separators.
+            let name = path
+                .components()
+                .filter_map(|component| match component {
+                    std::path::Component::Normal(name) => Some(name.to_string_lossy()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("/");
             streams.push(Stream { name, bytes });
         }
 

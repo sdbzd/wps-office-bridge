@@ -198,7 +198,13 @@ fn binary_writer_preserves_formatting_and_extensions_in_both_cfb_versions() {
 fn nested_stream_edits_are_exact_and_failures_leave_the_image_unchanged() {
     let original = fixture(cfb::Version::V4);
     let mut container = Container::from_bytes(&original).unwrap();
+    let stream_count = container.streams.len();
+    assert_eq!(
+        container.require("ObjectPool/WordDocument").unwrap(),
+        b"nested document"
+    );
     container.set("ObjectPool/WordDocument", b"Nested document".to_vec());
+    assert_eq!(container.streams.len(), stream_count);
     let mut output = original.clone();
     container.apply_in_place(&mut output).unwrap();
     let expected = locate_stream(&original, "ObjectPool/WordDocument").unwrap()[0];
