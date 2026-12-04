@@ -253,7 +253,11 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   紧随正文模式在本页最深的正文行或表格行下面布置脚注。
   `SectionLayout::stored_footnote_layout` 读取已经存储的原生节设置，
   `BinaryWriter::set_section_footnote_layout` 可在页底与紧随正文之间定长切换。
-  逐栏模式通过布局调用选择。整页预留触发的已排正文栏回排仍待实现。
+  逐栏模式通过布局调用选择。整页页底脚注可用
+  `paginate_blocks_with_page_footnote_reflow` 在后一栏引用与前一栏正文争用空间时
+  重试。候选页从第一栏预留实际可用的脚注空间，按原来的正文测量、保持规则和手动
+  分页分栏重排。只有脚注引用提前、其他引用未延后且页数未增加时才采用候选。
+  调用方可以限制重试次数。
   [二进制节脚注位置](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/681463bb-4e5e-4fbf-92b6-b366c527ea89)
   [二进制分隔符故事](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/8465bee7-6c79-45a9-812e-58b0c5fd6cdc)
 - 表格内引用先用 `BinaryTable::cell_at(reference_cp)` 定位源行和单元格，记录引用落在
@@ -351,8 +355,8 @@ WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- 
    子对象的精细环绕轮廓、组内文本框及组合属性写回。
 2. **整页环绕和锚点重排**。正文浮动图形与跨页浮动表格已支持随宿主换页、页内避让
    和收敛检测。待补页眉页脚对象逐页定位和 WPS 桌面逐页对照。
-3. **脚注及栏尾版式**。逐栏脚注、跨栏续注和紧随正文脚注已接入。待补整页脚注的已排
-   正文栏回排、不等宽栏分栏平衡，以及脚注、表格、浮动对象共同参与的连续分节。
+3. **脚注及栏尾版式**。逐栏脚注、跨栏续注、紧随正文脚注及整页页底脚注回排已接入。
+   待补不等宽栏分栏平衡，以及脚注、表格、浮动对象共同参与的连续分节。
 4. **复杂文字和段落版式**。补齐完整竖排页面、首字下沉、带圈字符、公文及文档网格，
    核验混合脚本、替换字体、厂商编号、图片项目符号和标题跨页。
 5. **表格与页眉页脚的结构写入**。原生插删行列、合并拆分、嵌套和自动列宽；

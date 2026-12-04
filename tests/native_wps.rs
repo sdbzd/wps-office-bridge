@@ -422,7 +422,9 @@ fn check_multicolumn_footnotes(setup: &wpsio::page_layout::PageSection) {
     use wpsio::page_layout::{
         AnchoredFootnote, FlowBreak, FootnoteDecorationHeights, FootnoteLayout, MeasuredBlock,
         MeasuredBlockSection, MeasuredFootnote, MeasuredFootnoteAnchor, MeasuredLine,
-        MeasuredParagraph, paginate_blocks_with_footnote_layout, paginate_blocks_with_footnotes,
+        MeasuredParagraph, paginate_blocks_with_footnote_decorations,
+        paginate_blocks_with_footnote_layout, paginate_blocks_with_footnotes,
+        paginate_blocks_with_page_footnote_reflow,
     };
     let frames = setup.column_rectangles(true).unwrap();
     let height = (frames[0].bottom - frames[0].top) / 5;
@@ -486,6 +488,48 @@ fn check_multicolumn_footnotes(setup: &wpsio::page_layout::PageSection) {
     let rect = column_plan.plan.footnotes[0].rect;
     assert_eq!((rect.left, rect.right), (frames[1].left, frames[1].right));
     assert_eq!(rect.bottom, frames[1].bottom);
+
+    let unit = (frames[0].bottom - frames[0].top) / 20;
+    let measured = MeasuredParagraph {
+        lines: [5, 5, 4, 4, 2]
+            .map(|height| MeasuredLine {
+                height: height * unit,
+                break_before: None,
+            })
+            .to_vec(),
+        ..paragraph
+    };
+    let blocks = [MeasuredBlock::Paragraph(&measured)];
+    let sections = [MeasuredBlockSection {
+        setup,
+        blocks: &blocks,
+    }];
+    let note = AnchoredFootnote {
+        section: 0,
+        block: 0,
+        anchor: MeasuredFootnoteAnchor::ParagraphLine(4),
+        reference_cp: note.reference_cp,
+        bands: &[8 * unit],
+    };
+    let decorations = FootnoteDecorationHeights {
+        separator: unit,
+        ..FootnoteDecorationHeights::default()
+    };
+    let baseline =
+        paginate_blocks_with_footnote_decorations(&sections, &[note], decorations).unwrap();
+    assert_eq!(baseline.plan.footnotes[0].page, 1);
+    let reflow =
+        paginate_blocks_with_page_footnote_reflow(&sections, &[note], decorations, 4).unwrap();
+    assert_eq!(reflow.plan.body.pages.len(), 1);
+    assert_eq!(reflow.plan.footnotes[0].page, 0);
+    assert_eq!(
+        reflow.plan.body.pages[0]
+            .lines
+            .iter()
+            .map(|line| line.column)
+            .collect::<Vec<_>>(),
+        [0, 0, 1, 1, 1]
+    );
 }
 
 fn check_continuous_columns(

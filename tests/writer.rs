@@ -1838,6 +1838,117 @@ fn continuous_column_balancing_preserves_keep_chains_and_manual_breaks() {
 }
 
 #[test]
+fn page_footnote_reflow_reserves_space_before_the_first_column() {
+    use wpsio::page_layout::{
+        AnchoredFootnote, FlowBreak, FootnoteDecorationHeights, MeasuredBlock,
+        MeasuredBlockSection, MeasuredFootnoteAnchor, MeasuredLine, MeasuredParagraph,
+        MeasuredTableRow, PageColumns, PageFlow, paginate_blocks_with_footnote_decorations,
+        paginate_blocks_with_page_footnote_reflow,
+    };
+    let mut setup = footnote_test_page();
+    setup.columns = PageColumns::Equal { count: 2, space: 2 };
+    let body = MeasuredParagraph {
+        lines: [5, 5, 4, 4]
+            .map(|height| MeasuredLine {
+                height,
+                break_before: None,
+            })
+            .to_vec(),
+        flow: PageFlow {
+            widow_control: true,
+            ..PageFlow::default()
+        },
+        before: 0,
+        after: 0,
+    };
+    let rows = [MeasuredTableRow {
+        bands: &[2],
+        repeat_header: false,
+        cannot_split: true,
+    }];
+    let blocks = [MeasuredBlock::Paragraph(&body), MeasuredBlock::Table(&rows)];
+    let sections = [MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }];
+    let note = AnchoredFootnote {
+        section: 0,
+        block: 1,
+        anchor: MeasuredFootnoteAnchor::TableBand { row: 0, band: 0 },
+        reference_cp: 5,
+        bands: &[8],
+    };
+    let decorations = FootnoteDecorationHeights {
+        separator: 1,
+        ..FootnoteDecorationHeights::default()
+    };
+    let baseline =
+        paginate_blocks_with_footnote_decorations(&sections, &[note], decorations).unwrap();
+    assert_eq!(baseline.plan.footnotes[0].page, 1);
+    let fixed =
+        paginate_blocks_with_page_footnote_reflow(&sections, &[note], decorations, 3).unwrap();
+    assert_eq!(fixed.plan.footnotes[0].page, 0);
+    assert_eq!(fixed.plan.body.pages.len(), 1);
+    assert_eq!(
+        fixed.plan.body.pages[0]
+            .lines
+            .iter()
+            .map(|line| (line.column, line.rect.bottom))
+            .collect::<Vec<_>>(),
+        [(0, 5), (0, 10), (1, 4), (1, 8)]
+    );
+    assert_eq!(fixed.plan.body.table_rows[0].rect.bottom, 10);
+    assert_eq!(fixed.decorations[0].rect.top, 11);
+    assert_eq!(
+        paginate_blocks_with_page_footnote_reflow(&sections, &[note], decorations, 0).unwrap(),
+        baseline
+    );
+
+    let kept = MeasuredParagraph {
+        flow: PageFlow {
+            keep_lines: true,
+            ..body.flow
+        },
+        ..body.clone()
+    };
+    let blocks = [MeasuredBlock::Paragraph(&kept), MeasuredBlock::Table(&rows)];
+    let sections = [MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }];
+    let result =
+        paginate_blocks_with_page_footnote_reflow(&sections, &[note], decorations, 3).unwrap();
+    assert_eq!(result, baseline);
+
+    let manual = MeasuredParagraph {
+        lines: vec![MeasuredLine {
+            height: 2,
+            break_before: Some(FlowBreak::Column),
+        }],
+        ..body.clone()
+    };
+    let blocks = [
+        MeasuredBlock::Paragraph(&body),
+        MeasuredBlock::Paragraph(&manual),
+    ];
+    let sections = [MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }];
+    let note = AnchoredFootnote {
+        anchor: MeasuredFootnoteAnchor::ParagraphLine(0),
+        ..note
+    };
+    let baseline =
+        paginate_blocks_with_footnote_decorations(&sections, &[note], decorations).unwrap();
+    assert_eq!(baseline.plan.footnotes[0].page, 1);
+    assert_eq!(
+        paginate_blocks_with_page_footnote_reflow(&sections, &[note], decorations, 3).unwrap(),
+        baseline
+    );
+}
+
+#[test]
 fn column_bottom_footnote_continues_in_reading_order_across_columns_and_pages() {
     use wpsio::page_layout::{
         AnchoredFootnote, FlowBreak, FootnoteDecorationHeights, FootnoteDecorationKind,

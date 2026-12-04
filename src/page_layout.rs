@@ -24,11 +24,14 @@ use crate::{
 mod balance;
 mod floating_table;
 mod merged_cells;
+mod note_reflow;
 mod reflow;
 pub(crate) use balance::edit_column_balancing;
 pub use balance::paginate_balanced_columns;
 pub use floating_table::{FloatingTableFrame, PositionedFloatingTable};
 pub use merged_cells::PositionedVerticalMerge;
+use note_reflow::FootnoteReflowTrial;
+pub use note_reflow::paginate_blocks_with_page_footnote_reflow;
 pub use reflow::{
     AnchoredFloatingTable, BinaryFloatHost, BinaryFloatPlacement, BinaryFloatReflow,
     BinaryTableReflow, FixedPageFloat, FloatReflowPass, FloatReflowStop, FloatingTablePlacement,
@@ -796,7 +799,7 @@ fn paginate_paragraphs(
 pub fn paginate_blocks(
     sections: &[MeasuredBlockSection<'_>],
 ) -> Result<PlannedBlockFlow, WpsError> {
-    paginate_flow(sections, &BTreeMap::new(), FootnoteFlow::default())
+    paginate_flow(sections, &BTreeMap::new(), FootnoteFlow::default(), None)
         .map(|layout| layout.plan.body)
 }
 
@@ -929,6 +932,14 @@ pub fn paginate_blocks_with_footnote_layout(
     layout: FootnoteLayout,
 ) -> Result<PlannedDecoratedFootnoteFlow, WpsError> {
     let flow = FootnoteFlow::new(decorations, layout)?;
+    let by_block = index_footnotes(sections, notes)?;
+    paginate_flow(sections, &by_block, flow, None)
+}
+
+fn index_footnotes<'a>(
+    sections: &[MeasuredBlockSection<'_>],
+    notes: &[AnchoredFootnote<'a>],
+) -> Result<BTreeMap<(usize, usize), Vec<AnchoredFootnote<'a>>>, WpsError> {
     let mut refs = BTreeSet::new();
     let mut by_block = BTreeMap::<_, Vec<_>>::new();
     for &note in notes {
@@ -960,16 +971,18 @@ pub fn paginate_blocks_with_footnote_layout(
     for notes in by_block.values_mut() {
         notes.sort_by_key(|note| (note.anchor, note.reference_cp));
     }
-    paginate_flow(sections, &by_block, flow)
+    Ok(by_block)
 }
 
 fn paginate_flow<'a>(
     sections: &[MeasuredBlockSection<'_>],
     notes: &BTreeMap<(usize, usize), Vec<AnchoredFootnote<'a>>>,
     footnotes: FootnoteFlow<'a>,
+    footnote_reflow: Option<&'a FootnoteReflowTrial<'a>>,
 ) -> Result<PlannedDecoratedFootnoteFlow, WpsError> {
     let mut cursor = FlowCursor {
         footnotes,
+        footnote_reflow,
         ..FlowCursor::default()
     };
     let mut table_rows = Vec::new();
@@ -1036,6 +1049,7 @@ struct FlowCursor<'a> {
     floating_table_capacity: Option<i64>,
     next_number: i64,
     footnotes: FootnoteFlow<'a>,
+    footnote_reflow: Option<&'a FootnoteReflowTrial<'a>>,
 }
 
 impl<'a> FlowCursor<'a> {
@@ -1265,14 +1279,32 @@ impl<'a> FlowCursor<'a> {
         }
     }
 
+    fn extra_body_reservation(&self) -> i64 {
+        let Some(trial) = self.footnote_reflow else {
+            return 0;
+        };
+        let floor = trial.floor(self.pages.len() - 1);
+        floor
+            .saturating_sub(self.footnotes.reserved())
+            .saturating_sub(self.footnotes.notice_space(0))
+            .max(0)
+    }
+
     fn fits_completed_columns(&self, extra_notes: i128) -> bool {
         extra_notes == 0
             || self.footnotes.per_column()
             || self.completed_column_bottom.is_none_or(|bottom| {
-                i128::from(self.frame().bottom) - i128::from(bottom)
-                    >= i128::from(self.footnotes.reserved())
-                        + i128::from(self.footnotes.notice_space(0))
-                        + extra_notes
+                let reserve = i128::from(self.footnotes.reserved())
+                    + i128::from(self.footnotes.notice_space(0))
+                    + extra_notes;
+                if i128::from(self.frame().bottom) - i128::from(bottom) >= reserve {
+                    true
+                } else {
+                    if let Some(trial) = self.footnote_reflow {
+                        trial.propose(self.pages.len() - 1, reserve, self.capacity());
+                    }
+                    false
+                }
             })
     }
 
@@ -1320,8 +1352,15 @@ impl<'a> FlowCursor<'a> {
         } else if fresh_height <= i128::from(self.capacity()) {
             if !self.fits_completed_columns(kept.extra_notes(&self.footnotes)) {
                 self.page(section, setup)?;
-            } else if !kept.fits(self, self.remaining()) && !self.at_top() {
-                self.advance(FlowBreak::Column, section, setup)?;
+            } else if !kept.fits(self, self.remaining()) {
+                let new_column_budget = self
+                    .remaining()
+                    .saturating_add(self.y.saturating_sub(self.frame().top));
+                if self.extra_body_reservation() > 0 && !kept.fits(self, new_column_budget) {
+                    self.page(section, setup)?;
+                } else if !self.at_top() {
+                    self.advance(FlowBreak::Column, section, setup)?;
+                }
             }
         }
         self.paragraph(section, paragraph, setup, item, notes)
@@ -1396,7 +1435,11 @@ impl<'a> FlowCursor<'a> {
                 };
             while start_height(separator).fresh(&self.footnotes) <= capacity
                 && !start_height(self.note_separator()).fits(self, self.remaining())
-                && (floating || !self.at_top() || self.footnotes.reserved() > 0 || self.column > 0)
+                && (floating
+                    || !self.at_top()
+                    || self.footnotes.reserved() > 0
+                    || self.column > 0
+                    || self.extra_body_reservation() > 0)
             {
                 advance(self)?;
             }
@@ -1430,18 +1473,17 @@ impl<'a> FlowCursor<'a> {
                 let fits = |cursor: &Self| {
                     minimum(cursor.note_separator()).fits(cursor, cursor.remaining())
                 };
+                let can_wait_on_empty_column = |cursor: &Self| {
+                    floating
+                        || cursor.footnotes.reserved() > 0
+                        || (cursor.column > 0 && initial_notes > 0)
+                        || (keep && row_fits && cursor.extra_body_reservation() > 0)
+                };
                 if (!self.at_top() && (start > 0 || !fits(self) || oversized_kept_row))
-                    || ((floating
-                        || self.footnotes.reserved() > 0
-                        || (self.column > 0 && initial_notes > 0))
-                        && !fits(self))
+                    || (can_wait_on_empty_column(self) && !fits(self))
                 {
                     advance(self)?;
-                    while (floating
-                        || self.footnotes.reserved() > 0
-                        || (self.column > 0 && initial_notes > 0))
-                        && !fits(self)
-                    {
+                    while can_wait_on_empty_column(self) && !fits(self) {
                         advance(self)?;
                     }
                     if row >= headers
@@ -1701,7 +1743,9 @@ impl NoteDemand {
 
     fn fits(&self, cursor: &FlowCursor<'_>, budget: i64) -> bool {
         let extra = self.extra_notes(&cursor.footnotes);
-        self.body + extra <= i128::from(budget) && cursor.fits_completed_columns(extra)
+        self.body + extra <= i128::from(budget)
+            && self.body + i128::from(cursor.extra_body_reservation()) <= i128::from(budget)
+            && cursor.fits_completed_columns(extra)
     }
 }
 
