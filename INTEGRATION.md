@@ -220,9 +220,12 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
 - 用 `page_layout::reflow_binary_floats` 迭代原生正文的分页和图形锚点。Wordcraft 提供
   当前分页及锚点 CP 所在的正文行。每轮输出按物理页分组的环绕对象，可传给
   `wrap_line` 或 `FontStack::fit_wrapped_line`，回调据此重新测量、分页和映射 CP。
-  可把已定位的浮动表格分片作为 `FixedPageFloat` 传入，参与环绕和碰撞计算。
-  结果区分稳定、循环、耗尽轮数及单个对象无法放置。页眉页脚对象的逐页锚定和浮动表格
-  随正文重排的联动由调用方提供。
+  结果区分稳定、循环、耗尽轮数及单个对象无法放置。
+- 正文图形与浮动表格一起重排时，调用 `page_layout::reflow_binary_tables`。用
+  `AnchoredFloatingTable` 传入原生定位、实测表宽和行测量带，并在每轮映射前置段落。
+  分页器在宿主换页后重算表格片段、重复表头和环绕范围，必要时增加仅含续表的页。
+  固定页对象可用 `FixedPageFloat` 输入。浮动表格按传入顺序避让固定对象及前面的表格，
+  然后参与正文图形避让。页眉页脚对象的逐页锚定待实现。
   [OfficeArt 形状容器](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-odraw/16194cb9-b4b0-476c-9678-a6ac1f06b034)
   [OOXML 浮动表格定位](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/4175e818-958f-4b4f-b6f7-17003f1721b5) ·
   [MS-DOC 表格属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/b39a6648-501c-4361-8366-4f042f579469)
@@ -340,8 +343,8 @@ WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- 
 
 1. **组合图形与对象**。已接入浮动组合的嵌套坐标、翻转和旋转。待补逐页视觉校验、
    子对象的精细环绕轮廓、组内文本框及组合属性写回。
-2. **整页环绕和锚点重排**。正文浮动图形已支持跟随宿主换页、页内避让和收敛检测。
-   待补浮动表格自动重锚、页眉页脚对象逐页定位和 WPS 桌面逐页对照。
+2. **整页环绕和锚点重排**。正文浮动图形与跨页浮动表格已支持随宿主换页、页内避让
+   和收敛检测。待补页眉页脚对象逐页定位和 WPS 桌面逐页对照。
 3. **脚注及栏尾版式**。实现逐栏脚注和已完成正文栏回排，继续覆盖不等宽栏分栏平衡，
    以及脚注、表格、浮动对象同时参与的连续分节。
 4. **复杂文字和段落版式**。补齐完整竖排页面、首字下沉、带圈字符、公文及文档网格，

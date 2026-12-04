@@ -1421,6 +1421,164 @@ fn iterative_float_reflow_moves_anchors_with_the_body_and_stops_on_a_cycle() {
 }
 
 #[test]
+fn floating_table_reflow_reanchors_continuations_and_respects_fixed_objects() {
+    use std::num::NonZeroUsize;
+    use wpsio::FloatingTablePosition;
+    use wpsio::float_layout::{AnchorOffset, AnchorPosition, WrapInsets};
+    use wpsio::page_layout::{
+        AnchoredFloatingTable, BinaryFloatHost, FixedPageFloat, FloatReflowStop,
+        FloatingTablePlacement, MeasuredFloatPass, MeasuredLine, MeasuredParagraph,
+        MeasuredSection, MeasuredTableReflowPass, MeasuredTableRow, PlannedBlockFlow, paginate,
+        reflow_binary_tables,
+    };
+
+    let setup = footnote_test_page();
+    let position = FloatingTablePosition {
+        horizontal: AnchorPosition {
+            relative_from: "margin".into(),
+            offset: AnchorOffset::Align("inside".into()),
+        },
+        vertical: AnchorPosition {
+            relative_from: "paragraph".into(),
+            offset: AnchorOffset::Emu(0),
+        },
+        distances: WrapInsets::default(),
+        allow_overlap: false,
+    };
+    let rows = [
+        MeasuredTableRow {
+            bands: &[2],
+            repeat_header: true,
+            cannot_split: true,
+        },
+        MeasuredTableRow {
+            bands: &[5, 5, 5, 5],
+            repeat_header: false,
+            cannot_split: false,
+        },
+    ];
+    let tables = [AnchoredFloatingTable {
+        position: &position,
+        width: 4,
+        rows: &rows,
+    }];
+    let frame = setup.column_rectangles(false).unwrap()[0];
+    let fixed = position.place((4, 7), frame, frame, false).unwrap();
+    let measure = |wrapped| {
+        let paragraph = |height| MeasuredParagraph {
+            lines: vec![MeasuredLine {
+                height,
+                break_before: None,
+            }],
+            before: 0,
+            after: 0,
+            flow: Default::default(),
+        };
+        let paragraphs = [paragraph(if wrapped { 20 } else { 3 }), paragraph(4)];
+        let pages = paginate(&[MeasuredSection {
+            setup: &setup,
+            paragraphs: &paragraphs,
+        }])
+        .unwrap();
+        let fixed = if wrapped {
+            vec![FixedPageFloat {
+                page: 1,
+                placed: fixed.clone(),
+                allow_overlap: false,
+            }]
+        } else {
+            Vec::new()
+        };
+        MeasuredTableReflowPass {
+            floats: MeasuredFloatPass {
+                body: PlannedBlockFlow {
+                    pages,
+                    table_rows: Vec::new(),
+                },
+                hosts: Vec::new(),
+                fixed,
+            },
+            table_hosts: vec![Some(BinaryFloatHost {
+                section: 0,
+                block: 1,
+                line: 0,
+                character_x: None,
+            })],
+        }
+    };
+    let plan = reflow_binary_tables(
+        &[&setup],
+        &[],
+        &tables,
+        measure(false),
+        NonZeroUsize::new(5).unwrap(),
+        |layout| {
+            assert!(!layout.floats.page_objects[1].is_empty());
+            Ok(measure(true))
+        },
+    )
+    .unwrap();
+    assert_eq!((plan.stop, plan.passes), (FloatReflowStop::Stable, 3));
+    let [FloatingTablePlacement::Placed(fragments)] = plan.layout.tables.as_slice() else {
+        panic!("expected placed table");
+    };
+    assert_eq!(fragments.len(), 2);
+    assert_eq!(
+        (
+            fragments[0].page,
+            fragments[0].wrap.object.left,
+            fragments[0].wrap.object.top
+        ),
+        (1, 16, 7)
+    );
+    assert_eq!(
+        (
+            fragments[1].page,
+            fragments[1].wrap.object.left,
+            fragments[1].wrap.object.top
+        ),
+        (2, 0, 0)
+    );
+    assert_eq!(fragments[0].rows[1].bands, 0..2);
+    assert!(fragments[1].rows[0].repeated);
+    assert_eq!(
+        (
+            fragments[1].rows[1].page,
+            fragments[1].rows[1].bands.clone()
+        ),
+        (2, 2..4)
+    );
+    assert!(plan.layout.floats.page_objects[0].is_empty());
+    assert_eq!(plan.layout.floats.page_objects[1].len(), 2);
+    assert!(plan.layout.floats.body.pages[2].lines.is_empty());
+
+    let oversized_rows = [MeasuredTableRow {
+        bands: &[21],
+        ..rows[1]
+    }];
+    let oversized = [AnchoredFloatingTable {
+        rows: &oversized_rows,
+        ..tables[0]
+    }];
+    let plan = reflow_binary_tables(
+        &[&setup],
+        &[],
+        &oversized,
+        measure(false),
+        NonZeroUsize::MIN,
+        |_| {
+            panic!("one-pass limit must not invoke measurement");
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        plan.layout.tables,
+        [FloatingTablePlacement::Unplaced { page: 0 }]
+    );
+    assert!(plan.layout.floats.page_objects[0].is_empty());
+}
+
+#[test]
 fn floating_tables_reanchor_and_wrap_each_page_with_repeated_headers() {
     use wpsio::FloatingTablePosition;
     use wpsio::float_layout::{AnchorOffset, AnchorPosition, EmuRect, WrapInsets, wrap_line};

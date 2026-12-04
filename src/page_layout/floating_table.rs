@@ -48,8 +48,26 @@ impl FloatingTablePosition {
         frames: &[FloatingTableFrame],
         first_vertical_reference: EmuRect,
     ) -> Result<Vec<PositionedFloatingTable>, WpsError> {
+        if !rows.is_empty()
+            && frames
+                .iter()
+                .any(|frame| frame.available.top >= frame.available.bottom)
+        {
+            return Err(invalid("invalid floating table page frame"));
+        }
+        self.try_paginate(width, rows, frames, first_vertical_reference)?
+            .ok_or_else(|| invalid("insufficient page frames for floating table"))
+    }
+
+    pub(super) fn try_paginate(
+        &self,
+        width: i64,
+        rows: &[MeasuredTableRow<'_>],
+        frames: &[FloatingTableFrame],
+        first_vertical_reference: EmuRect,
+    ) -> Result<Option<Vec<PositionedFloatingTable>>, WpsError> {
         if rows.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         if width <= 0 || first_vertical_reference.top > first_vertical_reference.bottom {
             return Err(invalid("invalid floating table size or anchor"));
@@ -69,9 +87,9 @@ impl FloatingTablePosition {
             .iter()
             .enumerate()
             .filter(|(_, rect)| rect.top < rect.bottom);
-        let (first_page, &first) = columns
-            .next()
-            .ok_or_else(|| invalid("missing usable floating table page frame"))?;
+        let Some((first_page, &first)) = columns.next() else {
+            return Ok(None);
+        };
         let mut pages = vec![first_page];
         let mut cursor = FlowCursor {
             floating_table_capacity: rects
@@ -82,20 +100,26 @@ impl FloatingTablePosition {
         };
         open_table_page(&mut cursor, first)?;
         let mut output = Vec::new();
-        cursor.table(
+        let mut depleted = false;
+        let result = cursor.table(
             0,
             0,
             |cursor| {
-                let (page, &rect) = columns
-                    .next()
-                    .ok_or_else(|| invalid("insufficient page frames for floating table"))?;
+                let Some((page, &rect)) = columns.next() else {
+                    depleted = true;
+                    return Err(invalid("insufficient page frames for floating table"));
+                };
                 pages.push(page);
                 open_table_page(cursor, rect)
             },
             rows,
             &[],
             &mut output,
-        )?;
+        );
+        if depleted {
+            return Ok(None);
+        }
+        result?;
 
         for row in &mut output {
             row.page = pages[row.page];
@@ -117,7 +141,8 @@ impl FloatingTablePosition {
                     allow_overlap: self.allow_overlap,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
     }
 
     fn table_page_frame(
@@ -130,7 +155,7 @@ impl FloatingTablePosition {
     ) -> Result<EmuRect, WpsError> {
         let available = frame.available;
         let horizontal = frame.horizontal_reference;
-        if available.top >= available.bottom || horizontal.left > horizontal.right {
+        if available.top > available.bottom || horizontal.left > horizontal.right {
             return Err(invalid("invalid floating table page frame"));
         }
         let left = position(

@@ -8,6 +8,12 @@ use crate::{BinaryAnchorStory, BinaryFloatingAnchor, WpsError};
 
 use super::{PageSection, PlannedBlockFlow, PlannedPage, PositionedLine, invalid};
 
+mod tables;
+pub use tables::{
+    AnchoredFloatingTable, BinaryTableReflow, FloatingTablePlacement, MeasuredTableReflowPass,
+    TableReflowPass, reflow_binary_tables,
+};
+
 /// Where the source anchor CP was drawn during this measurement pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BinaryFloatHost {
@@ -105,44 +111,101 @@ pub fn reflow_binary_floats(
     max_passes: NonZeroUsize,
     mut remeasure: impl FnMut(&FloatReflowPass) -> Result<MeasuredFloatPass, WpsError>,
 ) -> Result<BinaryFloatReflow, WpsError> {
+    validate_anchors(anchors)?;
+    let layout = place_pass(sections, anchors, initial)?;
+    let idle = anchors.is_empty() && layout.page_objects.iter().all(Vec::is_empty);
+    let (layout, stop, passes) = iterate(layout, idle, max_passes, |pass| {
+        place_pass(sections, anchors, remeasure(pass)?)
+    })?;
+    Ok(BinaryFloatReflow {
+        layout,
+        stop,
+        passes,
+    })
+}
+
+fn validate_anchors(anchors: &[&BinaryFloatingAnchor]) -> Result<(), WpsError> {
     if anchors
         .iter()
         .any(|anchor| anchor.story != BinaryAnchorStory::Main)
     {
         return Err(invalid("page float reflow requires main-story anchors"));
     }
-    let mut layout = place_pass(sections, anchors, initial)?;
-    if anchors.is_empty() && layout.page_objects.iter().all(Vec::is_empty) {
-        return Ok(BinaryFloatReflow {
-            layout,
-            stop: FloatReflowStop::Stable,
-            passes: 1,
-        });
+    Ok(())
+}
+
+fn iterate<T: Eq>(
+    mut layout: T,
+    idle: bool,
+    max_passes: NonZeroUsize,
+    mut next_pass: impl FnMut(&T) -> Result<T, WpsError>,
+) -> Result<(T, FloatReflowStop, usize), WpsError> {
+    if idle {
+        return Ok((layout, FloatReflowStop::Stable, 1));
     }
     let mut earlier = Vec::new();
     for pass in 2..=max_passes.get() {
-        let next = place_pass(sections, anchors, remeasure(&layout)?)?;
+        let next = next_pass(&layout)?;
         if layout == next {
-            return Ok(BinaryFloatReflow {
-                layout: next,
-                stop: FloatReflowStop::Stable,
-                passes: pass,
-            });
+            return Ok((next, FloatReflowStop::Stable, pass));
         }
         if earlier.contains(&next) {
-            return Ok(BinaryFloatReflow {
-                layout: next,
-                stop: FloatReflowStop::Cycle,
-                passes: pass,
-            });
+            return Ok((next, FloatReflowStop::Cycle, pass));
         }
         earlier.push(std::mem::replace(&mut layout, next));
     }
-    Ok(BinaryFloatReflow {
-        layout,
-        stop: FloatReflowStop::PassLimit,
-        passes: max_passes.get(),
-    })
+    Ok((layout, FloatReflowStop::PassLimit, max_passes.get()))
+}
+
+type HostKey = (usize, usize, usize);
+
+struct HostIndex<'a> {
+    lines: BTreeMap<HostKey, (usize, &'a PositionedLine)>,
+    paragraphs: BTreeMap<(usize, usize, usize, usize), EmuRect>,
+}
+
+impl<'a> HostIndex<'a> {
+    fn new(pages: &'a [PlannedPage], hosts: &[Option<BinaryFloatHost>]) -> Self {
+        let wanted_lines: BTreeSet<_> = hosts
+            .iter()
+            .flatten()
+            .map(|host| (host.section, host.block, host.line))
+            .collect();
+        let wanted_paragraphs: BTreeSet<_> = wanted_lines
+            .iter()
+            .map(|&(section, block, _)| (section, block))
+            .collect();
+        let mut index = Self {
+            lines: BTreeMap::new(),
+            paragraphs: BTreeMap::new(),
+        };
+        for (page, planned) in pages.iter().enumerate() {
+            for line in &planned.lines {
+                if !wanted_paragraphs.contains(&(line.section, line.paragraph)) {
+                    continue;
+                }
+                let key = (line.section, line.paragraph, line.line);
+                if wanted_lines.contains(&key) {
+                    index.lines.insert(key, (page, line));
+                }
+                index
+                    .paragraphs
+                    .entry((page, line.column, line.section, line.paragraph))
+                    .and_modify(|rect| {
+                        rect.top = rect.top.min(line.rect.top);
+                        rect.bottom = rect.bottom.max(line.rect.bottom);
+                    })
+                    .or_insert(line.rect);
+            }
+        }
+        index
+    }
+
+    fn locate(&self, host: BinaryFloatHost) -> Option<(usize, &'a PositionedLine, EmuRect)> {
+        let &(page, line) = self.lines.get(&(host.section, host.block, host.line))?;
+        let paragraph = self.paragraphs[&(page, line.column, line.section, line.paragraph)];
+        Some((page, line, paragraph))
+    }
 }
 
 fn place_pass(
@@ -155,47 +218,19 @@ fn place_pass(
             "reflow host count does not match the source anchors",
         ));
     }
-    let mut locations = BTreeMap::new();
-    let mut paragraphs = BTreeSet::new();
-    for host in input.hosts.iter().flatten() {
-        locations.insert((host.section, host.block, host.line), None);
-        paragraphs.insert((host.section, host.block));
-    }
-    let mut paragraph_bounds = BTreeMap::<_, EmuRect>::new();
-    for (page, planned) in input.body.pages.iter().enumerate() {
-        for line in &planned.lines {
-            if !paragraphs.contains(&(line.section, line.paragraph)) {
-                continue;
-            }
-            if let Some(target) = locations.get_mut(&(line.section, line.paragraph, line.line)) {
-                *target = Some((page, line));
-            }
-            paragraph_bounds
-                .entry((page, line.column, line.section, line.paragraph))
-                .and_modify(|rect| {
-                    rect.top = rect.top.min(line.rect.top);
-                    rect.bottom = rect.bottom.max(line.rect.bottom);
-                })
-                .or_insert(line.rect);
-        }
-    }
+    let locations = HostIndex::new(&input.body.pages, &input.hosts);
 
     let mut by_page = BTreeMap::<_, (Vec<usize>, Vec<CollisionFloat>)>::new();
     let mut placements = vec![BinaryFloatPlacement::MissingHost; anchors.len()];
     for (index, (&anchor, host)) in anchors.iter().zip(input.hosts).enumerate() {
         let Some(host) = host else { continue };
-        let Some((page, line)) = locations
-            .get(&(host.section, host.block, host.line))
-            .copied()
-            .flatten()
-        else {
+        let Some((page, line, paragraph)) = locations.locate(host) else {
             continue;
         };
         let setup = sections
             .get(host.section)
             .ok_or_else(|| invalid("invalid float host section"))?;
         let planned = &input.body.pages[page];
-        let paragraph = paragraph_bounds[&(page, line.column, line.section, line.paragraph)];
         placements[index] = BinaryFloatPlacement::Unplaced { page };
         let Some(object) = position(
             anchor,

@@ -255,7 +255,13 @@ fn check_floating_table_pagination(
     table: &wpsio::BinaryTable,
     setup: &wpsio::page_layout::PageSection,
 ) {
-    use wpsio::page_layout::{FloatingTableFrame, MeasuredTableRow};
+    use std::num::NonZeroUsize;
+    use wpsio::page_layout::{
+        AnchoredFloatingTable, BinaryFloatHost, FloatReflowStop, FloatingTableFrame,
+        FloatingTablePlacement, MeasuredFloatPass, MeasuredLine, MeasuredParagraph,
+        MeasuredSection, MeasuredTableReflowPass, MeasuredTableRow, PlannedBlockFlow, paginate,
+        reflow_binary_tables,
+    };
     let position = table.rows[0].properties.floating_position().unwrap();
     let body = setup.column_rectangles(true).unwrap()[0];
     let band = 3 * (body.bottom - body.top) / 4;
@@ -296,6 +302,73 @@ fn check_floating_table_pagination(
         .flat_map(|row| [(row, 0), (row, 1)])
         .collect();
     assert_eq!(actual_bands, expected);
+    let tables = [AnchoredFloatingTable {
+        position: &position,
+        width,
+        rows: &rows,
+    }];
+    let capacity = body.bottom - body.top;
+    let measure = |wrapped| {
+        let paragraph = |height| MeasuredParagraph {
+            lines: vec![MeasuredLine {
+                height,
+                break_before: None,
+            }],
+            flow: Default::default(),
+            before: 0,
+            after: 0,
+        };
+        let paragraphs = [
+            paragraph(if wrapped { capacity } else { capacity / 100 }),
+            paragraph(capacity / 100),
+        ];
+        let pages = paginate(&[MeasuredSection {
+            setup,
+            paragraphs: &paragraphs,
+        }])
+        .unwrap();
+        MeasuredTableReflowPass {
+            floats: MeasuredFloatPass {
+                body: PlannedBlockFlow {
+                    pages,
+                    table_rows: Vec::new(),
+                },
+                hosts: Vec::new(),
+                fixed: Vec::new(),
+            },
+            // Keep the native table properties and change the measured host page.
+            table_hosts: vec![Some(BinaryFloatHost {
+                section: 0,
+                block: 1,
+                line: 0,
+                character_x: None,
+            })],
+        }
+    };
+    let result = reflow_binary_tables(
+        &[setup],
+        &[],
+        &tables,
+        measure(false),
+        NonZeroUsize::new(5).unwrap(),
+        |_| Ok(measure(true)),
+    )
+    .unwrap();
+    assert_eq!(result.stop, FloatReflowStop::Stable);
+    assert!(result.layout.floats.page_objects[0].is_empty());
+    let [FloatingTablePlacement::Placed(fragments)] = result.layout.tables.as_slice() else {
+        panic!("expected the real WPS table to reflow");
+    };
+    assert!(fragments.len() > 1 && fragments.first().unwrap().page >= 1);
+    assert_eq!(
+        fragments
+            .iter()
+            .flat_map(|fragment| &fragment.rows)
+            .filter(|row| !row.repeated)
+            .flat_map(|row| row.bands.clone().map(|band| (row.row, band)))
+            .collect::<Vec<_>>(),
+        expected
+    );
 }
 
 fn check_vertical_merge_pagination(

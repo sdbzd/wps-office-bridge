@@ -30,8 +30,10 @@ pub use balance::paginate_balanced_columns;
 pub use floating_table::{FloatingTableFrame, PositionedFloatingTable};
 pub use merged_cells::PositionedVerticalMerge;
 pub use reflow::{
-    BinaryFloatHost, BinaryFloatPlacement, BinaryFloatReflow, FixedPageFloat, FloatReflowPass,
-    FloatReflowStop, MeasuredFloatPass, reflow_binary_floats,
+    AnchoredFloatingTable, BinaryFloatHost, BinaryFloatPlacement, BinaryFloatReflow,
+    BinaryTableReflow, FixedPageFloat, FloatReflowPass, FloatReflowStop, FloatingTablePlacement,
+    MeasuredFloatPass, MeasuredTableReflowPass, TableReflowPass, reflow_binary_floats,
+    reflow_binary_tables,
 };
 
 /// Number of English Metric Units in a WordprocessingML twip.
