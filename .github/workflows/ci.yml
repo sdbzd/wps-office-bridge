@@ -24,13 +24,17 @@ jobs:
         run: cargo build --locked --release
       - name: Test
         run: cargo test --locked --release --all-targets
+      - name: Test documentation examples
+        run: cargo test --locked --release --doc
       - name: Clippy
         run: cargo clippy --locked --release --all-targets -- -D warnings
       - name: Docs
         run: cargo doc --locked --no-deps
       - name: Record build target and compiler
         shell: bash
-        run: rustc -Vv > target/release/toolchain.txt
+        run: |
+          test -s target/release/libwpsio.rlib
+          rustc -Vv > target/release/toolchain.txt
       - name: Upload optimized Rust library
         uses: actions/upload-artifact@v4
         with:
