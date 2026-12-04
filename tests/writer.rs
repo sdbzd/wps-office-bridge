@@ -3135,3 +3135,86 @@ fn binary_east_asian_properties_expose_document_rules_and_double_line_style() {
     assert_eq!(layout.combine_brackets.as_deref(), Some("angle"));
     assert_eq!(layout.combine_id.as_deref(), Some("305419896"));
 }
+
+#[test]
+fn binary_drop_cap_changes_only_existing_inline_or_external_operands() {
+    use wpsio::{BinaryDropCap, DropCapPosition, WpsDocument};
+
+    fn drop_cap_fixture(external: bool, omit_vertical: bool) -> Vec<u8> {
+        let input = fixture(cfb::Version::V3);
+        let mut container = Container::from_bytes(&input).unwrap();
+        let mut word = container.require("WordDocument").unwrap().to_vec();
+        let mut properties = vec![
+            0x2c, 0x44, 0x11, 0xa5, // in text, two lines, preserved reserved bits
+            0x2f, 0x84, 12, 0, // horizontal distance
+        ];
+        if !omit_vertical {
+            properties.extend_from_slice(&[0x2e, 0x84, 6, 0]);
+        }
+        let mut inline = properties.clone();
+        if external {
+            let mut data = (properties.len() as u16).to_le_bytes().to_vec();
+            data.append(&mut properties);
+            container.set("Data", data);
+            inline = vec![0x46, 0x66, 0, 0, 0, 0];
+        }
+        let page = &mut word[9 * 512..10 * 512];
+        page[8] = 240;
+        page[480..511].fill(0);
+        page[481] = ((inline.len() + 2) / 2) as u8;
+        page[482..484].copy_from_slice(&1u16.to_le_bytes());
+        page[484..484 + inline.len()].copy_from_slice(&inline);
+        container.set("WordDocument", word);
+        container.to_bytes().unwrap()
+    }
+
+    let original = BinaryDropCap {
+        position: DropCapPosition::InText,
+        lines_to_drop: 2,
+        horizontal_distance_twips: 12,
+        vertical_distance_twips: 6,
+    };
+    let updated = BinaryDropCap {
+        position: DropCapPosition::InMargin,
+        lines_to_drop: 4,
+        horizontal_distance_twips: 16,
+        vertical_distance_twips: 8,
+    };
+    let read_cap = |doc: &WpsDocument| doc.resolve_formatting_at(4).unwrap().drop_cap().unwrap();
+
+    for external in [false, true] {
+        let input = drop_cap_fixture(external, false);
+        let WriterSource::Binary(mut writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("expected binary Writer fixture");
+        };
+        assert_eq!(read_cap(writer.document()), Some(original));
+        assert!(writer.set_drop_cap(3, updated).is_err());
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+        writer.set_drop_cap(4, original).unwrap();
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+
+        writer.set_drop_cap(4, updated).unwrap();
+        let output = writer.to_bytes().unwrap();
+        assert_eq!(input.len(), output.len());
+        assert_eq!(
+            input
+                .iter()
+                .zip(output.iter())
+                .filter(|(old, new)| old != new)
+                .count(),
+            3
+        );
+        let after = WpsDocument::from_bytes(&output).unwrap();
+        assert_eq!(read_cap(&after), Some(updated));
+        let preserved = after.resolve_formatting_at(4).unwrap().paragraph;
+        let dcs = preserved.iter().find(|op| op.opcode == 0x442c).unwrap();
+        assert_eq!(dcs.operand, [0x22, 0xa5]);
+    }
+
+    let input = drop_cap_fixture(false, true);
+    let WriterSource::Binary(mut writer) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected binary Writer fixture");
+    };
+    assert!(writer.set_drop_cap(4, updated).is_err());
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+}

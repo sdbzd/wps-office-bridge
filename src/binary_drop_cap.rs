@@ -2,7 +2,11 @@
 
 use crate::float_layout::{EmuRect, PlacedFloat, WrapInsets, WrapMode, WrapSide};
 use crate::page_layout::EMU_PER_TWIP;
-use crate::{BinaryFormatting, WpsError, WpsFormatError};
+use crate::{BinaryFormatting, Sprm, WpsDocument, WpsError, WpsFormatError};
+
+const STYLE: u16 = 0x442c;
+const HORIZONTAL_DISTANCE: [u16; 2] = [0x842f, 0x4622];
+const VERTICAL_DISTANCE: [u16; 1] = [0x842e];
 
 /// Where a dropped capital is placed relative to the paragraph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +56,7 @@ impl BinaryFormatting {
                 })
                 .transpose()
         };
-        let Some(dcs) = read(&[0x442c])? else {
+        let Some(dcs) = read(&[STYLE])? else {
             return Ok(None);
         };
         let position = match dcs & 7 {
@@ -75,10 +79,121 @@ impl BinaryFormatting {
         Ok(Some(BinaryDropCap {
             position,
             lines_to_drop,
-            horizontal_distance_twips: distance(&[0x842f, 0x4622])?,
-            vertical_distance_twips: distance(&[0x842e])?,
+            horizontal_distance_twips: distance(&HORIZONTAL_DISTANCE)?,
+            vertical_distance_twips: distance(&VERTICAL_DISTANCE)?,
         }))
     }
+}
+
+impl WpsDocument {
+    pub(crate) fn replace_drop_cap(&mut self, cp: u32, cap: BinaryDropCap) -> Result<(), WpsError> {
+        if !(1..=10).contains(&cap.lines_to_drop)
+            || cap.horizontal_distance_twips > 31_680
+            || cap.vertical_distance_twips > 31_680
+        {
+            return Err(WpsError::Write("invalid drop-cap settings".into()));
+        }
+        let units = crate::doc::resolve_units(
+            self.container
+                .require(crate::container::STREAM_WORD_DOCUMENT)?,
+            &self.clx,
+        )?;
+        if units.get(cp as usize) != Some(&13) {
+            return Err(WpsError::Write(
+                "drop-cap CP must select a paragraph mark".into(),
+            ));
+        }
+        self.edit_direct_papx(cp, |document, run, modifiers| {
+            let runs = document.paragraph_runs()?;
+            let same_run = runs.iter().filter(|projected| &projected.record == run);
+            if !same_run
+                .clone()
+                .any(|projected| projected.cp.end.checked_sub(1) == Some(cp))
+            {
+                return Err(WpsError::Write(
+                    "drop-cap paragraph mark does not end its PAPX run".into(),
+                ));
+            }
+            let mut marks = same_run
+                .flat_map(|projected| projected.cp.clone())
+                .filter(|&position| matches!(units.get(position as usize), Some(7 | 13)));
+            if marks.next() != Some(cp) || marks.next().is_some() {
+                return Err(WpsError::Write(
+                    "drop-cap PAPX is shared across paragraphs".into(),
+                ));
+            }
+            let before = document
+                .resolve_formatting_at(cp)?
+                .drop_cap()?
+                .ok_or_else(|| WpsError::Write("paragraph has no existing drop cap".into()))?;
+            let piece = document.piece_modifiers(cp)?;
+            let index = stored_operand(modifiers, &[STYLE])?;
+            let previous =
+                u16::from_le_bytes([modifiers[index].operand[0], modifiers[index].operand[1]]);
+            if !matches!(previous & 7, 1 | 2) {
+                return Err(WpsError::Write(
+                    "paragraph has no directly stored drop cap".into(),
+                ));
+            }
+            let position = match cap.position {
+                DropCapPosition::InText => 1,
+                DropCapPosition::InMargin => 2,
+            };
+            let style = (previous & 0xff00) | (u16::from(cap.lines_to_drop) << 3) | position;
+            let mut edits = Vec::new();
+            if (before.position, before.lines_to_drop) != (cap.position, cap.lines_to_drop) {
+                reject_piece_override(&piece, &[STYLE])?;
+                edits.push((index, style.to_le_bytes().to_vec()));
+            }
+            for (codes, before, after) in [
+                (
+                    HORIZONTAL_DISTANCE.as_slice(),
+                    before.horizontal_distance_twips,
+                    cap.horizontal_distance_twips,
+                ),
+                (
+                    VERTICAL_DISTANCE.as_slice(),
+                    before.vertical_distance_twips,
+                    cap.vertical_distance_twips,
+                ),
+            ] {
+                if before != after {
+                    reject_piece_override(&piece, codes)?;
+                    let index = stored_operand(modifiers, codes)?;
+                    edits.push((index, after.to_le_bytes().to_vec()));
+                }
+            }
+            Ok(edits)
+        })
+    }
+}
+
+fn stored_operand(modifiers: &[Sprm], codes: &[u16]) -> Result<usize, WpsError> {
+    let mut matches = modifiers
+        .iter()
+        .enumerate()
+        .filter(|(_, modifier)| codes.contains(&modifier.opcode));
+    let (index, modifier) = matches
+        .next()
+        .ok_or_else(|| WpsError::Write("missing directly stored drop-cap modifier".into()))?;
+    if modifier.operand.len() != 2 || matches.next().is_some() {
+        return Err(WpsError::Write(
+            "incomplete or repeated drop-cap modifier".into(),
+        ));
+    }
+    Ok(index)
+}
+
+fn reject_piece_override(piece: &[Sprm], codes: &[u16]) -> Result<(), WpsError> {
+    if piece
+        .iter()
+        .any(|modifier| codes.contains(&modifier.opcode))
+    {
+        return Err(WpsError::Write(
+            "drop-cap modifier has a piece-level override".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl BinaryDropCap {

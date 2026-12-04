@@ -64,6 +64,23 @@ impl BinaryWriter<'_> {
         &self.document
     }
 
+    /// Edit an existing native drop cap at its paragraph-mark UTF-16 position.
+    ///
+    /// Updates the stored position, line count and any changed text distances
+    /// in place. Existing frame and paragraph structure remain available for
+    /// Wordcraft to render after reopening the document.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid setting or paragraph mark, an inherited
+    /// or ambiguous drop cap, an absent changed distance, or shared PAPX data.
+    pub fn set_drop_cap(
+        &mut self,
+        paragraph_mark_cp: u32,
+        cap: crate::BinaryDropCap,
+    ) -> Result<(), WpsError> {
+        self.document.replace_drop_cap(paragraph_mark_cp, cap)
+    }
+
     /// Set continuous-section column balancing in the binary DOP in place.
     ///
     /// # Errors

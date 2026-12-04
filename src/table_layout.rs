@@ -418,15 +418,41 @@ impl WpsDocument {
                 "invalid or unsupported table row operand".into(),
             ));
         }
+        self.edit_direct_papx(cp, |document, run, modifiers| {
+            document
+                .table_row_properties(run)?
+                .ok_or_else(|| WpsError::Write("selected PAPX is not a table row".into()))?;
+            let mut selected = None;
+            for (index, entry) in modifiers.iter().enumerate() {
+                if entry.opcode == opcode
+                    && (entry.operand.len() != operand.len() || selected.replace(index).is_some())
+                {
+                    return Err(WpsError::Write(
+                        "table modifier is incomplete or repeated".into(),
+                    ));
+                }
+            }
+            let index = selected.ok_or_else(|| {
+                WpsError::Write(format!("table modifier {opcode:#06x} is absent"))
+            })?;
+            Ok(vec![(index, operand.to_vec())])
+        })
+    }
+
+    pub(crate) fn edit_direct_papx(
+        &mut self,
+        cp: u32,
+        select: impl FnOnce(&Self, &PapxRun, &[Sprm]) -> Result<Vec<(usize, Vec<u8>)>, WpsError>,
+    ) -> Result<(), WpsError> {
         let piece = self
             .clx
             .pieces
             .iter()
             .find(|piece| (piece.cp_start..piece.cp_end).contains(&cp))
-            .ok_or_else(|| WpsError::Write("table row CP outside piece table".into()))?;
+            .ok_or_else(|| WpsError::Write("paragraph CP outside piece table".into()))?;
         let width = if piece.compressed { 1 } else { 2 };
         let fc = piece.byte_offset() as u64 + u64::from(cp - piece.cp_start) * width;
-        let fc = u32::try_from(fc).map_err(|_| WpsError::Write("table row FC overflow".into()))?;
+        let fc = u32::try_from(fc).map_err(|_| WpsError::Write("paragraph FC overflow".into()))?;
 
         use crate::fkp::{self, FKP_PAGE_SIZE};
         let block = self
@@ -473,67 +499,86 @@ impl WpsDocument {
         }
         let external = self.external_papx(run)?;
         let resolved = self.paragraph_properties(run)?;
-        let properties = self
-            .table_row_properties(run)?
-            .ok_or_else(|| WpsError::Write("selected PAPX is not a table row".into()))?;
+        let modifiers = sprm::parse(&resolved)?;
+        let edits = select(self, run, &modifiers)?;
+        let mut positions = Vec::with_capacity(modifiers.len());
         let mut at = 0;
-        let mut found = None;
-        for entry in properties.modifiers {
+        for entry in &modifiers {
             if resolved.get(at..at + 2) != Some(&entry.opcode.to_le_bytes())
                 || resolved.get(at + 2..at + 2 + entry.operand.len()) != Some(&entry.operand)
             {
                 return Err(WpsError::Write(
-                    "table modifier offsets are ambiguous".into(),
+                    "PAPX modifier offsets are ambiguous".into(),
                 ));
             }
-            if entry.opcode == opcode
-                && (entry.operand.len() != operand.len() || found.replace(at + 2).is_some())
-            {
-                return Err(WpsError::Write(
-                    "table modifier is incomplete or repeated".into(),
-                ));
-            }
+            positions.push(at + 2);
             at += 2 + entry.operand.len();
         }
-        let at = found
-            .ok_or_else(|| WpsError::Write(format!("table modifier {opcode:#06x} is absent")))?;
         use crate::container::{STREAM_DATA, STREAM_WORD_DOCUMENT};
-        let (stream, at) = if let Some((range, _)) = external {
-            if at < range.len() {
-                if at + operand.len() > range.len() {
+        let mut updates = std::collections::BTreeMap::<&str, Vec<u8>>::new();
+        let mut checked_external = false;
+        let mut selected = std::collections::BTreeSet::new();
+        for (modifier, operand) in edits {
+            let &at = positions
+                .get(modifier)
+                .ok_or_else(|| WpsError::Write("unknown PAPX modifier".into()))?;
+            if operand.is_empty()
+                || operand.len() != modifiers[modifier].operand.len()
+                || !selected.insert(modifier)
+            {
+                return Err(WpsError::Write("invalid or repeated PAPX edit".into()));
+            }
+            let page_offset = entry.pn as usize * FKP_PAGE_SIZE + payload.start;
+            let (stream, byte) = if let Some((range, append_inline)) = &external {
+                if at - 2 < range.len() && at + operand.len() > range.len() {
                     return Err(WpsError::Write(
                         "modifier crosses the external PAPX boundary".into(),
                     ));
                 }
-                for item in &entries {
-                    let other = fkp::fkp_page(word, item.pn)?;
-                    for (other_index, other) in fkp::parse_papx_fkp_page(other)?.iter().enumerate()
-                    {
-                        if (item.pn, other_index) != (entry.pn, index)
-                            && let Some((other, _)) = self.external_papx(other)?
-                            && range.start - 2 < other.end
-                            && other.start - 2 < range.end
-                        {
-                            return Err(WpsError::Write("shared external PAPX properties".into()));
+                if at < range.len() {
+                    if !checked_external {
+                        for item in &entries {
+                            let other = fkp::fkp_page(word, item.pn)?;
+                            for (other_index, other) in
+                                fkp::parse_papx_fkp_page(other)?.iter().enumerate()
+                            {
+                                if (item.pn, other_index) != (entry.pn, index)
+                                    && let Some((other, _)) = self.external_papx(other)?
+                                    && range.start - 2 < other.end
+                                    && other.start - 2 < range.end
+                                {
+                                    return Err(WpsError::Write(
+                                        "shared external PAPX properties".into(),
+                                    ));
+                                }
+                            }
                         }
+                        checked_external = true;
                     }
+                    (STREAM_DATA, range.start + at)
+                } else {
+                    if !append_inline {
+                        return Err(WpsError::Write(
+                            "modifier lies outside external PAPX".into(),
+                        ));
+                    }
+                    (STREAM_WORD_DOCUMENT, page_offset + 6 + at - range.len())
                 }
-                (STREAM_DATA, range.start + at)
             } else {
-                (
-                    STREAM_WORD_DOCUMENT,
-                    entry.pn as usize * FKP_PAGE_SIZE + payload.start + 6 + at - range.len(),
-                )
+                (STREAM_WORD_DOCUMENT, page_offset + at)
+            };
+            if let std::collections::btree_map::Entry::Vacant(entry) = updates.entry(stream) {
+                entry.insert(self.container.require(stream)?.to_vec());
             }
-        } else {
-            (
-                STREAM_WORD_DOCUMENT,
-                entry.pn as usize * FKP_PAGE_SIZE + payload.start + at,
-            )
-        };
-        let mut edited = self.container.require(stream)?.to_vec();
-        edited[at..at + operand.len()].copy_from_slice(operand);
-        self.container.set(stream, edited);
+            let destination = updates
+                .get_mut(stream)
+                .and_then(|bytes| bytes.get_mut(byte..byte + operand.len()))
+                .ok_or_else(|| WpsError::Write("PAPX edit exceeds its stream".into()))?;
+            destination.copy_from_slice(&operand);
+        }
+        for (stream, bytes) in updates {
+            self.container.set(stream, bytes);
+        }
         Ok(())
     }
 }
