@@ -1,6 +1,6 @@
-# WPS Writer Bridge
+# WPS Office Bridge
 
-**WPS Writer Bridge** 是面向金山 WPS 文字原生 `.wps` 文件的 Rust 库，提供结构读取、局部保真编辑和分页布局接口。Rust crate 名为 `wpsio`，可作为 Wordcraft 的独立依赖。
+**WPS Office Bridge** 是面向金山 WPS 文字原生 `.wps` 文件的 Rust 库，提供结构读取、局部保真编辑和分页布局接口。Rust crate 名为 `wpsio`，可作为 Wordcraft 的独立依赖。
 
 ## 支持范围
 
@@ -19,7 +19,7 @@
 
 ```toml
 [dependencies]
-wpsio = { path = "../wps-writer-bridge" }
+wpsio = { path = "../wps-office-bridge" }
 ```
 
 读取并原样导出一个原生二进制文件
