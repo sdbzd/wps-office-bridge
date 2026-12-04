@@ -118,7 +118,7 @@ pub use binary_footnotes::{
 };
 pub use binary_notes_settings::{
     BinaryLegacyNoteNumbering, BinaryLegacyNoteNumberingSettings, BinaryNoteNumbering,
-    BinaryNoteNumberingSettings, BinaryNoteRestart,
+    BinaryNoteLabel, BinaryNoteNumberingSettings, BinaryNoteRestart,
 };
 pub use formatting::{FormatRun, Formatting};
 pub use ooxml::OoxmlWriter;

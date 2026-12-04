@@ -5,6 +5,9 @@ use crate::container::STREAM_WORD_DOCUMENT;
 use crate::list_label::format_number;
 use crate::{SectionLayout, WpsDocument, WpsError, WpsFormatError};
 
+mod labels;
+pub use labels::BinaryNoteLabel;
+
 /// How a binary note's counter restarts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryNoteRestart {
@@ -82,11 +85,14 @@ impl BinaryLegacyNoteNumbering {
     /// Format an already counted one-based ordinal within a numbering run.
     #[must_use]
     pub fn label(self, ordinal: i64) -> Option<String> {
-        let first = ordinal.checked_sub(1).filter(|&offset| offset >= 0)?;
-        label(
-            self.format_code?,
-            first.checked_add(i64::from(self.start_at))?,
-        )
+        label(self.format_code?, self.display_number(ordinal)?)
+    }
+
+    fn display_number(self, ordinal: i64) -> Option<i64> {
+        ordinal
+            .checked_sub(1)
+            .filter(|&offset| offset >= 0)?
+            .checked_add(i64::from(self.start_at))
     }
 }
 
