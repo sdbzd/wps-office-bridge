@@ -106,6 +106,29 @@ impl BinaryWriter<'_> {
             .replace_section_operand(index, opcode, operand)
     }
 
+    /// Set the position of footnotes in a section with a stored `sprmSFpc`.
+    ///
+    /// # Errors
+    /// Returns an error when the modifier cannot be replaced in place or
+    /// the requested layout has no value in this section modifier.
+    pub fn set_section_footnote_layout(
+        &mut self,
+        index: usize,
+        layout: crate::page_layout::FootnoteLayout,
+    ) -> Result<(), WpsError> {
+        use crate::page_layout::FootnoteLayout;
+        let value = match layout {
+            FootnoteLayout::PageBottom => 1,
+            FootnoteLayout::BeneathText => 2,
+            FootnoteLayout::ColumnBottom => {
+                return Err(WpsError::Unsupported(
+                    "column-bottom footnotes in sprmSFpc".into(),
+                ));
+            }
+        };
+        self.replace_section_operand(index, 0x303b, &[value])
+    }
+
     /// Replace an existing table row setting in the PAPX containing `cp`.
     ///
     /// Accepts header repetition (`0x3404`), row splitting (`0x3403` or

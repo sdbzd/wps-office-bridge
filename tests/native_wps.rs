@@ -420,8 +420,9 @@ fn check_vertical_merge_pagination(
 
 fn check_multicolumn_footnotes(setup: &wpsio::page_layout::PageSection) {
     use wpsio::page_layout::{
-        FlowBreak, MeasuredBlock, MeasuredBlockSection, MeasuredFootnote, MeasuredLine,
-        MeasuredParagraph, paginate_blocks_with_footnotes,
+        AnchoredFootnote, FlowBreak, FootnoteDecorationHeights, FootnoteLayout, MeasuredBlock,
+        MeasuredBlockSection, MeasuredFootnote, MeasuredFootnoteAnchor, MeasuredLine,
+        MeasuredParagraph, paginate_blocks_with_footnote_layout, paginate_blocks_with_footnotes,
     };
     let frames = setup.column_rectangles(true).unwrap();
     let height = (frames[0].bottom - frames[0].top) / 5;
@@ -466,6 +467,25 @@ fn check_multicolumn_footnotes(setup: &wpsio::page_layout::PageSection) {
         plan.footnotes[0].rect.right,
         frames.iter().map(|frame| frame.right).max().unwrap()
     );
+    let column_plan = paginate_blocks_with_footnote_layout(
+        &sections,
+        &[AnchoredFootnote {
+            section: 0,
+            block: 0,
+            anchor: MeasuredFootnoteAnchor::ParagraphLine(1),
+            reference_cp: note.reference_cp,
+            bands: &[height],
+        }],
+        FootnoteDecorationHeights {
+            separator: height,
+            ..FootnoteDecorationHeights::default()
+        },
+        FootnoteLayout::ColumnBottom,
+    )
+    .unwrap();
+    let rect = column_plan.plan.footnotes[0].rect;
+    assert_eq!((rect.left, rect.right), (frames[1].left, frames[1].right));
+    assert_eq!(rect.bottom, frames[1].bottom);
 }
 
 fn check_continuous_columns(

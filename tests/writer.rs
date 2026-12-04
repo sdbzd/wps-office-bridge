@@ -352,6 +352,51 @@ fn binary_style_and_section_edits_keep_their_physical_records() {
 }
 
 #[test]
+fn binary_section_footnote_placement_round_trips_as_one_byte() {
+    use wpsio::page_layout::FootnoteLayout;
+
+    let input = fixture(cfb::Version::V3);
+    let mut container = Container::from_bytes(&input).unwrap();
+    let mut word = container.require("WordDocument").unwrap().to_vec();
+    u16_at(&mut word, 0xa00, 11);
+    word[0xa0a..0xa0d].copy_from_slice(&[0x3b, 0x30, 1]);
+    container.set("WordDocument", word);
+    let input = container.to_bytes().unwrap();
+    let WriterSource::Binary(mut writer) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    let section = |doc: &wpsio::WpsDocument| {
+        doc.layout_sections().unwrap()[0]
+            .stored_footnote_layout()
+            .unwrap()
+    };
+    assert_eq!(section(writer.document()), Some(FootnoteLayout::PageBottom));
+    assert!(
+        writer
+            .set_section_footnote_layout(0, FootnoteLayout::ColumnBottom)
+            .is_err()
+    );
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    writer
+        .set_section_footnote_layout(0, FootnoteLayout::BeneathText)
+        .unwrap();
+    let output = writer.to_bytes().unwrap();
+    assert_eq!(output.len(), input.len());
+    assert_eq!(
+        output
+            .iter()
+            .zip(&input)
+            .filter(|(new, old)| new != old)
+            .count(),
+        1
+    );
+    assert_eq!(
+        section(&wpsio::WpsDocument::from_bytes(&output).unwrap()),
+        Some(FootnoteLayout::BeneathText)
+    );
+}
+
+#[test]
 fn binary_table_row_exposes_direct_geometry_and_repeat_header() {
     let input = fixture(cfb::Version::V3);
     let doc = wpsio::WpsDocument::from_bytes(&input).unwrap();
@@ -1793,11 +1838,95 @@ fn continuous_column_balancing_preserves_keep_chains_and_manual_breaks() {
 }
 
 #[test]
+fn column_bottom_footnote_continues_in_reading_order_across_columns_and_pages() {
+    use wpsio::page_layout::{
+        AnchoredFootnote, FlowBreak, FootnoteDecorationHeights, FootnoteDecorationKind,
+        FootnoteLayout, MeasuredBlock, MeasuredBlockSection, MeasuredFootnoteAnchor, MeasuredLine,
+        MeasuredParagraph, PageColumns, paginate_blocks_with_footnote_layout,
+    };
+    let mut setup = footnote_test_page();
+    setup.columns = PageColumns::Equal { count: 2, space: 2 };
+    setup.right_to_left = true;
+    let paragraph = |height, break_before| MeasuredParagraph {
+        lines: vec![MeasuredLine {
+            height,
+            break_before,
+        }],
+        flow: Default::default(),
+        before: 0,
+        after: 0,
+    };
+    let first = paragraph(12, None);
+    let second = paragraph(5, Some(FlowBreak::Column));
+    let third = paragraph(1, Some(FlowBreak::Page));
+    let blocks = [&first, &second, &third].map(MeasuredBlock::Paragraph);
+    let note = AnchoredFootnote {
+        section: 0,
+        block: 0,
+        anchor: MeasuredFootnoteAnchor::ParagraphLine(0),
+        reference_cp: 9,
+        bands: &[3, 11, 10],
+    };
+    let heights = FootnoteDecorationHeights {
+        separator: 2,
+        continuation_separator: 1,
+        continuation_notice: 2,
+    };
+    let output = paginate_blocks_with_footnote_layout(
+        &[MeasuredBlockSection {
+            setup: &setup,
+            blocks: &blocks,
+        }],
+        &[note],
+        heights,
+        FootnoteLayout::ColumnBottom,
+    )
+    .unwrap();
+    assert_eq!(output.plan.body.pages.len(), 2);
+    assert_eq!(output.plan.body.pages[0].lines[1].column, 1);
+    assert_eq!(
+        output
+            .plan
+            .footnotes
+            .iter()
+            .map(|item| (
+                item.page,
+                item.bands.clone(),
+                item.rect.left,
+                item.rect.right,
+                item.rect.top,
+                item.rect.bottom
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (0, 0..1, 11, 20, 15, 18),
+            (0, 1..2, 0, 9, 7, 18),
+            (1, 2..3, 11, 20, 10, 20)
+        ],
+    );
+    assert_eq!(
+        output
+            .decorations
+            .iter()
+            .map(|item| (item.page, item.kind, item.rect.left, item.rect.top))
+            .collect::<Vec<_>>(),
+        [
+            (0, FootnoteDecorationKind::Separator, 11, 13),
+            (0, FootnoteDecorationKind::ContinuationNotice, 11, 18),
+            (0, FootnoteDecorationKind::ContinuationSeparator, 0, 6),
+            (0, FootnoteDecorationKind::ContinuationNotice, 0, 18),
+            (1, FootnoteDecorationKind::ContinuationSeparator, 11, 9),
+        ],
+    );
+}
+
+#[test]
 fn multicolumn_footnotes_share_a_page_and_move_a_conflicting_table_reference() {
     use wpsio::page_layout::{
-        AnchoredFootnote, FlowBreak, MeasuredBlock, MeasuredBlockSection, MeasuredFootnoteAnchor,
-        MeasuredLine, MeasuredParagraph, MeasuredTableRow, PageColumns,
-        paginate_blocks_with_anchored_footnotes,
+        AnchoredFootnote, FlowBreak, FootnoteDecorationHeights, FootnoteLayout, MeasuredBlock,
+        MeasuredBlockSection, MeasuredFootnoteAnchor, MeasuredLine, MeasuredParagraph,
+        MeasuredTableRow, PageColumns, paginate_blocks_with_anchored_footnotes,
+        paginate_blocks_with_footnote_layout,
     };
     let mut setup = footnote_test_page();
     setup.columns = PageColumns::Equal { count: 2, space: 2 };
@@ -1810,7 +1939,10 @@ fn multicolumn_footnotes_share_a_page_and_move_a_conflicting_table_reference() {
         before: 0,
         after: 0,
     };
-    let first = paragraph(12, None);
+    let first = MeasuredParagraph {
+        after: 1,
+        ..paragraph(12, None)
+    };
     let second = paragraph(2, Some(FlowBreak::Column));
     let table = [MeasuredTableRow {
         bands: &[2],
@@ -1861,6 +1993,56 @@ fn multicolumn_footnotes_share_a_page_and_move_a_conflicting_table_reference() {
             ))
             .collect::<Vec<_>>(),
         [(44, 0, 0, 20, 17), (55, 1, 0, 20, 16)]
+    );
+    let columns = paginate_blocks_with_footnote_layout(
+        &sections,
+        &notes,
+        FootnoteDecorationHeights {
+            separator: 2,
+            continuation_separator: 1,
+            continuation_notice: 0,
+        },
+        FootnoteLayout::ColumnBottom,
+    )
+    .unwrap();
+    assert_eq!(columns.plan.body.pages.len(), 1);
+    assert_eq!(columns.plan.body.table_rows[0].column, 1);
+    assert_eq!(
+        columns
+            .plan
+            .footnotes
+            .iter()
+            .map(|note| (note.page, note.rect.left, note.rect.right, note.rect.top))
+            .collect::<Vec<_>>(),
+        [(0, 11, 20, 13), (0, 11, 20, 16)]
+    );
+    assert_eq!(columns.decorations.len(), 1);
+
+    let beneath = paginate_blocks_with_footnote_layout(
+        &sections,
+        &notes[..1],
+        FootnoteDecorationHeights {
+            separator: 2,
+            continuation_separator: 1,
+            continuation_notice: 0,
+        },
+        FootnoteLayout::BeneathText,
+    )
+    .unwrap();
+    assert_eq!(beneath.plan.body.pages.len(), 1);
+    assert_eq!(
+        (
+            beneath.decorations[0].rect.top,
+            beneath.decorations[0].rect.bottom
+        ),
+        (12, 14)
+    );
+    assert_eq!(
+        (
+            beneath.plan.footnotes[0].rect.top,
+            beneath.plan.footnotes[0].rect.bottom
+        ),
+        (14, 17)
     );
 }
 

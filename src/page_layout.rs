@@ -13,7 +13,7 @@ use crate::float_layout::EmuRect;
 use crate::format::xml_text;
 use crate::ooxml_headers::{document_body, section_nodes};
 use crate::ooxml_table::grid_twips;
-use crate::page_footnotes::{FootnoteFlow, tail_height};
+use crate::page_footnotes::{FootnoteArea, FootnoteFlow, tail_height};
 use crate::theme_parts::settings_namespace;
 use crate::word_xml::{WORD_NAMESPACES, child, related_part, value};
 use crate::{
@@ -151,6 +151,28 @@ impl BinaryFormatting {
             keep_with_next: flag(0x2406, false),
             keep_lines: flag(0x2405, false),
             widow_control: flag(0x2431, true),
+        }
+    }
+}
+
+impl SectionLayout {
+    /// Read the explicitly stored binary footnote placement for this section.
+    /// A missing operand leaves placement to the document default.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown value in a stored `sprmSFpc`.
+    pub fn stored_footnote_layout(&self) -> Result<Option<FootnoteLayout>, WpsError> {
+        let value = self
+            .modifiers
+            .iter()
+            .rev()
+            .find(|op| op.opcode == 0x303b)
+            .and_then(|op| op.operand.first());
+        match value {
+            None => Ok(None),
+            Some(1) => Ok(Some(FootnoteLayout::PageBottom)),
+            Some(2) => Ok(Some(FootnoteLayout::BeneathText)),
+            _ => Err(invalid("invalid stored section footnote placement")),
         }
     }
 }
@@ -348,6 +370,18 @@ pub struct FootnoteDecorationHeights {
     pub separator: i64,
     pub continuation_separator: i64,
     pub continuation_notice: i64,
+}
+
+/// Footnote placement for measured page and column flow.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum FootnoteLayout {
+    /// One footnote area across the page body.
+    #[default]
+    PageBottom,
+    /// A separate footnote area at the foot of each body column.
+    ColumnBottom,
+    /// One page-wide footnote area immediately beneath the last body line.
+    BeneathText,
 }
 
 /// The story used for a footnote decoration.
@@ -875,7 +909,26 @@ pub fn paginate_blocks_with_footnote_decorations(
     notes: &[AnchoredFootnote<'_>],
     decorations: FootnoteDecorationHeights,
 ) -> Result<PlannedDecoratedFootnoteFlow, WpsError> {
-    let flow = FootnoteFlow::new(decorations)?;
+    paginate_blocks_with_footnote_layout(sections, notes, decorations, FootnoteLayout::PageBottom)
+}
+
+/// Paginate measured notes with page-wide or per-column reservations.
+/// For column-bottom layout, measure the notes and decorations for the column
+/// width. Pending notes continue into the next body column in reading order.
+/// A manual page break advances the pending note to the next physical page.
+/// For beneath-text layout, the reserved footnote area follows the deepest
+/// body column on the page.
+///
+/// # Errors
+/// Returns an error for invalid measurements, anchors or geometry, or when
+/// the reference and its first footnote band cannot fit in an empty frame.
+pub fn paginate_blocks_with_footnote_layout(
+    sections: &[MeasuredBlockSection<'_>],
+    notes: &[AnchoredFootnote<'_>],
+    decorations: FootnoteDecorationHeights,
+    layout: FootnoteLayout,
+) -> Result<PlannedDecoratedFootnoteFlow, WpsError> {
+    let flow = FootnoteFlow::new(decorations, layout)?;
     let mut refs = BTreeSet::new();
     let mut by_block = BTreeMap::<_, Vec<_>>::new();
     for &note in notes {
@@ -955,6 +1008,7 @@ fn paginate_flow<'a>(
     }
     if let Some(setup) = previous {
         cursor.finish_notes(sections.len() - 1, setup)?;
+        cursor.close_note_area();
     }
     let (footnotes, decorations) = cursor.footnotes.into_positions();
     Ok(PlannedDecoratedFootnoteFlow {
@@ -977,6 +1031,7 @@ struct FlowCursor<'a> {
     y: i64,
     band_top: Option<i64>,
     completed_column_bottom: Option<i64>,
+    page_content_bottom: Option<i64>,
     page_body: Option<EmuRect>,
     floating_table_capacity: Option<i64>,
     next_number: i64,
@@ -1007,7 +1062,7 @@ impl<'a> FlowCursor<'a> {
             return Ok(());
         }
         if setup.start == SectionStart::NextColumn && same && self.column + 1 < self.columns.len() {
-            self.next_column();
+            self.next_column()?;
             return Ok(());
         }
         if let Some(previous) = previous {
@@ -1055,17 +1110,16 @@ impl<'a> FlowCursor<'a> {
         body: EmuRect,
     ) -> Result<(), WpsError> {
         if !self.pages.is_empty() {
-            self.fill_footnotes();
-            let frame = self.note_frame();
-            self.footnotes.close_page(self.pages.len() - 1, frame);
+            self.close_note_area();
         }
         self.columns = columns;
         self.page_body = Some(body);
         self.column = 0;
         self.band_top = None;
         self.completed_column_bottom = None;
+        self.page_content_bottom = None;
         self.y = self.frame().top;
-        self.footnotes.new_page();
+        self.footnotes.new_area();
         self.pages.push(PlannedPage {
             section: index,
             width: size.0,
@@ -1074,31 +1128,57 @@ impl<'a> FlowCursor<'a> {
             lines: Vec::new(),
         });
         self.next_number = self.next_number.saturating_add(1);
-        if self.footnotes.has_pending() {
-            self.fill_footnotes();
-            if self.footnotes.reserved() == 0 {
-                return Err(invalid("footnote continuation band exceeds an empty page"));
-            }
-        }
-        Ok(())
+        self.start_pending_notes()
     }
 
     fn fill_footnotes(&mut self) {
         let frame = self.note_frame();
         self.footnotes.fill(
-            self.pages.len() - 1,
+            self.note_area(),
             frame,
-            frame.bottom.saturating_sub(
-                self.completed_column_bottom
-                    .map_or(self.y, |bottom| bottom.max(self.y)),
-            ),
+            frame.bottom.saturating_sub(self.note_text_end()),
         );
+    }
+
+    fn note_text_end(&self) -> i64 {
+        if self.footnotes.per_column() {
+            self.y
+        } else {
+            self.completed_column_bottom
+                .map_or(self.y, |bottom| bottom.max(self.y))
+        }
+    }
+
+    fn close_note_area(&mut self) {
+        self.fill_footnotes();
+        let frame = self.note_frame();
+        self.footnotes.close_area(
+            self.note_area(),
+            frame,
+            self.page_content_bottom.unwrap_or(frame.top),
+        );
+    }
+
+    fn start_pending_notes(&mut self) -> Result<(), WpsError> {
+        if self.footnotes.has_pending() {
+            self.fill_footnotes();
+            if self.footnotes.reserved() == 0 {
+                return Err(invalid(
+                    "footnote continuation band exceeds an empty page frame",
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn finish_notes(&mut self, section: usize, setup: &PageSection) -> Result<(), WpsError> {
         self.fill_footnotes();
         while self.footnotes.has_pending() {
-            self.page(section, setup)?;
+            if self.footnotes.per_column() {
+                self.advance(FlowBreak::Column, section, setup)?;
+            } else {
+                self.page(section, setup)?;
+            }
         }
         Ok(())
     }
@@ -1110,24 +1190,43 @@ impl<'a> FlowCursor<'a> {
         setup: &PageSection,
     ) -> Result<(), WpsError> {
         if kind == FlowBreak::Column && self.column + 1 < self.columns.len() {
-            self.next_column();
-            Ok(())
+            self.next_column()
         } else {
             self.page(index, setup)
         }
     }
 
-    fn next_column(&mut self) {
+    fn next_column(&mut self) -> Result<(), WpsError> {
+        let per_column = self.footnotes.per_column();
+        if per_column {
+            self.close_note_area();
+            self.footnotes.new_area();
+        }
         self.completed_column_bottom = Some(
             self.completed_column_bottom
                 .map_or(self.y, |bottom| bottom.max(self.y)),
         );
         self.column += 1;
         self.y = self.frame().top;
+        if per_column {
+            self.start_pending_notes()?;
+        }
+        Ok(())
+    }
+
+    fn note_area(&self) -> FootnoteArea {
+        FootnoteArea {
+            page: self.pages.len() - 1,
+            column: if self.footnotes.per_column() {
+                self.column
+            } else {
+                0
+            },
+        }
     }
 
     fn note_frame(&self) -> EmuRect {
-        if self.columns.len() > 1 {
+        if self.columns.len() > 1 && !self.footnotes.per_column() {
             self.page_body.unwrap_or_else(|| self.frame())
         } else {
             self.frame()
@@ -1168,6 +1267,7 @@ impl<'a> FlowCursor<'a> {
 
     fn fits_completed_columns(&self, extra_notes: i128) -> bool {
         extra_notes == 0
+            || self.footnotes.per_column()
             || self.completed_column_bottom.is_none_or(|bottom| {
                 i128::from(self.frame().bottom) - i128::from(bottom)
                     >= i128::from(self.footnotes.reserved())
@@ -1393,7 +1493,7 @@ impl<'a> FlowCursor<'a> {
                     row_notes.split_at(notes_through(row_notes, TableBand { row, band: end - 1 }));
                 let frame = self.note_frame();
                 for &note in placed_notes {
-                    self.footnotes.reference(note, self.pages.len() - 1, frame);
+                    self.footnotes.reference(note, self.note_area(), frame);
                 }
                 row_notes = rest;
                 output.push(self.row_fragment(section, block, row, start..end, height, false));
@@ -1418,6 +1518,7 @@ impl<'a> FlowCursor<'a> {
             ..self.frame()
         };
         self.y = rect.bottom;
+        self.record_content_bottom(rect.bottom);
         PositionedTableRow {
             page: self.pages.len() - 1,
             section,
@@ -1510,10 +1611,11 @@ impl<'a> FlowCursor<'a> {
                         }
                         let note_frame = self.note_frame();
                         self.footnotes
-                            .reference(*note, self.pages.len() - 1, note_frame);
+                            .reference(*note, self.note_area(), note_frame);
                         notes = rest;
                     }
                     let bottom = self.y.saturating_add(item.lines[line].height);
+                    self.record_content_bottom(bottom);
                     let page = self
                         .pages
                         .last_mut()
@@ -1539,6 +1641,13 @@ impl<'a> FlowCursor<'a> {
         }
         self.y = self.y.saturating_add(item.after);
         Ok(())
+    }
+
+    fn record_content_bottom(&mut self, bottom: i64) {
+        self.page_content_bottom = Some(
+            self.page_content_bottom
+                .map_or(bottom, |previous| previous.max(bottom)),
+        );
     }
 }
 

@@ -1,10 +1,10 @@
 //! Measured footnote allocation shared by the block pagination entry points.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::float_layout::EmuRect;
 use crate::page_layout::{
-    AnchoredFootnote, FootnoteDecorationHeights, FootnoteDecorationKind,
+    AnchoredFootnote, FootnoteDecorationHeights, FootnoteDecorationKind, FootnoteLayout,
     PositionedFootnoteDecoration, PositionedFootnoteFragment,
 };
 use crate::{WpsError, WpsFormatError};
@@ -12,11 +12,19 @@ use crate::{WpsError, WpsFormatError};
 #[derive(Default)]
 pub(crate) struct FootnoteFlow<'a> {
     decorations: FootnoteDecorationHeights,
+    layout: FootnoteLayout,
     reserved: i64,
-    fragments: Vec<PositionedFootnoteFragment>,
-    notices: Vec<PositionedFootnoteDecoration>,
+    fragments: Vec<(FootnoteArea, PositionedFootnoteFragment)>,
+    notices: BTreeMap<FootnoteArea, PositionedFootnoteDecoration>,
+    text_bottoms: BTreeMap<FootnoteArea, i64>,
     pending: VecDeque<PendingFootnote<'a>>,
     pending_height: i128,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct FootnoteArea {
+    pub(crate) page: usize,
+    pub(crate) column: usize,
 }
 
 struct PendingFootnote<'a> {
@@ -26,7 +34,10 @@ struct PendingFootnote<'a> {
 }
 
 impl<'a> FootnoteFlow<'a> {
-    pub(crate) fn new(decorations: FootnoteDecorationHeights) -> Result<Self, WpsError> {
+    pub(crate) fn new(
+        decorations: FootnoteDecorationHeights,
+        layout: FootnoteLayout,
+    ) -> Result<Self, WpsError> {
         if decorations.separator < 0
             || decorations.continuation_separator < 0
             || decorations.continuation_notice < 0
@@ -37,8 +48,13 @@ impl<'a> FootnoteFlow<'a> {
         }
         Ok(Self {
             decorations,
+            layout,
             ..Self::default()
         })
+    }
+
+    pub(crate) fn per_column(&self) -> bool {
+        self.layout == FootnoteLayout::ColumnBottom
     }
 
     pub(crate) fn reserved(&self) -> i64 {
@@ -62,26 +78,34 @@ impl<'a> FootnoteFlow<'a> {
         !self.pending.is_empty()
     }
 
-    pub(crate) fn new_page(&mut self) {
+    pub(crate) fn new_area(&mut self) {
         self.reserved = 0;
     }
 
     /// The reference placement has already budgeted for the first band.
-    pub(crate) fn reference(&mut self, note: AnchoredFootnote<'a>, page: usize, frame: EmuRect) {
+    pub(crate) fn reference(
+        &mut self,
+        note: AnchoredFootnote<'a>,
+        area: FootnoteArea,
+        frame: EmuRect,
+    ) {
         if self.reserved == 0 {
             self.reserved = self.decorations.separator;
         }
         let fragment = self.fragments.len();
         let height = note.bands[0];
-        self.fragments.push(PositionedFootnoteFragment {
-            reference_cp: note.reference_cp,
-            page,
-            bands: 0..1,
-            rect: EmuRect {
-                top: frame.bottom - height,
-                ..frame
+        self.fragments.push((
+            area,
+            PositionedFootnoteFragment {
+                reference_cp: note.reference_cp,
+                page: area.page,
+                bands: 0..1,
+                rect: EmuRect {
+                    top: frame.bottom - height,
+                    ..frame
+                },
             },
-        });
+        ));
         self.reserved += height;
         if note.bands.len() > 1 {
             self.pending_height += tail_height(note);
@@ -94,7 +118,7 @@ impl<'a> FootnoteFlow<'a> {
     }
 
     /// Fill unused body space with pending bands in reference order.
-    pub(crate) fn fill(&mut self, page: usize, frame: EmuRect, available: i64) {
+    pub(crate) fn fill(&mut self, area: FootnoteArea, frame: EmuRect, available: i64) {
         while let Some(pending) = self.pending.front_mut() {
             let separator = if self.reserved == 0 {
                 self.decorations.continuation_separator
@@ -122,21 +146,24 @@ impl<'a> FootnoteFlow<'a> {
             let height = pending.note.bands[start..end].iter().sum::<i64>();
             self.reserved += separator + height;
             self.pending_height -= i128::from(height);
-            let fragment = &mut self.fragments[pending.fragment];
-            if fragment.page == page {
+            let (fragment_area, fragment) = &mut self.fragments[pending.fragment];
+            if *fragment_area == area {
                 fragment.bands.end = end;
                 fragment.rect.top -= height;
             } else {
                 pending.fragment = self.fragments.len();
-                self.fragments.push(PositionedFootnoteFragment {
-                    reference_cp: pending.note.reference_cp,
-                    page,
-                    bands: start..end,
-                    rect: EmuRect {
-                        top: frame.bottom - height,
-                        ..frame
+                self.fragments.push((
+                    area,
+                    PositionedFootnoteFragment {
+                        reference_cp: pending.note.reference_cp,
+                        page: area.page,
+                        bands: start..end,
+                        rect: EmuRect {
+                            top: frame.bottom - height,
+                            ..frame
+                        },
                     },
-                });
+                ));
             }
             pending.next_band = end;
             if end == pending.note.bands.len() {
@@ -145,16 +172,35 @@ impl<'a> FootnoteFlow<'a> {
         }
     }
 
-    pub(crate) fn close_page(&mut self, page: usize, frame: EmuRect) {
-        if self.has_pending() && self.decorations.continuation_notice > 0 {
-            self.notices.push(PositionedFootnoteDecoration {
-                page,
-                kind: FootnoteDecorationKind::ContinuationNotice,
-                rect: EmuRect {
-                    top: frame.bottom - self.decorations.continuation_notice,
-                    ..frame
+    pub(crate) fn close_area(&mut self, area: FootnoteArea, frame: EmuRect, text_end: i64) {
+        let notice = if self.has_pending() {
+            self.decorations.continuation_notice
+        } else {
+            0
+        };
+        let bottom = if self.layout == FootnoteLayout::BeneathText && self.reserved > 0 {
+            let bottom = text_end
+                .saturating_add(self.reserved)
+                .saturating_add(notice)
+                .min(frame.bottom);
+            self.text_bottoms.insert(area, bottom);
+            bottom
+        } else {
+            frame.bottom
+        };
+        if notice > 0 {
+            self.notices.insert(
+                area,
+                PositionedFootnoteDecoration {
+                    page: area.page,
+                    kind: FootnoteDecorationKind::ContinuationNotice,
+                    rect: EmuRect {
+                        top: bottom.saturating_sub(notice),
+                        bottom,
+                        ..frame
+                    },
                 },
-            });
+            );
         }
     }
 
@@ -165,35 +211,34 @@ impl<'a> FootnoteFlow<'a> {
         Vec<PositionedFootnoteDecoration>,
     ) {
         let mut next_bottom = None;
-        let mut notices = self.notices.iter().rev().peekable();
-        for note in self.fragments.iter_mut().rev() {
+        for (area, note) in self.fragments.iter_mut().rev() {
             let bottom = next_bottom
-                .filter(|(page, _)| *page == note.page)
+                .filter(|(previous, _)| previous == area)
                 .map_or_else(
                     || {
-                        if notices
-                            .peek()
-                            .is_some_and(|notice| notice.page == note.page)
-                        {
-                            notices
-                                .next()
-                                .map_or(note.rect.bottom, |notice| notice.rect.top)
-                        } else {
-                            note.rect.bottom
-                        }
+                        self.notices.get(area).map_or_else(
+                            || {
+                                self.text_bottoms
+                                    .get(area)
+                                    .copied()
+                                    .unwrap_or(note.rect.bottom)
+                            },
+                            |notice| notice.rect.top,
+                        )
                     },
                     |(_, above)| above,
                 );
             note.rect.top = bottom - (note.rect.bottom - note.rect.top);
             note.rect.bottom = bottom;
-            next_bottom = Some((note.page, note.rect.top));
+            next_bottom = Some((*area, note.rect.top));
         }
-        let mut last_page = None;
-        for note in &self.fragments {
-            if last_page == Some(note.page) {
+        let mut decorations: Vec<_> = self.notices.into_iter().collect();
+        let mut last_area = None;
+        for (area, note) in &self.fragments {
+            if last_area == Some(area) {
                 continue;
             }
-            last_page = Some(note.page);
+            last_area = Some(area);
             let (height, kind) = if note.bands.start == 0 {
                 (
                     self.decorations.separator,
@@ -206,20 +251,28 @@ impl<'a> FootnoteFlow<'a> {
                 )
             };
             if height > 0 {
-                self.notices.push(PositionedFootnoteDecoration {
-                    page: note.page,
-                    kind,
-                    rect: EmuRect {
-                        top: note.rect.top - height,
-                        bottom: note.rect.top,
-                        ..note.rect
+                decorations.push((
+                    *area,
+                    PositionedFootnoteDecoration {
+                        page: note.page,
+                        kind,
+                        rect: EmuRect {
+                            top: note.rect.top - height,
+                            bottom: note.rect.top,
+                            ..note.rect
+                        },
                     },
-                });
+                ));
             }
         }
-        self.notices
-            .sort_unstable_by_key(|item| (item.page, item.rect.top));
-        (self.fragments, self.notices)
+        decorations.sort_unstable_by_key(|(area, item)| (*area, item.rect.top));
+        (
+            self.fragments.into_iter().map(|(_, note)| note).collect(),
+            decorations
+                .into_iter()
+                .map(|(_, decoration)| decoration)
+                .collect(),
+        )
     }
 }
 
