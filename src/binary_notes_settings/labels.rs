@@ -222,6 +222,44 @@ fn assign_labels(
         .collect()
 }
 
+fn endnote_destinations(
+    sections: &[SectionLayout],
+    dop: Option<&[u8]>,
+) -> Result<Option<Vec<usize>>, WpsError> {
+    let Some(dop) = dop else {
+        return Ok(None);
+    };
+    // DopBase.epc is at the beginning of the word following rncEdn/nEdn.
+    let epc = *dop
+        .get(54)
+        .ok_or_else(|| WpsFormatError::Truncated("DopBase endnote placement".into()))?
+        & 3;
+    let mut destination = sections.len() - 1;
+    let mut destinations = vec![destination; sections.len()];
+    match epc {
+        0 => {
+            for (index, section) in sections.iter().enumerate().rev() {
+                // sprmSFEndnote = 0 defers to the next section showing endnotes.
+                match section
+                    .modifiers
+                    .iter()
+                    .rev()
+                    .find(|item| item.opcode == 0x3012)
+                    .map(|item| item.operand.as_slice())
+                {
+                    None | Some([1]) => destination = index,
+                    Some([0]) => {}
+                    _ => return Err(invalid("invalid section endnote suppression")),
+                }
+                destinations[index] = destination;
+            }
+        }
+        3 => {}
+        _ => return Err(invalid("invalid document endnote placement")),
+    }
+    Ok(Some(destinations))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -394,42 +432,4 @@ mod tests {
             [Some("iv"), Some("v"), Some("iv")]
         );
     }
-}
-
-fn endnote_destinations(
-    sections: &[SectionLayout],
-    dop: Option<&[u8]>,
-) -> Result<Option<Vec<usize>>, WpsError> {
-    let Some(dop) = dop else {
-        return Ok(None);
-    };
-    // DopBase.epc is at the beginning of the word following rncEdn/nEdn.
-    let epc = *dop
-        .get(54)
-        .ok_or_else(|| WpsFormatError::Truncated("DopBase endnote placement".into()))?
-        & 3;
-    let mut destination = sections.len() - 1;
-    let mut destinations = vec![destination; sections.len()];
-    match epc {
-        0 => {
-            for (index, section) in sections.iter().enumerate().rev() {
-                // sprmSFEndnote = 0 defers to the next section showing endnotes.
-                match section
-                    .modifiers
-                    .iter()
-                    .rev()
-                    .find(|item| item.opcode == 0x3012)
-                    .map(|item| item.operand.as_slice())
-                {
-                    None | Some([1]) => destination = index,
-                    Some([0]) => {}
-                    _ => return Err(invalid("invalid section endnote suppression")),
-                }
-                destinations[index] = destination;
-            }
-        }
-        3 => {}
-        _ => return Err(invalid("invalid document endnote placement")),
-    }
-    Ok(Some(destinations))
 }

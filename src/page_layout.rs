@@ -1815,7 +1815,8 @@ impl<'a> FlowCursor<'a> {
                 // A line or an orphan-control pair can exceed an empty frame.
                 let end = index + fit.max(1);
                 self.y = self.y.saturating_add(before);
-                for line in index..end {
+                for (offset, measured) in item.lines[index..end].iter().enumerate() {
+                    let line = index + offset;
                     let frame = self.frame();
                     while let Some((note, rest)) = notes.split_first() {
                         if note.anchor != MeasuredFootnoteAnchor::ParagraphLine(line) {
@@ -1826,7 +1827,7 @@ impl<'a> FlowCursor<'a> {
                             .reference(*note, self.note_area(), note_frame);
                         notes = rest;
                     }
-                    let bottom = self.y.saturating_add(item.lines[line].height);
+                    let bottom = self.y.saturating_add(measured.height);
                     self.record_content_bottom(bottom);
                     let page = self
                         .pages

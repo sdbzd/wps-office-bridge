@@ -131,7 +131,7 @@ fn read_plc(
     let count = (plc.len() - 4) / (4 + SPA_SIZE);
     let (cps, records) = plc.split_at((count + 1) * 4);
     let mut previous = None;
-    for (cp, record) in cps.chunks_exact(4).zip(records.chunks_exact(SPA_SIZE)) {
+    for (cp, record) in cps.as_chunks::<4>().0.iter().zip(records.as_chunks::<SPA_SIZE>().0) {
         let cp = le32(cp);
         if cp >= story_range.end - story_range.start || previous.is_some_and(|prior| cp <= prior) {
             return Err(invalid("invalid PlcfSpa anchor position"));
@@ -298,7 +298,7 @@ fn read_shape_properties(mut bytes: &[u8], props: &mut ShapeProperties) -> Resul
             .bytes
             .split_at_checked(entries_len)
             .ok_or_else(truncated_art)?;
-        for entry in entries.chunks_exact(6) {
+        for entry in entries.as_chunks::<6>().0 {
             let flags = le16(entry);
             let id = flags & 0x3fff;
             let value = le32(&entry[2..]);
