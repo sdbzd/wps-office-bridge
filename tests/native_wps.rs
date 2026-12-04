@@ -161,6 +161,7 @@ fn public_native_wps_layout_and_round_trip() {
                 assert_eq!(anchors.len(), 3);
                 check_continuous_columns(&mut source, &sections[2].setup, &sections[3].setup);
                 check_multicolumn_footnotes(&sections[2].setup);
+                check_native_binding_mode(&bytes);
             }
             "zhuhai-03.wps" => {
                 let [group] = groups.as_slice() else {
@@ -205,6 +206,38 @@ fn public_native_wps_layout_and_round_trip() {
             _ => {}
         }
     }
+}
+
+fn check_native_binding_mode(bytes: &[u8]) {
+    use wpsio::page_layout::BinaryBindingMode;
+    let WriterSource::Binary(mut source) = WriterSource::from_bytes(bytes).unwrap() else {
+        panic!("expected binary WPS");
+    };
+    let old = &source.document().read_binary_page_sections().unwrap()[0].setup;
+    let (mode, mirrored, top) = if old.mirrored_margins {
+        (BinaryBindingMode::Top, false, true)
+    } else {
+        (BinaryBindingMode::Mirrored, true, false)
+    };
+    source.set_binding_mode(mode).unwrap();
+    let output = source.to_bytes().unwrap();
+    assert_eq!(output.len(), bytes.len());
+    let changes: Vec<_> = bytes
+        .iter()
+        .zip(output.iter())
+        .filter_map(|(&old, &new)| (old != new).then_some(old ^ new))
+        .collect();
+    assert!((1..=2).contains(&changes.len()));
+    assert!(changes.iter().all(|change| matches!(change, 0x20 | 0x80)));
+    let reopened = wpsio::WpsDocument::from_bytes(&output).unwrap();
+    assert!(
+        reopened
+            .read_binary_page_sections()
+            .unwrap()
+            .iter()
+            .all(|section| section.setup.mirrored_margins == mirrored
+                && section.setup.gutter_at_top == top)
+    );
 }
 
 fn check_native_anchor_reflow(

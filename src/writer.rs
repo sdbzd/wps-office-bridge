@@ -90,6 +90,14 @@ impl BinaryWriter<'_> {
     ///
     /// See [`WpsDocument::layout_sections`] for the indexed section records
     /// and the original operands. Page dimensions and horizontal margins use
+    /// Change the binary document's binding mode within its stored DOP fields.
+    ///
+    /// # Errors
+    /// Returns an error when the DOP is missing or too short for these fields.
+    pub fn set_binding_mode(&mut self, mode: crate::page_layout::BinaryBindingMode) -> Result<(), WpsError> {
+        self.document.edit_binary_binding_mode(mode)
+    }
+
     /// little-endian twips, for example opcode `0xB021` for the left margin.
     ///
     /// # Errors

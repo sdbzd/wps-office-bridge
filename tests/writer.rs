@@ -352,6 +352,75 @@ fn binary_style_and_section_edits_keep_their_physical_records() {
 }
 
 #[test]
+fn binary_page_geometry_uses_dop_gutter_and_sepx_page_number_style() {
+    use wpsio::page_layout::{BinaryBindingMode, EMU_PER_TWIP};
+
+    let input = fixture(cfb::Version::V3);
+    let mut container = Container::from_bytes(&input).unwrap();
+    let mut word = container.require("WordDocument").unwrap().to_vec();
+    let mut table = container.require("1Table").unwrap().to_vec();
+    let extra = [
+        0x22, 0xb0, 0xd0, 2, // right margin, 720 twips
+        0x25, 0xb0, 120, 0, // gutter, 120 twips
+        0x0e, 0x30, 2, // lower Roman page numbers
+        0x11, 0x30, 1, // restart page numbering
+        0x1c, 0x50, 4, 0, // starting page number
+    ];
+    u16_at(&mut word, 0xa00, 8 + extra.len() as u16);
+    word[0xa0a..0xa0a + extra.len()].copy_from_slice(&extra);
+    let dop_start = table.len();
+    u32_at(&mut word, 0x9a + 31 * 8, dop_start as u32);
+    u32_at(&mut word, 0x9e + 31 * 8, 84);
+    table.extend([0; 84]);
+    table[dop_start + 6] = 0x20;
+    table[dop_start + 83] = 0x80;
+    container.set("WordDocument", word);
+    container.set("1Table", table);
+    let input = container.to_bytes().unwrap();
+    let WriterSource::Binary(mut source) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    let doc = source.document();
+    let setup = &doc.read_binary_page_sections().unwrap()[0].setup;
+    assert!(setup.mirrored_margins && !setup.gutter_at_top);
+    assert_eq!(
+        setup.column_rectangles(true).unwrap()[0].left,
+        1560 * EMU_PER_TWIP
+    );
+    assert_eq!(
+        setup.column_rectangles(false).unwrap()[0].left,
+        720 * EMU_PER_TWIP
+    );
+    assert_eq!(setup.page_number_start, Some(4));
+    assert_eq!(setup.page_number_format.as_deref(), Some("lowerRoman"));
+    assert_eq!(
+        doc.layout_sections().unwrap()[0]
+            .binary_page_number_label(4)
+            .as_deref(),
+        Some("iv")
+    );
+
+    source.set_binding_mode(BinaryBindingMode::Top).unwrap();
+    let output = source.to_bytes().unwrap();
+    assert_eq!(output.len(), input.len());
+    assert_eq!(
+        input
+            .iter()
+            .zip(output.iter())
+            .filter(|(old, new)| old != new)
+            .count(),
+        1
+    );
+    let doc = wpsio::WpsDocument::from_bytes(&output).unwrap();
+    let setup = &doc.read_binary_page_sections().unwrap()[0].setup;
+    assert!(!setup.mirrored_margins && setup.gutter_at_top);
+    assert_eq!(
+        setup.column_rectangles(true).unwrap()[0].top,
+        1560 * EMU_PER_TWIP
+    );
+}
+
+#[test]
 fn binary_section_footnote_placement_round_trips_as_one_byte() {
     use wpsio::page_layout::FootnoteLayout;
 

@@ -59,6 +59,17 @@ pub enum SectionStart {
     OddPage,
 }
 
+/// The standard binary document's binding and mirrored-margin options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryBindingMode {
+    /// Use a side gutter without alternating the left and right margins.
+    Side,
+    /// Swap the left and right margins and their binding edge on even pages.
+    Mirrored,
+    /// Place the binding gutter at the top of the page.
+    Top,
+}
+
 /// Page margins in EMU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageMargins {
@@ -165,6 +176,24 @@ impl BinaryFormatting {
 }
 
 impl SectionLayout {
+    /// Format a page number with this section's stored binary number style.
+    /// Unspecified styles use decimal. Unsupported styles return no label.
+    #[must_use]
+    pub fn binary_page_number_label(&self, number: i64) -> Option<String> {
+        let style = self.stored_page_number_code().unwrap_or(0);
+        crate::list_label::format_number(crate::binary_list_labels::formatted_code(style)?, number)
+    }
+
+    fn stored_page_number_code(&self) -> Option<u8> {
+        self.modifiers
+            .iter()
+            .rev()
+            .find(|op| op.opcode == 0x300e)?
+            .operand
+            .first()
+            .copied()
+    }
+
     /// Read the explicitly stored binary footnote placement for this section.
     /// A missing operand leaves placement to the document default.
     ///
@@ -517,6 +546,20 @@ impl OoxmlWriter<'_> {
 }
 
 impl WpsDocument {
+    pub(crate) fn edit_binary_binding_mode(
+        &mut self,
+        mode: BinaryBindingMode,
+    ) -> Result<(), WpsError> {
+        let (offset, dop) = self
+            .table_block_with_offset(31)?
+            .filter(|(_, dop)| dop.len() >= 84)
+            .ok_or_else(|| WpsError::Write("missing binary DOP binding fields".into()))?;
+        let mut updated = dop.to_vec();
+        updated[6] = (updated[6] & !0x20) | (u8::from(mode == BinaryBindingMode::Mirrored) << 5);
+        updated[83] = (updated[83] & !0x80) | (u8::from(mode == BinaryBindingMode::Top) << 7);
+        self.table.overwrite(offset, &updated)
+    }
+
     /// Read manual breaks in the binary main story. Section boundaries are
     /// represented separately by [`Self::read_binary_page_sections`].
     /// # Errors
@@ -565,11 +608,21 @@ impl WpsDocument {
                 modifiers: Vec::new(),
             });
         }
-        records.iter().map(binary_section).collect()
+        let dop = self.table_block(31)?.unwrap_or_default();
+        let mirrored = dop.get(6).is_some_and(|byte| byte & 0x20 != 0);
+        let gutter_at_top = !mirrored && dop.get(83).is_some_and(|byte| byte & 0x80 != 0);
+        records
+            .iter()
+            .map(|section| binary_section(section, mirrored, gutter_at_top))
+            .collect()
     }
 }
 
-fn binary_section(section: &SectionLayout) -> Result<BinaryPageSection, WpsError> {
+fn binary_section(
+    section: &SectionLayout,
+    mirrored_margins: bool,
+    gutter_at_top: bool,
+) -> Result<BinaryPageSection, WpsError> {
     let bytes = |opcode| {
         section
             .modifiers
@@ -660,12 +713,15 @@ fn binary_section(section: &SectionLayout) -> Result<BinaryPageSection, WpsError
                 gutter: dxa(0xb025, 0),
             },
             columns,
-            mirrored_margins: false,
-            gutter_at_top: false,
+            mirrored_margins,
+            gutter_at_top,
             right_gutter: byte(0x322a) == Some(1),
             right_to_left: byte(0x3228) == Some(1),
             page_number_start: number_start,
-            page_number_format: None,
+            page_number_format: section
+                .stored_page_number_code()
+                .and_then(crate::binary_list_labels::formatted_code)
+                .map(str::to_owned),
             text_direction: None,
         },
     })
