@@ -182,7 +182,10 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   OOXML 和二进制手动分页与分栏符。二进制分节位置从段落流中的手动分页剔除。
   `page_layout::paginate` 输入已测量的行高、段前段后间距和手动换页换栏信息，
   输出页码、分栏和每行坐标。第一个物理页为奇数页。连续分节可在页面几何不变时
-  接着排，跨几何变化会开始新页。
+  接着排，跨几何变化会开始新页。原生二进制版心应用 DOP 的镜像页边距和顶部装订线。
+  `BinaryWriter::set_binding_mode` 可在普通侧边、镜像和顶部装订之间定长切换。
+  `SectionLayout::binary_page_number_label` 根据节中的页码格式生成页码文字。
+  [二进制文档选项](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/f885b87a-15b3-460e-aecc-213bd17f960e)
 - 对原生二进制 `.wps`，使用 `WpsDocument::paginate_binary_paragraphs` 接入已按栏宽测量
   的正文行。它读取 DOP 兼容性标志，在连续分节符前平衡本节的最后一页，支持等宽栏、
   从右到左的栏顺序、段落间距、保持规则及孤行控制。页面版心相同时，下一节可在
@@ -252,7 +255,8 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
 
 - `BinaryFormatting::drop_cap` 读取首字下沉或悬挂位置、下沉行数和正文间距。
   `BinaryDropCap::place` 按实测字形宽度和正文行高设置左排或右排的避让范围。
-  字形整形、首字选取和实际绘制由 Wordcraft 提供。
+  `BinaryWriter::set_drop_cap` 定长改写已存在的直接首字下沉格式和间距。调用方用段落结束
+  标记的 CP 定位，字形整形、首字选取和绘制仍由 Wordcraft 提供。
 
 ### 原生二进制 WPS 脚注
 
@@ -294,8 +298,9 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   `read_binary_endnote_stories` 提供分隔符、续注分隔符和续注提示。
   `replace_endnote_text` 支持按尾注相对 UTF-16 位置定长写回。
   用 `SectionLayout::note_numbering_settings` 读取脚注和尾注的重启方式、偏移和编号样式。
-  旧格式的文档级编号用 `read_binary_legacy_note_numbering`。标签方法接收按页或节计数后的序号；
-  待实现分页器驱动的自动编号、尾注分页和插删。
+  旧格式的文档级编号用 `read_binary_legacy_note_numbering`。
+  `read_binary_footnote_labels` 从完整的脚注分页结果按物理页或节计数，续注沿用原引用编号。
+  `read_binary_endnote_labels` 计算尾注编号和目标节。尾注正文分页和插删待实现。
   [二进制尾注引用](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/50371008-8334-4d3f-80c2-9bcd6dbe1c93)
 
 - `WpsDocument::read_binary_bookmarks` 读取书签名和 UTF-16 起止位置。通过开始记录的
@@ -309,6 +314,8 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   百分比宽度使用五十分之一百分点。这些是直接属性，表格样式仍可独立解析。
 - `replace_table_row_operand` 支持定长编辑独占的内联或外部行属性。外部属性写入
   原始 `Data` 流，格式记录的长度和位置保留。共享或重叠的外部记录会返回错误。
+  已有直接属性可更新表格首选宽度、单元格首选宽度、行默认边距和逐格边距。
+  单元格范围、间距边和记录长度沿用原值。
 - 原生样本清单收录 32 个公开发布的 `.wps` 文件，均带有 `WpsCustomData` 流。
   样本覆盖纵向合并、逐格边距、浮动表格、浮动对象、分页和分节。测试核对无修改
   导出逐字节相等，并在一个浮动表格中验证外部行高定长写入和回读。烟台 20 行
@@ -389,13 +396,13 @@ WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- 
    异宽正文支持段落之间和段内跨栏重断行。同页连续分节可混排脚注和行内表格，脚注区
    可参与浮动对象避让。逐栏脚注支持同页栏宽变化。待补混合节尾自动平衡和异宽续注重测。
 4. **复杂文字和段落版式**。文档网格已提供读写和行高对齐；首字下沉可读取位置、行数和间距，
-   并根据实测字形及行高定位。待补完整竖排页面、首字下沉样式写回、带圈字符、公文网格
-   渲染、厂商编号、图片项目符号和标题跨页的保真验收。
+   并根据实测字形及行高定位。已支持直接首字下沉格式定长写回。待补完整竖排页面、
+   带圈字符、公文网格渲染、厂商编号、图片项目符号和标题跨页的保真验收。
 5. **表格与页眉页脚的结构写入**。原生插删行列、合并拆分、嵌套和自动列宽；
    新建、复制或改变页眉页脚长度时同步维护故事、字段、分节和片段索引。
 6. **复杂对象与文档引用**。覆盖艺术字、公式、图表、嵌入对象的原生编辑，
    以及结构改动后的目录、域、书签、夹注和修订引用重算。已读取二进制书签和注释编号设置；
-   分页器驱动的尾注编号、分页及插删后引用重算待实现。
+   已接入基于实测页的脚注编号和尾注目标节。尾注正文分页及插删后引用重算待实现。
 7. **专有格式和验收**。补齐不同 WPS 版本真实文件，对照 WPS 桌面的打开、改样式、
    另存和逐页版面。早期专有容器需要单独确认和实现。
 
