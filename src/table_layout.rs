@@ -152,6 +152,50 @@ fn preferred_width(unit: u8, bytes: [u8; 2]) -> PreferredWidth {
     }
 }
 
+fn valid_geometry_operand(opcode: u16, operand: &[u8]) -> bool {
+    let cells = |first, limit| first < limit && limit <= 63;
+    let padding = |sides, unit, low, high| {
+        sides != 0
+            && sides & !0x0f == 0
+            && match (unit, u16::from_le_bytes([low, high])) {
+                (0, 0) => true,
+                (3, width) => width <= 31_680,
+                _ => false,
+            }
+    };
+    let width = |unit, low, high, percent_limit| {
+        let size = u16::from_le_bytes([low, high]);
+        match unit {
+            0 if opcode == 0xd635 => true,
+            0 | 1 => size == 0,
+            2 => size <= percent_limit,
+            3 => size <= 31_680,
+            _ => false,
+        }
+    };
+    match (opcode, operand) {
+        (0xd632, [6, first, limit, sides, unit, low, high]) => {
+            cells(*first, *limit) && padding(*sides, *unit, *low, *high)
+        }
+        (0xd634, [6, 0, 1, sides, unit, low, high]) => padding(*sides, *unit, *low, *high),
+        (0xd635, [5, first, limit, unit, low, high]) => {
+            cells(*first, *limit) && width(*unit, *low, *high, 5_000)
+        }
+        (0xf614, [unit, low, high]) => width(*unit, *low, *high, 30_000),
+        _ => false,
+    }
+}
+
+fn row_operand_target_matches(opcode: u16, old: &[u8], new: &[u8]) -> bool {
+    let selector_len = match opcode {
+        0xd632 | 0xd634 => 4,
+        0xd635 => 3,
+        _ => return true,
+    };
+    old.get(..selector_len)
+        .is_some_and(|selector| Some(selector) == new.get(..selector_len))
+}
+
 /// A floating table's resolved anchor and text distances in EMU.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FloatingTablePosition {
@@ -411,7 +455,7 @@ impl WpsDocument {
         let valid = match opcode {
             0x3403 | 0x3404 | 0x3466 => matches!(operand, [0 | 1]),
             0x9407 => operand.len() == 2,
-            _ => false,
+            _ => valid_geometry_operand(opcode, operand),
         };
         if !valid {
             return Err(WpsError::Write(
@@ -425,6 +469,7 @@ impl WpsDocument {
             let mut selected = None;
             for (index, entry) in modifiers.iter().enumerate() {
                 if entry.opcode == opcode
+                    && row_operand_target_matches(opcode, &entry.operand, operand)
                     && (entry.operand.len() != operand.len() || selected.replace(index).is_some())
                 {
                     return Err(WpsError::Write(

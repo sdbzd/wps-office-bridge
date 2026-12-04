@@ -90,6 +90,14 @@ impl BinaryWriter<'_> {
         crate::page_layout::edit_column_balancing(&mut self.document, enabled)
     }
 
+    /// Change the binary document's binding mode within its stored DOP fields.
+    ///
+    /// # Errors
+    /// Returns an error when the DOP is missing or too short for these fields.
+    pub fn set_binding_mode(&mut self, mode: crate::page_layout::BinaryBindingMode) -> Result<(), WpsError> {
+        self.document.edit_binary_binding_mode(mode)
+    }
+
     /// Apply an equal-length, structure-preserving UTF-16 edit.
     ///
     /// # Errors
@@ -107,14 +115,6 @@ impl BinaryWriter<'_> {
     ///
     /// See [`WpsDocument::layout_sections`] for the indexed section records
     /// and the original operands. Page dimensions and horizontal margins use
-    /// Change the binary document's binding mode within its stored DOP fields.
-    ///
-    /// # Errors
-    /// Returns an error when the DOP is missing or too short for these fields.
-    pub fn set_binding_mode(&mut self, mode: crate::page_layout::BinaryBindingMode) -> Result<(), WpsError> {
-        self.document.edit_binary_binding_mode(mode)
-    }
-
     /// little-endian twips, for example opcode `0xB021` for the left margin.
     ///
     /// # Errors
@@ -159,10 +159,17 @@ impl BinaryWriter<'_> {
     /// Accepts header repetition (`0x3404`), row splitting (`0x3403` or
     /// `0x3466`) and row height (`0x9407`). Supply one byte for a boolean
     /// or two little-endian signed bytes for a height in twips.
+    /// For preferred table width (`0xF614`), supply the unit byte followed
+    /// by the two little-endian width bytes. For cell width (`0xD635`),
+    /// supply 5, the first cell index, the exclusive cell limit, the unit
+    /// byte and the two width bytes. For cell padding (`0xD632`) or row
+    /// default padding (`0xD634`), supply 6, the first index, exclusive limit,
+    /// side mask, unit byte and the two width bytes. The original cell
+    /// range and side mask identify the stored modifier to update.
     ///
     /// # Errors
     ///
-    /// Returns an error if the row property is absent or shared,
+    /// Returns an error if the selected row property is absent, repeated or shared,
     /// the CP does not select a row terminator run, or the value is invalid.
     pub fn replace_table_row_operand(
         &mut self,
