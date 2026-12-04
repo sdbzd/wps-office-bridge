@@ -313,7 +313,8 @@ fn binary_style_and_section_edits_keep_their_physical_records() {
     assert_eq!(sections[0].cp, 0..5);
     assert_eq!(sections[0].modifiers[1].operand, 1440_u16.to_le_bytes());
 
-    let mut style = writer.document().table_block(1).unwrap().unwrap().to_vec();
+    let original_style = writer.document().table_block(1).unwrap().unwrap().to_vec();
+    let mut style = original_style.clone();
     let size = style.len();
     assert!(writer.replace_style_sheet(&style[..size - 1]).is_err());
     assert!(writer.replace_section_operand(0, 0xb024, &[0, 0]).is_err());
@@ -326,7 +327,18 @@ fn binary_style_and_section_edits_keep_their_physical_records() {
         .unwrap();
     writer.replace_table_row_operand(4, 0x3404, &[1]).unwrap();
     let output = writer.to_bytes().unwrap();
-    let WriterSource::Binary(reopened) = WriterSource::from_bytes(&output).unwrap() else {
+    // The three unrelated edits must compose in either order.
+    let WriterSource::Binary(mut reversed) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    reversed.replace_table_row_operand(4, 0x3404, &[1]).unwrap();
+    reversed
+        .replace_section_operand(0, 0xb021, &720_u16.to_le_bytes())
+        .unwrap();
+    reversed.replace_style_sheet(&style).unwrap();
+    assert_eq!(reversed.to_bytes().unwrap(), output);
+
+    let WriterSource::Binary(mut reopened) = WriterSource::from_bytes(&output).unwrap() else {
         panic!("expected binary Writer");
     };
     assert_eq!(
@@ -355,6 +367,37 @@ fn binary_style_and_section_edits_keep_their_physical_records() {
             .count(),
         4
     );
+    // Revert only the named style. Keep the independent margin and table edits.
+    reopened.replace_style_sheet(&original_style).unwrap();
+    let restored_style = reopened.to_bytes().unwrap();
+    let WriterSource::Binary(partial) = WriterSource::from_bytes(&restored_style).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    assert_eq!(
+        partial.document().table_block(1).unwrap(),
+        Some(original_style.as_slice())
+    );
+    assert_eq!(
+        partial.document().layout_sections().unwrap()[0].modifiers[1].operand,
+        720_u16.to_le_bytes()
+    );
+    let formatting = partial.document().formatting().unwrap();
+    assert_eq!(
+        partial
+            .document()
+            .table_row_properties(&formatting.paragraphs[0].record)
+            .unwrap()
+            .unwrap()
+            .repeat_header,
+        Some(true)
+    );
+
+    // Reopening and reverting the other edits restores every original byte.
+    reopened
+        .replace_section_operand(0, 0xb021, &1440_u16.to_le_bytes())
+        .unwrap();
+    reopened.replace_table_row_operand(4, 0x3404, &[0]).unwrap();
+    assert_eq!(reopened.to_bytes().unwrap().as_ref(), input);
 }
 
 #[test]

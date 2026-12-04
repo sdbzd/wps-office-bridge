@@ -1,0 +1,131 @@
+# WPS 样式与版式回归清单
+
+盘点基线：`606552a`。这是一份 **Bridge 工程范围清单**，不是 WPS 所有菜单的数量，
+也不是通过率。未经验证的厂商扩展不能因为原样拷贝成功就算实现。本表默认指
+OLE2 二进制 `.wps/.wpt`；单独标注的 OOXML 项不能替原生格式背书。
+
+- **读取 / 写回 / 布局**：`有`（满足该条定义）、`部分`（仅备注范围）、
+  `缺`（明确没有）、`待核`（尚无足够证据）、`不适用`。
+- **WPS 桌面**：`待验` 不等于功能没实现；`已验` 需要版本、样本、操作和结果。
+  [早期 WPS 12.0 记录](FORMAT_NOTES.md) 含部分文字改写回读，不等于本清单逐项桌面验收。
+- **回归证据**：`CI` 是默认 GitHub Actions 执行的测试；`样本` 标记需显式
+  提供外部文件后运行的测试。它们只保护测试断言的行为，不覆盖整行功能。
+  `—` 表示未挂独立回归。真实样本仅测试读取/写回时，不能代替 WPS 桌面版面对照。
+
+## 改动如何防回退
+
+1. 改样式前，PR 写清受影响的编号和预期变化；先确认已有断言，再加用例覆盖本次变化。
+2. 行为变更不能靠删掉、跳过或放宽原断言通过。若 WPS 证明旧行为错，提交最小真实样本、
+   WPS 版本、复测结果及替换断言。不要重复使用已分配的编号。
+3. 保真用例区分原样逐字节相同、改后只动目标及必要关联、WPS 打开与页面对照。
+   有关联的交叉场景也要测，例如脚注与跨页表格、连续分节与异宽分栏。
+4. 默认 CI 检查编号、证据引用和测试是否被加上忽略标记。标为 `样本` 的套件仍需按
+   [接入文档](INTEGRATION.md) 准备文件运行；未来获得合法可分发的固定样本后，
+   应将关键样本放进 CI，而不是将“仅手动”标作默认保护。
+
+
+## 字符、字体与中文文字
+
+| 编号 | 能力 | 读 | 写 | 排 | WPS 桌面 | 当前边界 | 回归证据 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| CHR-01 | 中西文字体、字体表和字体槽 | 部分 | 缺 | 部分 | 待验 | 读取字体表；整形依赖调用方提供字库，未证明 WPS 缺字回退一致 | CI `tests/text_layout.rs::fallback_fonts_share_emu_scale_and_preserve_graphemes_and_visual_order` |
+| CHR-02 | 字号、粗体、斜体 | 部分 | 缺 | 部分 | 待验 | 可解析常用字符修饰；不承诺通用属性写回或 WPS 度量一致 | CI `tests/writer.rs::binary_lookups_apply_style_modifiers_then_resolve_relative_character_toggles` |
+| CHR-03 | 颜色、高亮、下划线、删除线 | 部分 | 缺 | 待核 | 待验 | 仅部分属性读取，底纹及效果需逐项分离验证 | — |
+| CHR-04 | 上标、下标和字符基线 | 部分 | 缺 | 待核 | 待验 | 有二进制属性解码，未认证完整布局 | — |
+| CHR-05 | 全大写、小型大写、隐藏文字 | 部分 | 缺 | 待核 | 待验 | 按相应二进制修饰解析；各效果视觉规则未核 | — |
+| CHR-06 | 字符间距、缩放、字距微调 | 部分 | 缺 | 部分 | 待验 | 有字形进距与整形机制，不代表所有 WPS 字符参数已映射 | — |
+| CHR-07 | 双向文字、混排及语言设置 | 部分 | 缺 | 部分 | 待验 | 整形测试覆盖部分字形与视觉顺序；复杂页面待核 | CI `tests/text_layout.rs::fallback_fonts_share_emu_scale_and_preserve_graphemes_and_visual_order` |
+| CHR-08 | 拼音、注音 | 部分 | 部分 | 部分 | 待验 | 支持已知二进制结构的读和局部编辑；注音度量与源位置有回归 | CI `tests/text_layout.rs::ruby_and_warichu_measure_atomic_advance_and_source_positions`; 样本 `tests/public_layout.rs::public_writer_layout` |
+| CHR-09 | 双行合一和括号 | 部分 | 缺 | 部分 | 待验 | 可读已知中文排版属性，可测量；组合渲染未验收 | CI `tests/writer.rs::binary_east_asian_properties_expose_document_rules_and_double_line_style`; CI `tests/text_layout.rs::ruby_and_warichu_measure_atomic_advance_and_source_positions` |
+| CHR-10 | 竖排字形与整页竖排 | 部分 | 缺 | 部分 | 待验 | 支持竖排字形进距；完整竖排页面及方向混排未做 | — |
+| CHR-11 | 带圈字符、合字、着重号 | 待核 | 缺 | 待核 | 待验 | 三类效果不得由相似字形测试推定已支持 | — |
+| CHR-12 | 禁则、标点挤压和溢出 | 部分 | 缺 | 部分 | 待验 | 已知禁则与测量换行；逐种标点、不同 WPS 版本仍待核 | CI `tests/text_layout.rs::chinese_constraints_apply_to_the_fitted_line_and_keep_hard_breaks` |
+
+## 段落、命名样式与编号
+
+| 编号 | 能力 | 读 | 写 | 排 | WPS 桌面 | 当前边界 | 回归证据 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| PAR-01 | 命名段落/字符样式、基样式和直接格式 | 部分 | 部分 | 部分 | 待验 | 支持继承链和部分级联；样式表只能同尺寸替换 | CI `tests/writer.rs::style_chain_preserves_base_order_and_rejects_cycles`; CI `tests/writer.rs::binary_style_and_section_edits_keep_their_physical_records` |
+| PAR-02 | 命名样式后续、链接、快速样式与默认值 | 部分 | 缺 | 待核 | 待验 | 标准样式可保留或部分读取；WPS 扩展优先级未核 | — |
+| PAR-03 | 对齐、首行/悬挂缩进和段前段后 | 部分 | 缺 | 部分 | 待验 | 有标准属性与测量输入；未验证所有原生属性到布局的映射 | — |
+| PAR-04 | 制表位、前导符 | 部分 | 缺 | 待核 | 待验 | 源属性保留；特殊制表位和前导符的 WPS 渲染未核 | — |
+| PAR-05 | 固定/最小/倍数行距 | 部分 | 缺 | 部分 | 待验 | 布局已有行高输入；不等同于完整的 WPS 行距求值 | — |
+| PAR-06 | 段落边框、底纹和叠加规则 | 部分 | 缺 | 待核 | 待验 | 部分记录可读；边框合并与最终绘制待核 | — |
+| PAR-07 | 首字下沉与悬挂 | 部分 | 部分 | 部分 | 待验 | 改已有直接属性，不能新增；真实样本入口不等于已取得样本 | CI `tests/writer.rs::binary_drop_cap_changes_only_existing_inline_or_external_operands`; 样本 `tests/native_drop_cap.rs::native_drop_cap_edit_is_reversible` |
+| PAR-08 | 孤行控制、段中不分页、与下段同页 | 部分 | 缺 | 部分 | 待验 | 测量分页已有回归，特殊组合仍待桌面对照 | CI `tests/writer.rs::source_column_tail_reshapes_from_the_split_cp_and_obeys_widow_control`; CI `tests/writer.rs::continuous_column_balancing_preserves_keep_chains_and_manual_breaks` |
+| PAR-09 | 手工换行、分页与分栏符 | 部分 | 缺 | 部分 | 待验 | 有 UTF-16 断点读与布局；不支持任意插入或移除 | CI `tests/writer.rs::reads_binary_manual_break_positions_as_utf16` |
+| PAR-10 | 大纲、标题绑定与多级编号 | 部分 | 缺 | 部分 | 待验 | 常见级别选择、覆盖和起始值可读；标题跨页显示待核 | CI `tests/writer.rs::binary_list_levels_resolve_piece_selectors_and_instance_overrides` |
+| PAR-11 | 编号续编、重启、项目符号与本地化 | 部分 | 缺 | 部分 | 待验 | 常见编号可求值；WPS 专有编号与图片项目符号仍待核 | CI `tests/writer.rs::binary_list_levels_resolve_piece_selectors_and_instance_overrides` |
+
+## 页面、分节与页眉页脚
+
+| 编号 | 能力 | 读 | 写 | 排 | WPS 桌面 | 当前边界 | 回归证据 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| PAG-01 | 纸型、方向、版心和页边距 | 部分 | 部分 | 部分 | 待验 | 标准 SEPX 属性可读，已有定长操作数可改；效果未桌面对照 | CI `tests/writer.rs::binary_style_and_section_edits_keep_their_physical_records` |
+| PAG-02 | 镜像页边距、装订线与书籍布局 | 部分 | 部分 | 部分 | 待验 | 读取已有装订模式，可定点编辑支持的值；组合几何待核 | CI `tests/writer.rs::binary_page_geometry_uses_dop_gutter_and_sepx_page_number_style`; 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
+| PAG-03 | 页码格式、节起始页码与重启 | 部分 | 部分 | 部分 | 待验 | 读取节页码格式；已有定长节属性可改，不等于页码域重建 | CI `tests/writer.rs::binary_page_geometry_uses_dop_gutter_and_sepx_page_number_style` |
+| PAG-04 | 分节、同页连续分节和奇偶页 | 部分 | 缺 | 部分 | 待验 | 可解析及规划部分组合；新增分节和全量视觉不在已证范围 | CI `tests/writer.rs::continuous_column_changes_share_page_notes_and_move_rows_that_cannot_fit` |
+| PAG-05 | 等宽/异宽分栏、跨栏断行 | 部分 | 缺 | 部分 | 待验 | 异宽可重断行；混合节尾自动平衡和组合待核 | CI `tests/writer.rs::unequal_column_tail_uses_each_widths_line_measurements_and_keep_rules`; CI `tests/writer.rs::source_column_tail_reshapes_from_the_split_cp_and_obeys_widow_control` |
+| PAG-06 | 栏尾平衡及手动栏尾 | 部分 | 部分 | 部分 | 待验 | 有平衡选项及部分节尾布局；混合场景不算全做完 | CI `tests/writer.rs::continuous_column_balancing_respects_widows_and_uses_only_the_section_tail` |
+| PAG-07 | 文档网格、字符与行节距 | 部分 | 部分 | 部分 | 待验 | 已有网格行距可改并回读；不等同于完整公文版式 | 样本 `tests/native_document_grid.rs::native_grid_pitch_is_updated_in_place` |
+| PAG-08 | 公文版头、红线、版记及专用公文样式 | 待核 | 缺 | 待核 | 待验 | 需把 WPS 公文保存选项和普通 WPS 文档分开取样 | — |
+| PAG-09 | 页边框、行号和稿纸网格 | 待核 | 缺 | 待核 | 待验 | 独立记录验收，不以文档网格测试代替 | — |
+| PAG-10 | 首页/奇偶页页眉页脚与继承 | 部分 | 部分 | 部分 | 待验 | 故事选取与等长文字编辑；新增、复制、改长未完成 | CI `tests/writer.rs::binary_section_headers_use_global_story_ranges_and_preserve_guards` |
+| PAG-11 | 页眉页脚里的浮动对象 | 部分 | 缺 | 部分 | 待验 | 按页选择故事/锚点；桌面逐页位置待核 | 样本 `tests/header_floats.rs::native_footer_shape_is_reused_on_each_page_with_its_measured_host` |
+
+## 表格
+
+| 编号 | 能力 | 读 | 写 | 排 | WPS 桌面 | 当前边界 | 回归证据 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| TBL-01 | 行列网格、嵌套、合并结构读取 | 部分 | 缺 | 部分 | 待验 | 能解析行列和合并关系；原生增删、合并、拆分写回未完成 | 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
+| TBL-02 | 首选表宽/单元格宽、单位与自动列宽 | 部分 | 部分 | 部分 | 待验 | 已有宽度可作定长修改；完整自动计算列宽未实现 | CI `tests/writer.rs::binary_table_row_exposes_direct_geometry_and_repeat_header`; 样本 `tests/native_table_geometry_edits.rs::native_direct_table_geometry_edits_touch_only_target_bytes` |
+| TBL-03 | 单元格内边距和逐格覆盖 | 部分 | 部分 | 部分 | 待验 | 真实样本验证已有直接值修改；不代表可任意创建操作数 | 样本 `tests/native_table_geometry_edits.rs::native_direct_table_geometry_edits_touch_only_target_bytes` |
+| TBL-04 | 行高、跨页断行和重复表头 | 部分 | 部分 | 部分 | 待验 | 已有行属性可定长修改；重复带脚注表头有布局回归 | CI `tests/writer.rs::binary_table_row_exposes_direct_geometry_and_repeat_header`; CI `tests/writer.rs::binary_tables_repeat_leading_headers_between_columns_and_pages`; 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
+| TBL-05 | 条件表格样式、条带、角单元格 | 部分 | 缺 | 部分 | 待验 | 标准 MS-DOC 条件级联可解析；WPS 专有样式表仍有缺口 | CI `tests/writer.rs::binary_table_styles_apply_base_band_corner_and_direct_row_layers` |
+| TBL-06 | 单元格边框、底纹、对齐和文字方向 | 部分 | 缺 | 待核 | 待验 | 部分属性可读；边框交叠和跨页效果待核 | — |
+| TBL-07 | 浮动表格位置、跨页重锚和环绕 | 部分 | 缺 | 部分 | 待验 | 按测量可重排，非通用定位属性编辑 | CI `tests/writer.rs::floating_table_reflow_reanchors_continuations_and_respects_fixed_objects`; 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
+
+## 图形、图片与对象
+
+| 编号 | 能力 | 读 | 写 | 排 | WPS 桌面 | 当前边界 | 回归证据 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| OBJ-01 | 图片、裁剪、缩放和透明度 | 部分 | 缺 | 部分 | 待验 | 图片资源可读取部分内容；裁剪等绘制效果需单独取样 | 样本 `tests/public_layout.rs::public_writer_layout` |
+| OBJ-02 | 浮动图形、锚点、位置与碰撞 | 部分 | 缺 | 部分 | 待验 | 有迭代重锚和收敛检测；最终 WPS 页面坐标未验 | CI `tests/writer.rs::iterative_float_reflow_moves_anchors_with_the_body_and_stops_on_a_cycle`; CI `tests/text_layout.rs::binary_float_collisions_relocate_contours_and_remeasure_wrapped_text` |
+| OBJ-03 | 四周/紧密/穿越/上下环绕 | 部分 | 缺 | 部分 | 待验 | 已知模式和轮廓可规划；复杂组合桌面对照待补 | CI `tests/text_layout.rs::binary_float_collisions_relocate_contours_and_remeasure_wrapped_text`; 样本 `tests/public_layout.rs::public_writer_layout` |
+| OBJ-04 | 组合图形：嵌套、旋转、翻转 | 部分 | 缺 | 部分 | 待验 | 坐标变换和已知轮廓可读/布局；组合属性写回未完成 | 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
+| OBJ-05 | 文本框、组合内文本框和水印 | 部分 | 缺 | 部分 | 待验 | 浮动布局可涉及对象；组内文本内容/样式编辑与完整渲染待做 | — |
+| OBJ-06 | 艺术字、公式、图表 | 待核 | 缺 | 待核 | 待验 | 按原文保留未知记录不等于具备语义读取或编辑 | — |
+| OBJ-07 | 嵌入对象和原生对象关系 | 部分 | 缺 | 不适用 | 待验 | 可保留嵌套流；不可据此承诺修改对象内容 | CI `tests/writer.rs::nested_stream_edits_are_exact_and_failures_leave_the_image_unchanged` |
+
+## 脚注、引用与审阅
+
+| 编号 | 能力 | 读 | 写 | 排 | WPS 桌面 | 当前边界 | 回归证据 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| REF-01 | 脚注引用、正文、编号和重启 | 部分 | 部分 | 部分 | 待验 | 局部等长编辑与部分编号；不是插删脚注 | CI `tests/writer.rs::binary_footnotes_keep_reference_and_text_ranges_after_preserving_edit`; 样本 `tests/native_note_numbering.rs::native_note_settings_follow_document_versions` |
+| REF-02 | 脚注位置、整页/逐栏及紧随正文 | 部分 | 部分 | 部分 | 待验 | 已有节位置可改，整页和逐栏有测量回归 | CI `tests/writer.rs::binary_section_footnote_placement_round_trips_as_one_byte`; CI `tests/writer.rs::page_footnote_reflow_reserves_space_before_the_first_column` |
+| REF-03 | 跨页续注、分隔符、续注提示 | 部分 | 缺 | 部分 | 待验 | 可规划已知续注区，异宽续注重新度量仍待 | CI `tests/writer.rs::column_bottom_footnote_continues_in_reading_order_across_columns_and_pages`; CI `tests/writer.rs::continuation_notices_budget_each_page_and_do_not_appear_after_the_last_band` |
+| REF-04 | 表格内脚注与重复表头 | 部分 | 缺 | 部分 | 待验 | 引用随源单元格布局，重复表头不重复脚注正文 | CI `tests/writer.rs::table_footnotes_follow_their_bands_and_repeat_headers_only_as_rows` |
+| REF-05 | 尾注编号、目标节和正文 | 部分 | 部分 | 缺 | 待验 | 已有文字可等长写回；尾注正文分页、结构插删未完成 | CI `tests/writer.rs::binary_endnote_edit_preserves_other_stories_and_reference_tables`; 样本 `tests/native_note_numbering.rs::native_note_settings_follow_document_versions` |
+| REF-06 | 书签、章节与文本位置引用 | 部分 | 缺 | 不适用 | 待验 | 书签 UTF-16 范围可读；结构变更后的引用重算未实现 | 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
+| REF-07 | 目录、题注、交叉引用、域和超链接 | 部分 | 缺 | 待核 | 待验 | 现有域或引用可保留，复杂域重计算没有独立验收 | — |
+| REF-08 | 批注、修订、保护与内容控件 | 部分 | 缺 | 待核 | 待验 | 保留原记录；不承诺可编辑、接受修订或解密 | — |
+
+## 格式边界
+
+| 编号 | 能力 | 读 | 写 | 排 | WPS 桌面 | 当前边界 | 回归证据 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| FMT-01 | 普通二进制 .wps/.wpt：原样保存 | 有 | 不适用 | 不适用 | 待验 | 对指定样本逐字节验证，2026-12-05 独立复测 30/32；两份源站不可取 | CI `tests/writer.rs::binary_writer_preserves_formatting_and_extensions_in_both_cfb_versions`; 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
+| FMT-02 | .wpsx/.docx 路由与独立 OOXML 路径 | 有 | 部分 | 部分 | 待验 | 按容器识别；OOXML 的读写/布局不计入原生 .wps 支持率 | CI `tests/writer.rs::ooxml_template_routes_by_manifest_and_keeps_original_package`; CI `tests/ooxml.rs::local_edits_cover_named_style_table_and_section` |
+| FMT-03 | 早期专有容器或加密文件 | 缺 | 缺 | 不适用 | 待验 | 不要用现代样本替代旧版或加密文件证据 | — |
+| FMT-04 | 未知流与不支持的变长编辑 | 部分 | 缺 | 不适用 | 待验 | 已知定长编辑保留其他内容；拒绝未支持操作，不把全文重建当保真 | CI `tests/writer.rs::binary_writer_preserves_formatting_and_extensions_in_both_cfb_versions`; CI `tests/writer.rs::nested_stream_edits_are_exact_and_failures_leave_the_image_unchanged` |
+
+## OOXML 路径专项（.wpsx/.docx）
+
+| 编号 | 能力 | 读 | 写 | 排 | WPS 桌面 | 当前边界 | 回归证据 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| XML-01 | 命名样式、主题字体/颜色、条件样式级联 | 部分 | 部分 | 部分 | 待验 | 读取有效属性并支持定点 XML 编辑；仅 OOXML，不能外推到二进制 | CI `tests/ooxml.rs::cascade_applies_table_conditions_numbering_named_styles_and_direct_properties`; CI `tests/ooxml.rs::theme_font_families_use_settings_languages_and_later_literal_overrides`; CI `tests/ooxml.rs::theme_colors_resolve_composed_text_borders_and_shading` |
+| XML-02 | 表格行列增删、合并、拆分和嵌套 | 部分 | 部分 | 部分 | 待验 | 可编辑支持范围内的直接表格结构；混合旧式横纵合并需独立处理 | CI `tests/ooxml.rs::table_grid_resolves_nested_and_merged_cells_and_row_splices_are_atomic`; CI `tests/ooxml.rs::rectangular_merge_preserves_text_order_and_outside_cells`; CI `tests/ooxml.rs::splitting_a_rectangular_merge_retains_content_in_the_origin`; CI `tests/ooxml.rs::edits_implicit_grid_and_legacy_horizontal_merge_without_losing_surviving_cells` |
+| XML-03 | 编号标记、样式关联和续编 | 部分 | 部分 | 部分 | 待验 | 可求值常见编号；定点改已有 XML，不代表完整编号编辑器 | CI `tests/ooxml.rs::numbering_labels_track_linked_instances_and_section_restarts`; CI `tests/ooxml.rs::numbering_style_links_choose_bound_levels_and_respect_outer_overrides` |
+| XML-04 | 页眉页脚、关系、内容类型与部件 | 部分 | 部分 | 不适用 | 待验 | 支持已知创建/重绑/继承范围，保留共享部件 | CI `tests/ooxml.rs::section_header_footers_follow_page_variants_and_preserve_shared_parts`; CI `tests/ooxml.rs::related_part_edits_update_relationships_and_manifest_without_reserializing_other_xml` |
+| XML-05 | 浮动对象、曲线环绕及 VML/DrawingML | 部分 | 部分 | 部分 | 待验 | 读取已知锚点和轮廓；只承诺定点写入现有部件 | CI `tests/ooxml.rs::legacy_vml_and_alternate_drawings_wrap_once`; CI `tests/ooxml.rs::parses_ruby_anchors_and_contour_wrap_without_changing_package` |
+| XML-06 | 签名、未知部件及重新打包 | 部分 | 部分 | 不适用 | 待验 | 原样导出可保留签名，编辑签名包拒绝；不承诺 ZIP64 编辑 | CI `tests/ooxml.rs::signed_packages_allow_exact_export_but_reject_edits`; CI `tests/ooxml.rs::utf16_edits_keep_encoding_and_can_be_reverted_byte_exactly` |

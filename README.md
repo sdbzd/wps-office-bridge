@@ -58,6 +58,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 验证
 
+[WPS 样式与版式回归清单](STYLE_MATRIX.md) 按编号记录读、写、布局、WPS 桌面验收和防回退测试。
+
 ```bash
 cargo test --locked --all-targets
 cargo test --locked --doc
