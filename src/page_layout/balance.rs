@@ -140,9 +140,7 @@ impl FlowCursor<'_> {
 }
 
 fn page_body(setup: &PageSection, odd: bool) -> Result<(i64, i64, EmuRect), WpsError> {
-    let mut setup = setup.clone();
-    setup.columns = PageColumns::Equal { count: 1, space: 0 };
-    Ok((setup.width, setup.height, setup.column_rectangles(odd)?[0]))
+    Ok((setup.width, setup.height, setup.body_rectangle(odd)?))
 }
 
 struct Balance {

@@ -1256,6 +1256,159 @@ fn continuous_column_balancing_preserves_keep_chains_and_manual_breaks() {
 }
 
 #[test]
+fn multicolumn_footnotes_share_a_page_and_move_a_conflicting_table_reference() {
+    use wpsio::page_layout::{
+        AnchoredFootnote, FlowBreak, MeasuredBlock, MeasuredBlockSection, MeasuredFootnoteAnchor,
+        MeasuredLine, MeasuredParagraph, MeasuredTableRow, PageColumns,
+        paginate_blocks_with_anchored_footnotes,
+    };
+    let mut setup = footnote_test_page();
+    setup.columns = PageColumns::Equal { count: 2, space: 2 };
+    let paragraph = |height, break_before| MeasuredParagraph {
+        lines: vec![MeasuredLine {
+            height,
+            break_before,
+        }],
+        flow: Default::default(),
+        before: 0,
+        after: 0,
+    };
+    let first = paragraph(12, None);
+    let second = paragraph(2, Some(FlowBreak::Column));
+    let table = [MeasuredTableRow {
+        bands: &[2],
+        repeat_header: false,
+        cannot_split: true,
+    }];
+    let blocks = [
+        MeasuredBlock::Paragraph(&first),
+        MeasuredBlock::Paragraph(&second),
+        MeasuredBlock::Table(&table),
+    ];
+    let sections = [MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }];
+    let notes = [
+        AnchoredFootnote {
+            section: 0,
+            block: 1,
+            anchor: MeasuredFootnoteAnchor::ParagraphLine(0),
+            reference_cp: 44,
+            bands: &[3],
+        },
+        AnchoredFootnote {
+            section: 0,
+            block: 2,
+            anchor: MeasuredFootnoteAnchor::TableBand { row: 0, band: 0 },
+            reference_cp: 55,
+            bands: &[4],
+        },
+    ];
+    let plan = paginate_blocks_with_anchored_footnotes(&sections, &notes, 2, 1).unwrap();
+    assert_eq!(plan.body.pages.len(), 2);
+    assert_eq!(plan.body.pages[0].lines[1].column, 1);
+    assert_eq!(
+        (plan.body.table_rows[0].page, plan.body.table_rows[0].column),
+        (1, 0)
+    );
+    assert_eq!(
+        plan.footnotes
+            .iter()
+            .map(|note| (
+                note.reference_cp,
+                note.page,
+                note.rect.left,
+                note.rect.right,
+                note.rect.top
+            ))
+            .collect::<Vec<_>>(),
+        [(44, 0, 0, 20, 17), (55, 1, 0, 20, 16)]
+    );
+}
+
+#[test]
+fn multicolumn_continuation_reserves_a_common_band_on_mirrored_pages() {
+    use wpsio::page_layout::{
+        AnchoredFootnote, FlowBreak, FootnoteDecorationHeights, FootnoteDecorationKind,
+        MeasuredBlock, MeasuredBlockSection, MeasuredFootnoteAnchor, MeasuredLine,
+        MeasuredParagraph, PageColumns, paginate_blocks_with_footnote_decorations,
+    };
+    let mut setup = footnote_test_page();
+    setup.width = 25;
+    setup.margins.left = 2;
+    setup.margins.right = 3;
+    setup.mirrored_margins = true;
+    setup.right_to_left = true;
+    setup.columns = PageColumns::Equal { count: 2, space: 2 };
+    let paragraph = |height, break_before| MeasuredParagraph {
+        lines: vec![MeasuredLine {
+            height,
+            break_before,
+        }],
+        flow: Default::default(),
+        before: 0,
+        after: 0,
+    };
+    let first = paragraph(11, None);
+    let second = paragraph(11, Some(FlowBreak::Column));
+    let third = paragraph(2, None);
+    let fourth = paragraph(2, Some(FlowBreak::Column));
+    let blocks = [&first, &second, &third, &fourth].map(MeasuredBlock::Paragraph);
+    let sections = [MeasuredBlockSection {
+        setup: &setup,
+        blocks: &blocks,
+    }];
+    let note = AnchoredFootnote {
+        section: 0,
+        block: 0,
+        anchor: MeasuredFootnoteAnchor::ParagraphLine(0),
+        reference_cp: 32,
+        bands: &[4, 10, 7],
+    };
+    let heights = FootnoteDecorationHeights {
+        separator: 2,
+        continuation_separator: 1,
+        continuation_notice: 2,
+    };
+    let layout = paginate_blocks_with_footnote_decorations(&sections, &[note], heights).unwrap();
+    assert_eq!(layout.plan.body.pages.len(), 2);
+    assert_eq!(layout.plan.footnotes[0].bands, 0..1);
+    assert_eq!(layout.plan.footnotes[1].bands, 1..3);
+    assert_eq!(
+        layout
+            .decorations
+            .iter()
+            .map(|item| (
+                item.page,
+                item.kind,
+                item.rect.left,
+                item.rect.right,
+                item.rect.top
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (0, FootnoteDecorationKind::Separator, 2, 22, 12),
+            (0, FootnoteDecorationKind::ContinuationNotice, 2, 22, 18),
+            (1, FootnoteDecorationKind::ContinuationSeparator, 3, 23, 2),
+        ]
+    );
+    for (page, separator) in [
+        (&layout.plan.body.pages[0], 12),
+        (&layout.plan.body.pages[1], 2),
+    ] {
+        assert_eq!(
+            page.lines
+                .iter()
+                .map(|line| line.column)
+                .collect::<Vec<_>>(),
+            [0, 1]
+        );
+        assert!(page.lines.iter().all(|line| line.rect.bottom <= separator));
+    }
+}
+
+#[test]
 fn measured_footnotes_move_with_references_and_reduce_space_for_tables() {
     use wpsio::page_layout::{
         MeasuredBlock, MeasuredBlockSection, MeasuredFootnote, MeasuredLine, MeasuredParagraph,

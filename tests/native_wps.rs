@@ -130,10 +130,61 @@ fn public_native_wps_layout_and_round_trip() {
                 assert_eq!(breaks.len(), 1);
                 assert_eq!(anchors.len(), 3);
                 check_continuous_columns(&mut source, &sections[2].setup, &sections[3].setup);
+                check_multicolumn_footnotes(&sections[2].setup);
             }
             _ => {}
         }
     }
+}
+
+fn check_multicolumn_footnotes(setup: &wpsio::page_layout::PageSection) {
+    use wpsio::page_layout::{
+        FlowBreak, MeasuredBlock, MeasuredBlockSection, MeasuredFootnote, MeasuredLine,
+        MeasuredParagraph, paginate_blocks_with_footnotes,
+    };
+    let frames = setup.column_rectangles(true).unwrap();
+    let height = (frames[0].bottom - frames[0].top) / 5;
+    let paragraph = MeasuredParagraph {
+        lines: vec![
+            MeasuredLine {
+                height,
+                break_before: None,
+            },
+            MeasuredLine {
+                height,
+                break_before: Some(FlowBreak::Column),
+            },
+        ],
+        flow: Default::default(),
+        before: 0,
+        after: 0,
+    };
+    let blocks = [MeasuredBlock::Paragraph(&paragraph)];
+    let sections = [MeasuredBlockSection {
+        setup,
+        blocks: &blocks,
+    }];
+    // The sample supplies native column geometry. Use a controlled reference
+    // in the second column because the source file has no footnote story.
+    let note = MeasuredFootnote {
+        section: 0,
+        block: 0,
+        line: 1,
+        reference_cp: 11769,
+        height,
+    };
+    let plan = paginate_blocks_with_footnotes(&sections, &[note], height).unwrap();
+    assert_eq!(plan.body.pages.len(), 1);
+    assert_eq!(plan.body.pages[0].lines[1].column, 1);
+    assert_eq!(plan.footnotes[0].reference_cp, note.reference_cp);
+    assert_eq!(
+        plan.footnotes[0].rect.left,
+        frames.iter().map(|frame| frame.left).min().unwrap()
+    );
+    assert_eq!(
+        plan.footnotes[0].rect.right,
+        frames.iter().map(|frame| frame.right).max().unwrap()
+    );
 }
 
 fn check_continuous_columns(

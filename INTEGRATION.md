@@ -221,20 +221,22 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   [二进制脚注正文表](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/b30472e7-569e-4c9c-a8ca-07fd5432f365)
 - 用 `paginate_blocks_with_footnotes` 将已测量的脚注绑定到正文段落的行。每页为实际出现的
   脚注及一条分隔线预留空间，引用和脚注可一起移页。输出正文、表格及脚注的页面坐标。
-  `paginate_blocks_with_footnote_bands` 支持单栏页底续注。调用方传入脚注的逐行
-  或逐段测量高度，以及普通分隔线与续注分隔线的高度。首段跟随引用，后续片段按
+  `paginate_blocks_with_footnote_bands` 支持跨页续注。调用方传入脚注的逐行
+  或逐段测量高度，以及普通分隔线与续注分隔线的高度。多栏页面按整页版心宽度
+  测量脚注及分隔故事，正文各栏共用页底预留。首段跟随引用，后续片段按
   原顺序排入下一页。同页的正文和表格使用扣除脚注后的空间。输出包含每个片段的
   源测量段范围，调用方可用起始下标判断是否续注。
 - `read_binary_footnote_stories` 提供普通分隔符、续注分隔符和续注提示的源范围。
   用 `paginate_blocks_with_footnote_decorations` 传入三种故事的测量高度。
   输出普通分隔线、续注分隔线和续注提示的页坐标。一页仍有脚注内容需要移到后页时，
   续注提示排在本页脚注下方。可在当前页排完的脚注只占用实际所需空间。
-  当前覆盖单栏页底布局，多栏脚注仍待实现。
+  后一栏的引用需要占用前一栏已排满的区域时，分页器将引用及其脚注排到后页。
+  按栏放置脚注和回排已完成的正文栏待实现。
   [二进制分隔符故事](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/8465bee7-6c79-45a9-812e-58b0c5fd6cdc)
 - 表格内引用先用 `BinaryTable::cell_at(reference_cp)` 定位源行和单元格，记录引用落在
   该行哪个测量段，再传入 `MeasuredFootnoteAnchor::TableBand`。调用
   `paginate_blocks_with_anchored_footnotes` 可混排正文和行内表格脚注。脚注跟随
-  引用所在段，重复表头保留引用记号，脚注正文只排一次。当前覆盖单栏页底布局。
+  引用所在段，重复表头保留引用记号，脚注正文只排一次。
   [重复表头中的脚注引用](https://www.wps.com/office-quick-solution/document-file-issues/stop-footnote-references-repeating-in-word-table-headers/)
 
 ### 原生二进制 WPS 表格和验证
