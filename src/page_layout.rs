@@ -23,6 +23,7 @@ use crate::{
 
 mod balance;
 mod floating_table;
+mod header_floats;
 mod merged_cells;
 mod note_reflow;
 mod reflow;
@@ -33,6 +34,7 @@ pub use balance::{
     paginate_balanced_columns,
 };
 pub use floating_table::{FloatingTableFrame, PositionedFloatingTable};
+pub use header_floats::{BinaryPageHeaderFloat, HeaderFloatHost};
 pub use merged_cells::PositionedVerticalMerge;
 use note_reflow::FootnoteReflowTrial;
 pub use note_reflow::paginate_blocks_with_page_footnote_reflow;

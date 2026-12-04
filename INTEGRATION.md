@@ -226,7 +226,8 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   空间充足时重复标题行。返回每页的源行及测量带、文字环绕范围和允许重叠标记。
   原生浮动组合图形用 `read_binary_shape_groups` 读取。把组锚点定位后的矩形传给
   `BinaryShapeGroup::position_members`，即可取得各层子图形按绘制顺序排列的四角坐标。
-  组合图形的填充、裁剪和描边由绘制方处理。
+  `WpsDocument::position_binary_group_wrap` 读取已保存的子图形环绕轮廓，应用各层坐标变换后
+  生成可传给排版器的组合轮廓。穿越环绕可保留轮廓之间的空隙。组合图形填充、裁剪和描边由绘制方处理。
 - 用 `page_layout::reflow_binary_floats` 迭代原生正文的分页和图形锚点。Wordcraft 提供
   当前分页及锚点 CP 所在的正文行。每轮输出按物理页分组的环绕对象，可传给
   `wrap_line` 或 `FontStack::fit_wrapped_line`，回调据此重新测量、分页和映射 CP。
@@ -236,10 +237,22 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   分页器在宿主换页后重算表格片段、重复表头和环绕范围，必要时增加仅含续表的页。
   固定页对象可用 `FixedPageFloat` 输入。浮动表格按传入顺序避让固定对象及前面的表格，
   然后参与正文图形避让。可用 `fixed_footnote_areas` 把脚注正文和分隔符所占区域作为
-  固定障碍传入，每次重排更新障碍；页眉页脚对象的逐页锚定待实现。
+  固定障碍传入，每次重排更新障碍。用 `read_binary_page_header_floats` 选取每个物理页生效的
+  首页、奇偶页或继承的页眉页脚图形。页面和页边距定位可直接计算，段落、行及字符定位由
+  调用方提供实测坐标。定位后的图形也可作为固定对象参与正文排版。
   [OfficeArt 形状容器](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-odraw/16194cb9-b4b0-476c-9678-a6ac1f06b034)
   [OOXML 浮动表格定位](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/4175e818-958f-4b4f-b6f7-17003f1721b5) ·
   [MS-DOC 表格属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/b39a6648-501c-4361-8366-4f042f579469)
+
+- 用 `SectionLayout::document_grid` 读取文档网格模式、行距和字符间距。已有二进制网格操作数
+  可通过 `BinaryWriter::set_section_grid_mode`、`set_section_grid_line_pitch` 和
+  `set_section_grid_character_pitch_delta` 定长写回。Wordcraft 把已有测量结果和生效的
+  网格开关传给 `snap_line_height_emu` 计算对齐后的行高。
+  [二进制分节网格属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/46c3ec54-53ff-4c0a-b0d6-07ad15d2546e)
+
+- `BinaryFormatting::drop_cap` 读取首字下沉或悬挂位置、下沉行数和正文间距。
+  `BinaryDropCap::place` 按实测字形宽度和正文行高设置左排或右排的避让范围。
+  字形整形、首字选取和实际绘制由 Wordcraft 提供。
 
 ### 原生二进制 WPS 脚注
 
@@ -280,8 +293,14 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
 - 尾注用 `read_binary_endnotes` 配对正文引用、编号类型和尾注正文 CP。
   `read_binary_endnote_stories` 提供分隔符、续注分隔符和续注提示。
   `replace_endnote_text` 支持按尾注相对 UTF-16 位置定长写回。
-  尾注编号和分页、插删尾注仍待实现。
+  用 `SectionLayout::note_numbering_settings` 读取脚注和尾注的重启方式、偏移和编号样式。
+  旧格式的文档级编号用 `read_binary_legacy_note_numbering`。标签方法接收按页或节计数后的序号；
+  待实现分页器驱动的自动编号、尾注分页和插删。
   [二进制尾注引用](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/50371008-8334-4d3f-80c2-9bcd6dbe1c93)
+
+- `WpsDocument::read_binary_bookmarks` 读取书签名和 UTF-16 起止位置。通过开始记录的
+  结束索引配对嵌套或重叠书签。
+  [二进制书签示例](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/b5e6b16c-4c09-4eda-81bb-9757385dc9ba)
 
 ### 原生二进制 WPS 表格和验证
 
@@ -362,20 +381,21 @@ WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- 
 
 按版面依赖推进。每项记录原生文件的读取、布局、编辑写回和 WPS 回读验证进度。
 
-1. **组合图形与对象**。已接入浮动组合的嵌套坐标、翻转和旋转。待补逐页视觉校验、
-   子对象的精细环绕轮廓、组内文本框及组合属性写回。
+1. **组合图形与对象**。已接入嵌套坐标、翻转、旋转和子图形环绕轮廓。待补组内文本框、
+   组合属性写回及视觉校验。
 2. **整页环绕和锚点重排**。正文浮动图形与跨页浮动表格已支持随宿主换页、页内避让
-   和收敛检测。待补页眉页脚对象逐页定位和 WPS 桌面逐页对照。
+   和收敛检测。页眉页脚对象可逐页选取定位。待补 WPS 桌面逐页对照。
 3. **脚注及栏尾版式**。逐栏脚注、跨栏续注、紧随正文脚注及整页页底脚注回排已接入。
    异宽正文支持段落之间和段内跨栏重断行。同页连续分节可混排脚注和行内表格，脚注区
    可参与浮动对象避让。逐栏脚注支持同页栏宽变化。待补混合节尾自动平衡和异宽续注重测。
-4. **复杂文字和段落版式**。补齐完整竖排页面、首字下沉、带圈字符、公文及文档网格，
-   核验混合脚本、替换字体、厂商编号、图片项目符号和标题跨页。
+4. **复杂文字和段落版式**。文档网格已提供读写和行高对齐；首字下沉可读取位置、行数和间距，
+   并根据实测字形及行高定位。待补完整竖排页面、首字下沉样式写回、带圈字符、公文网格
+   渲染、厂商编号、图片项目符号和标题跨页的保真验收。
 5. **表格与页眉页脚的结构写入**。原生插删行列、合并拆分、嵌套和自动列宽；
    新建、复制或改变页眉页脚长度时同步维护故事、字段、分节和片段索引。
 6. **复杂对象与文档引用**。覆盖艺术字、公式、图表、嵌入对象的原生编辑，
-   以及结构改动后的目录、域、书签、夹注和修订引用重算。尾注读取和定长写回已实现，
-   自动编号、分页和插删后引用重算待实现。
+   以及结构改动后的目录、域、书签、夹注和修订引用重算。已读取二进制书签和注释编号设置；
+   分页器驱动的尾注编号、分页及插删后引用重算待实现。
 7. **专有格式和验收**。补齐不同 WPS 版本真实文件，对照 WPS 桌面的打开、改样式、
    另存和逐页版面。早期专有容器需要单独确认和实现。
 

@@ -98,6 +98,8 @@ mod header_footer;
 mod ooxml_headers;
 mod binary_headers;
 mod binary_footnotes;
+mod binary_drop_cap;
+mod binary_notes_settings;
 mod binary_float;
 mod binary_ruby;
 mod binary_numbering;
@@ -110,8 +112,13 @@ pub use binary_float::{
     PositionedGroupShape,
 };
 pub use binary_ruby::BinaryRubyAnnotation;
+pub use binary_drop_cap::{BinaryDropCap, DropCapPosition};
 pub use binary_footnotes::{
     BinaryEndnote, BinaryEndnoteStories, BinaryFootnote, BinaryFootnoteStories,
+};
+pub use binary_notes_settings::{
+    BinaryLegacyNoteNumbering, BinaryLegacyNoteNumberingSettings, BinaryNoteNumbering,
+    BinaryNoteNumberingSettings, BinaryNoteRestart,
 };
 pub use formatting::{FormatRun, Formatting};
 pub use ooxml::OoxmlWriter;

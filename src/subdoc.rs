@@ -16,7 +16,10 @@
 //! | 42 | `fcPlcffldTxbx` | `0x10AE` | 12 | `cps=37, 722` |
 //! | 43 | `fcPlcffldHdrTxbx` | `0x10BA` | 8 | `cps=37, 722` |
 
-use crate::errors::{WpsError, WpsFormatError};
+use crate::{
+    WpsDocument,
+    errors::{WpsError, WpsFormatError},
+};
 
 /// A bookmark: its name and its start/end CP.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +30,75 @@ pub struct Bookmark {
     pub cp_start: u32,
     /// The CP where the bookmark ends.
     pub cp_end: u32,
+}
+
+impl WpsDocument {
+    /// Read native Writer bookmark names and ranges from the piece table.
+    ///
+    /// Uses each bookmark start record's end index so overlapping or nested
+    /// bookmarks retain their original end positions.
+    ///
+    /// # Errors
+    /// Returns an error for incomplete bookmark tables or invalid ranges.
+    pub fn read_binary_bookmarks(&self) -> Result<Vec<Bookmark>, WpsError> {
+        match (
+            self.table_block(21)?,
+            self.table_block(22)?,
+            self.table_block(23)?,
+        ) {
+            (None, None, None) => Ok(Vec::new()),
+            (Some(names), Some(starts), Some(ends)) => {
+                indexed_bookmarks(names, starts, ends, self.clx.total_chars())
+            }
+            _ => Err(invalid_bookmarks("incomplete bookmark tables")),
+        }
+    }
+}
+
+fn indexed_bookmarks(
+    names: &[u8],
+    starts: &[u8],
+    ends: &[u8],
+    total: u32,
+) -> Result<Vec<Bookmark>, WpsError> {
+    if read_u16(names, 0)? != 0xffff || read_u16(names, 4)? != 0 {
+        return Err(invalid_bookmarks("invalid bookmark name table header"));
+    }
+    let count = usize::from(read_u16(names, 2)?);
+    let names = parse_bookmark_names(names)?;
+    let cp_bytes = (count + 1) * 4;
+    if names.len() != count || starts.len() != cp_bytes + count * 4 || ends.len() != cp_bytes {
+        return Err(invalid_bookmarks("bookmark table counts differ"));
+    }
+    let (starts, records) = starts.split_at(cp_bytes);
+    let starts = read_cps(starts)?;
+    let ends = read_cps(ends)?;
+    let mut used = vec![false; count];
+    names
+        .into_iter()
+        .zip(starts)
+        .zip(records.chunks_exact(4))
+        .map(|((name, cp_start), record)| {
+            let index = usize::from(read_u16(record, 0)?);
+            let seen = used
+                .get_mut(index)
+                .ok_or_else(|| invalid_bookmarks("invalid bookmark end index"))?;
+            let cp_end = ends[index];
+            if *seen || cp_start > cp_end || cp_end > total {
+                return Err(invalid_bookmarks("invalid bookmark range"));
+            }
+            *seen = true;
+            Ok(Bookmark {
+                name,
+                cp_start,
+                cp_end,
+            })
+        })
+        .collect()
+}
+
+fn invalid_bookmarks(message: &str) -> WpsError {
+    WpsFormatError::Inconsistent(message.into()).into()
 }
 
 /// Parse a bookmark name table (`Sttbfbkmk`).
@@ -91,12 +163,17 @@ pub fn read_cps(plc: &[u8]) -> Result<Vec<u32>, WpsError> {
     Ok(out)
 }
 
-/// Pair a bookmark name table with its start/end ranges.
+/// Pair a bookmark name table with start and end CP arrays in name order.
+/// For the raw binary bookmark tables, use [`WpsDocument::read_binary_bookmarks`].
 ///
 /// # Errors
 ///
 /// Returns the errors documented by [`parse_bookmark_names`] and [`read_cps`].
-pub fn parse_bookmarks(names: &[u8], starts: &[u8], ends: &[u8]) -> Result<Vec<Bookmark>, WpsError> {
+pub fn parse_bookmarks(
+    names: &[u8],
+    starts: &[u8],
+    ends: &[u8],
+) -> Result<Vec<Bookmark>, WpsError> {
     let names = parse_bookmark_names(names)?;
     let start_cps = read_cps(starts)?;
     let end_cps = read_cps(ends)?;
@@ -114,7 +191,9 @@ pub fn parse_bookmarks(names: &[u8], starts: &[u8], ends: &[u8]) -> Result<Vec<B
 }
 
 fn read_u16_opt(bytes: &[u8], at: usize) -> Option<u16> {
-    bytes.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    bytes
+        .get(at..at + 2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
 }
 
 fn read_u32_opt(bytes: &[u8], at: usize) -> Option<u32> {
@@ -124,14 +203,30 @@ fn read_u32_opt(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 fn read_u16(bytes: &[u8], at: usize) -> Result<u16, WpsError> {
-    read_u16_opt(bytes, at)
-        .ok_or_else(|| WpsFormatError::Truncated("Sttbfbkmk".into()).into())
+    read_u16_opt(bytes, at).ok_or_else(|| WpsFormatError::Truncated("Sttbfbkmk".into()).into())
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[test]
+    fn indexed_bookmarks_keep_nested_end_boundaries() {
+        let names = [0xff, 0xff, 2, 0, 0, 0, 1, 0, b'A', 0, 1, 0, b'B', 0];
+        let starts: Vec<_> = [1_u32, 4, u32::MAX, 1, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let ends: Vec<_> = [7_u32, 10, u32::MAX]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let bookmarks = indexed_bookmarks(&names, &starts, &ends, 10).unwrap();
+        assert_eq!((bookmarks[0].cp_start, bookmarks[0].cp_end), (1, 10));
+        assert_eq!((bookmarks[1].cp_start, bookmarks[1].cp_end), (4, 7));
+        assert!(indexed_bookmarks(&names, &starts, &ends, 9).is_err());
+    }
 
     #[test]
     fn bookmark_name_is_measured() {

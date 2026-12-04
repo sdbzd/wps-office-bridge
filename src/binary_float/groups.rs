@@ -1,10 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     ArtRecord, BinaryAnchorStory, BinaryFloatingAnchor, DRAWING, DRAWING_GROUP, SHAPE, SHAPE_ID,
-    WpsDocument, WpsError, art_record, invalid, le16, le32, truncated_art,
+    ShapeProperties, WpsDocument, WpsError, art_record, invalid, le16, le32, read_shape_properties,
+    truncated_art,
 };
-use crate::float_layout::EmuRect;
+use crate::float_layout::{EmuRect, PlacedFloat, WrapInsets, WrapMode};
 
 const GROUP: u16 = 0xf003;
 const GROUP_BOUNDS: u16 = 0xf009;
@@ -63,6 +64,30 @@ impl WpsDocument {
             return Ok(Vec::new());
         };
         parse_groups(art, self.read_binary_floating_anchors()?)
+    }
+
+    /// Place a group's wrap contour using authored OfficeArt child polygons
+    /// where available. Pass the already resolved root rectangle.
+    ///
+    /// For tight and through wrapping without an authored group contour,
+    /// transformed child contours are projected together as a single object.
+    /// A child without a usable polygon contributes its transformed corners.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable drawing data or invalid group geometry.
+    pub fn position_binary_group_wrap(
+        &self,
+        group: &BinaryShapeGroup,
+        bounds: EmuRect,
+    ) -> Result<PlacedFloat, WpsError> {
+        let mut properties = BTreeMap::new();
+        if group.uses_child_contours()
+            && let Some(bytes) = self.table_block(50)?
+        {
+            let ids = group.leaf_ids();
+            properties = read_member_wrap_properties(bytes, group.anchor.story, &ids)?;
+        }
+        group.position_wrap_with(bounds, &properties)
     }
 }
 
@@ -134,6 +159,202 @@ impl BinaryShapeGroup {
         }
         Ok(positioned)
     }
+
+    /// Place a group's wrap contour from its transformed member rectangles.
+    /// An authored group contour takes precedence. Use the document-backed
+    /// variant to include authored child polygons.
+    ///
+    /// # Errors
+    /// Returns an error for invalid group geometry.
+    pub fn position_wrap(&self, bounds: EmuRect) -> Result<PlacedFloat, WpsError> {
+        self.position_wrap_with(bounds, &BTreeMap::new())
+    }
+
+    fn uses_child_contours(&self) -> bool {
+        matches!(self.anchor.mode, WrapMode::Tight | WrapMode::Through)
+            && self.anchor.polygon.len() < 3
+    }
+
+    fn leaf_ids(&self) -> BTreeSet<u32> {
+        self.shapes
+            .iter()
+            .filter(|shape| shape.parent.is_some() && shape.group_bounds.is_none())
+            .map(|shape| shape.shape_id)
+            .collect()
+    }
+
+    fn position_wrap_with(
+        &self,
+        bounds: EmuRect,
+        properties: &BTreeMap<u32, ShapeProperties>,
+    ) -> Result<PlacedFloat, WpsError> {
+        if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+            return Err(invalid("invalid placed group rectangle"));
+        }
+        if self.uses_child_contours() {
+            let contours = self
+                .position_members(bounds)?
+                .into_iter()
+                .zip(&self.shapes)
+                .filter(|(_, shape)| shape.parent.is_some() && shape.group_bounds.is_none())
+                .map(|(placed, _)| member_contour(&placed, properties.get(&placed.shape_id)))
+                .collect::<Result<Vec<_>, _>>()?;
+            if contours.iter().any(|contour| !contour.is_empty()) {
+                return Ok(PlacedFloat::from_absolute_geometry(
+                    bounds,
+                    self.anchor.mode,
+                    self.anchor.side,
+                    WrapInsets::default(),
+                    self.anchor.distances,
+                    contours,
+                ));
+            }
+        }
+        PlacedFloat::from_geometry(
+            bounds,
+            self.anchor.mode,
+            self.anchor.side,
+            WrapInsets::default(),
+            self.anchor.distances,
+            &self.anchor.polygon,
+        )
+        .ok_or_else(|| invalid("unrepresentable OfficeArt group contour"))
+    }
+}
+
+fn read_member_wrap_properties(
+    mut bytes: &[u8],
+    story: BinaryAnchorStory,
+    ids: &BTreeSet<u32>,
+) -> Result<BTreeMap<u32, ShapeProperties>, WpsError> {
+    if art_record(&mut bytes)?.kind != DRAWING_GROUP {
+        return Err(invalid("missing OfficeArtDggContainer"));
+    }
+    let story_label = match story {
+        BinaryAnchorStory::Main => 0,
+        BinaryAnchorStory::Header => 1,
+    };
+    let mut properties = BTreeMap::new();
+    while let Some((&label, rest)) = bytes.split_first() {
+        bytes = rest;
+        let drawing = art_record(&mut bytes)?;
+        if label != story_label {
+            continue;
+        }
+        if drawing.kind != DRAWING {
+            return Err(invalid("missing OfficeArtDgContainer"));
+        }
+        let mut pending = vec![drawing.bytes];
+        while let Some(records) = pending.last_mut() {
+            if records.is_empty() {
+                pending.pop();
+                continue;
+            }
+            let record = art_record(records)?;
+            match record.kind {
+                GROUP => pending.push(record.bytes),
+                SHAPE => {
+                    let mut payload = record.bytes;
+                    while !payload.is_empty() {
+                        let child = art_record(&mut payload)?;
+                        if child.kind == SHAPE_ID {
+                            let id = child
+                                .bytes
+                                .first_chunk::<4>()
+                                .copied()
+                                .map(u32::from_le_bytes)
+                                .ok_or_else(truncated_art)?;
+                            if ids.contains(&id) {
+                                let mut props = ShapeProperties::default();
+                                read_shape_properties(record.bytes, &mut props)?;
+                                properties.insert(id, props);
+                            }
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(properties)
+}
+
+fn member_contour(
+    member: &PositionedGroupShape,
+    props: Option<&ShapeProperties>,
+) -> Result<Vec<(i64, i64)>, WpsError> {
+    if let Some(points) = props.and_then(|props| authored_contour(member.corners, props)) {
+        let rounded = round_contour(&points)?;
+        if !rounded.is_empty() {
+            return Ok(rounded);
+        }
+    }
+    round_contour(&member.corners)
+}
+
+fn authored_contour(corners: [(f64, f64); 4], props: &ShapeProperties) -> Option<Vec<(f64, f64)>> {
+    let edge = |id, default| {
+        props
+            .values
+            .get(&id)
+            .map_or(default, |&value| f64::from(value as i32))
+    };
+    let left = edge(0x0140, 0.);
+    let top = edge(0x0141, 0.);
+    let width = edge(0x0142, 21600.) - left;
+    let height = edge(0x0143, 21600.) - top;
+    if props.polygon.len() < 3 || width <= 0. || height <= 0. {
+        return None;
+    }
+    let [(x0, y0), (x1, y1), _, (x2, y2)] = corners;
+    Some(
+        props
+            .polygon
+            .iter()
+            .map(|&(x, y)| {
+                let u = (x as f64 - left) / width;
+                let v = (y as f64 - top) / height;
+                (
+                    x0 + u * (x1 - x0) + v * (x2 - x0),
+                    y0 + u * (y1 - y0) + v * (y2 - y0),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn round_contour(points: &[(f64, f64)]) -> Result<Vec<(i64, i64)>, WpsError> {
+    let coordinate = |value: f64| {
+        let rounded = value.round();
+        if (i64::MIN as f64..i64::MAX as f64).contains(&rounded) {
+            Ok(rounded as i64)
+        } else {
+            Err(invalid("unrepresentable OfficeArt member contour"))
+        }
+    };
+    let points = points
+        .iter()
+        .map(|&(x, y)| Ok((coordinate(x)?, coordinate(y)?)))
+        .collect::<Result<Vec<_>, WpsError>>()?;
+    let Some(&(x0, y0)) = points.first() else {
+        return Ok(Vec::new());
+    };
+    let Some(&(x1, y1)) = points.iter().find(|&&(x, y)| (x, y) != (x0, y0)) else {
+        return Ok(Vec::new());
+    };
+    let dx = x1 as f64 - x0 as f64;
+    let dy = y1 as f64 - y0 as f64;
+    Ok(
+        if points
+            .iter()
+            .any(|&(x, y)| dx * (y as f64 - y0 as f64) != dy * (x as f64 - x0 as f64))
+        {
+            points
+        } else {
+            Vec::new()
+        },
+    )
 }
 
 fn parse_groups(
@@ -350,7 +571,9 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::float_layout::{AnchorOffset, AnchorPosition, WrapInsets, WrapMode, WrapSide};
+    use crate::float_layout::{
+        AnchorOffset, AnchorPosition, WrapInsets, WrapMode, WrapSide, wrap_line,
+    };
 
     fn record(kind: u16, version: u16, payload: &[u8]) -> Vec<u8> {
         [
@@ -364,6 +587,24 @@ mod tests {
 
     fn bounds(kind: u16, edges: [i32; 4]) -> Vec<u8> {
         record(kind, 0, &edges.map(i32::to_le_bytes).concat())
+    }
+
+    fn polygon_option(points: [(i32, i32); 4]) -> Vec<u8> {
+        let mut payload = vec![4, 0, 4, 0, 8, 0];
+        for (x, y) in points {
+            payload.extend(x.to_le_bytes());
+            payload.extend(y.to_le_bytes());
+        }
+        record(
+            0xf00b,
+            0x13,
+            &[
+                0x8383_u16.to_le_bytes().as_slice(),
+                &(payload.len() as u32).to_le_bytes(),
+                &payload,
+            ]
+            .concat(),
+        )
     }
 
     #[test]
@@ -413,6 +654,7 @@ mod tests {
                     2,
                     &[2052u32.to_le_bytes(), 0x82u32.to_le_bytes()].concat(),
                 ),
+                polygon_option([(0, 0), (10800, 0), (10800, 10800), (0, 10800)]),
                 bounds(CHILD_ANCHOR, [0, 0, 5, 4]),
             ]
             .concat(),
@@ -426,7 +668,7 @@ mod tests {
             relative_from: "page".into(),
             offset: AnchorOffset::Emu(0),
         };
-        let group = BinaryShapeGroup {
+        let mut group = BinaryShapeGroup {
             anchor: BinaryFloatingAnchor {
                 cp: 0,
                 story: BinaryAnchorStory::Main,
@@ -446,14 +688,13 @@ mod tests {
             },
             shapes,
         };
-        let placed = group
-            .position_members(EmuRect {
-                left: 0,
-                top: 0,
-                right: 200,
-                bottom: 100,
-            })
-            .unwrap();
+        let frame = EmuRect {
+            left: 0,
+            top: 0,
+            right: 200,
+            bottom: 100,
+        };
+        let placed = group.position_members(frame).unwrap();
         for ((x, y), (expected_x, expected_y)) in
             placed[2]
                 .corners
@@ -463,5 +704,54 @@ mod tests {
             assert!((x - expected_x).abs() < 1e-10 && (y - expected_y).abs() < 1e-10);
         }
         assert!(read_bounds(&[0; 15]).is_err());
+
+        group.anchor.mode = WrapMode::Through;
+        let data = [
+            record(DRAWING_GROUP, 15, &[]),
+            vec![0],
+            record(DRAWING, 15, &record(GROUP, 15, &bytes)),
+        ]
+        .concat();
+        let properties =
+            read_member_wrap_properties(&data, BinaryAnchorStory::Main, &group.leaf_ids()).unwrap();
+        let authored = group.position_wrap_with(frame, &properties).unwrap();
+        assert_eq!(wrap_line(0..200, 53..54, &[authored]), [0..88, 104..200]);
+        let rect = group.position_wrap(frame).unwrap();
+        assert_eq!(wrap_line(0..200, 53..54, &[rect]), [0..88, 120..200]);
+        group.anchor.polygon = vec![(0, 0), (21600, 0), (21600, 21600), (0, 21600)];
+        let root = group.position_wrap_with(frame, &properties).unwrap();
+        assert!(wrap_line(0..200, 53..54, &[root]).is_empty());
+    }
+
+    #[test]
+    fn compound_wrap_unions_overlaps_and_respects_group_mode_and_side() {
+        let frame = EmuRect {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: 10,
+        };
+        let contour = |left, right| vec![(left, 0), (right, 0), (right, 10), (left, 10)];
+        let placed = |mode, side| {
+            PlacedFloat::from_absolute_geometry(
+                frame,
+                mode,
+                side,
+                WrapInsets::default(),
+                WrapInsets::default(),
+                vec![contour(10, 20), contour(15, 30), contour(50, 60)],
+            )
+        };
+        assert_eq!(
+            wrap_line(0..100, 5..6, &[placed(WrapMode::Through, WrapSide::Both)]),
+            [0..10, 30..50, 60..100],
+        );
+        assert_eq!(
+            wrap_line(0..100, 5..6, &[placed(WrapMode::Tight, WrapSide::Both)]),
+            [0..10, 60..100],
+        );
+        let left = wrap_line(0..100, 5..6, &[placed(WrapMode::Through, WrapSide::Left)]);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0], 0..10);
     }
 }

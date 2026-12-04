@@ -60,17 +60,25 @@ impl<T> SectionHeaders<T> {
     /// section-first status and effective page-number parity.
     #[must_use]
     pub fn for_page(&self, first: bool, even: bool) -> (Option<&T>, Option<&T>) {
+        let (header, footer) = self.slots_for_page(first, even);
+        (self.effective(header), self.effective(footer))
+    }
+
+    pub(crate) fn slots_for_page(
+        &self,
+        first: bool,
+        even: bool,
+    ) -> (HeaderFooterSlot, HeaderFooterSlot) {
         use HeaderFooterSlot::{
             DefaultFooter, DefaultHeader, EvenFooter, EvenHeader, FirstFooter, FirstHeader,
         };
-        let (header, footer) = if first && self.different_first_page {
+        if first && self.different_first_page {
             (FirstHeader, FirstFooter)
         } else if even && self.different_even_pages {
             (EvenHeader, EvenFooter)
         } else {
             (DefaultHeader, DefaultFooter)
-        };
-        (self.effective(header), self.effective(footer))
+        }
     }
 }
 

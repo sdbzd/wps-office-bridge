@@ -24,6 +24,14 @@ fn public_native_wps_layout_and_round_trip() {
         assert_eq!(source.to_bytes().unwrap().as_ref(), bytes, "{name}");
 
         let doc = source.document();
+        let bookmarks = doc
+            .read_binary_bookmarks()
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(
+            bookmarks
+                .iter()
+                .all(|bookmark| bookmark.cp_start <= bookmark.cp_end)
+        );
         let tables = doc.table_structure().unwrap();
         let sections = doc.read_binary_page_sections().unwrap();
         let headers = doc.section_headers().unwrap();
@@ -138,6 +146,15 @@ fn public_native_wps_layout_and_round_trip() {
                 assert_eq!(anchors.len(), 2);
             }
             "ujs-paper.wps" => {
+                assert_eq!(bookmarks.len(), 7);
+                assert_eq!(
+                    (
+                        &*bookmarks[0].name,
+                        bookmarks[0].cp_start,
+                        bookmarks[0].cp_end
+                    ),
+                    ("_ftn1", 9475, 9641)
+                );
                 assert_eq!(sections.len(), 4);
                 assert_eq!(tables.len(), 3);
                 assert_eq!(breaks.len(), 1);
@@ -165,6 +182,14 @@ fn public_native_wps_layout_and_round_trip() {
                 let placed = group.anchor.place(origin, origin, true).unwrap();
                 let members = group.position_members(placed.object).unwrap();
                 assert_eq!(members.len(), group.shapes.len());
+                let mut through = group.clone();
+                through.anchor.mode = wpsio::float_layout::WrapMode::Through;
+                through.anchor.polygon.clear();
+                let wrap = doc
+                    .position_binary_group_wrap(&through, placed.object)
+                    .unwrap();
+                assert_eq!(wrap.mode, wpsio::float_layout::WrapMode::Through);
+                assert_eq!(wrap.object, placed.object);
                 assert_eq!(
                     members[0].corners[0],
                     (placed.object.left as f64, placed.object.top as f64)

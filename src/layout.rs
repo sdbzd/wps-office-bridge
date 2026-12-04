@@ -5,6 +5,9 @@ use std::ops::Range;
 use crate::container::STREAM_WORD_DOCUMENT;
 use crate::{Sprm, WpsDocument, WpsError, WpsFormatError, sprm};
 
+mod document_grid;
+pub use document_grid::{BinaryDocumentGrid, BinaryGridMode};
+
 /// A section of the main story and its stored layout modifiers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SectionLayout {

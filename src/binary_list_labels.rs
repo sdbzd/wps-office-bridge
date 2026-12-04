@@ -190,7 +190,7 @@ fn restart_limit(level: &BinaryListLevel, index: usize) -> usize {
     level.restart_limit.map_or(index, usize::from).min(index)
 }
 
-fn formatted_code(code: u8) -> Option<&'static str> {
+pub(crate) fn formatted_code(code: u8) -> Option<&'static str> {
     Some(match code {
         0x00 | 0x28 => "decimal",
         0x01 => "upperRoman",

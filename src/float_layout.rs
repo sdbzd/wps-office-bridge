@@ -102,7 +102,7 @@ pub struct PlacedFloat {
     pub exclusion: EmuRect,
     pub mode: WrapMode,
     pub side: WrapSide,
-    polygon: Vec<(i64, i64)>,
+    contours: Vec<Vec<(i64, i64)>>,
     distances: WrapInsets,
 }
 
@@ -367,10 +367,15 @@ impl PlacedFloat {
         Some(Self {
             object: translate(self.object)?,
             exclusion: translate(self.exclusion)?,
-            polygon: self
-                .polygon
+            contours: self
+                .contours
                 .iter()
-                .map(|&(x, y)| Some((x, y.checked_add(distance)?)))
+                .map(|points| {
+                    points
+                        .iter()
+                        .map(|&(x, y)| Some((x, y.checked_add(distance)?)))
+                        .collect::<Option<Vec<_>>>()
+                })
                 .collect::<Option<Vec<_>>>()?,
             mode: self.mode,
             side: self.side,
@@ -392,20 +397,6 @@ impl PlacedFloat {
             right,
             bottom,
         } = object;
-        let exclusion = EmuRect {
-            left: left
-                .saturating_sub(effects.left)
-                .saturating_sub(distances.left),
-            right: right
-                .saturating_add(effects.right)
-                .saturating_add(distances.right),
-            top: top
-                .saturating_sub(effects.top)
-                .saturating_sub(distances.top),
-            bottom: bottom
-                .saturating_add(effects.bottom)
-                .saturating_add(distances.bottom),
-        };
         let scale = |origin: i64, end: i64, value: i64| {
             i64::try_from(
                 i128::from(origin)
@@ -417,14 +408,51 @@ impl PlacedFloat {
             .iter()
             .map(|&(x, y)| Some((scale(left, right, x)?, scale(top, bottom, y)?)))
             .collect::<Option<Vec<_>>>()?;
-        Some(Self {
+        Some(Self::from_absolute_geometry(
+            object,
+            mode,
+            side,
+            effects,
+            distances,
+            vec![polygon],
+        ))
+    }
+
+    pub(crate) fn from_absolute_geometry(
+        object: EmuRect,
+        mode: WrapMode,
+        side: WrapSide,
+        effects: WrapInsets,
+        distances: WrapInsets,
+        mut contours: Vec<Vec<(i64, i64)>>,
+    ) -> Self {
+        contours.retain(|points| points.len() >= 3);
+        let exclusion = EmuRect {
+            left: object
+                .left
+                .saturating_sub(effects.left)
+                .saturating_sub(distances.left),
+            right: object
+                .right
+                .saturating_add(effects.right)
+                .saturating_add(distances.right),
+            top: object
+                .top
+                .saturating_sub(effects.top)
+                .saturating_sub(distances.top),
+            bottom: object
+                .bottom
+                .saturating_add(effects.bottom)
+                .saturating_add(distances.bottom),
+        };
+        Self {
             object,
             exclusion,
             mode,
             side,
-            polygon,
+            contours,
             distances,
-        })
+        }
     }
 
     fn exclusions(&self, column: &Range<i64>, band: &Range<i64>) -> Vec<Range<i64>> {
@@ -434,12 +462,13 @@ impl PlacedFloat {
         }
         let clip = |r: Range<i64>| r.start.max(column.start)..r.end.min(column.end);
         let mut blocked = if matches!(self.mode, WrapMode::Tight | WrapMode::Through)
-            && self.polygon.len() >= 3
+            && !self.contours.is_empty()
         {
             let y = band.start.saturating_sub(self.distances.bottom)
                 ..band.end.saturating_add(self.distances.top);
-            contour_intervals(&self.polygon, y)
-                .into_iter()
+            self.contours
+                .iter()
+                .flat_map(|points| contour_intervals(points, y.clone()))
                 .map(|range| {
                     range.start.saturating_sub(self.distances.left)
                         ..range.end.saturating_add(self.distances.right)
