@@ -61,8 +61,21 @@ cargo clippy --locked --all-targets -- -D warnings
 ```bash
 WPSIO_NATIVE_SAMPLES=/path/to/native-wps \
   cargo test --locked --test native_wps --test native_document_grid \
-    --test header_floats --test native_note_numbering -- --ignored
+    --test header_floats --test native_note_numbering \
+    --test native_table_geometry_edits -- --ignored
 ```
+
+首字下沉写回有独立的真实样本验收入口。请使用 WPS Writer 实际保存的二进制
+`.wps`（不是换扩展名的 DOCX），其中已有直接设置的首字下沉。指定该段落
+结束标记从 0 开始的 UTF-16 位置（CP），不是首字所在位置：
+
+```bash
+WPSIO_DROP_CAP_SAMPLE=/path/to/drop-cap.wps WPSIO_DROP_CAP_CP=42 \
+  cargo test --locked --test native_drop_cap -- --ignored
+```
+
+检查修改行数只改动一个字节，重新打开后新设置生效，再改回原行数能够恢复为
+逐字节相同的文件。此测试不代替 WPS Desktop 的打开与视觉对照。
 
 [Wordcraft 接入与保真清单](INTEGRATION.md) · [文件格式实测记录](FORMAT_NOTES.md)
 
