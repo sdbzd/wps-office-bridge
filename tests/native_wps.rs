@@ -29,6 +29,10 @@ fn public_native_wps_layout_and_round_trip() {
         let headers = doc.section_headers().unwrap();
         let breaks = doc.read_binary_flow_breaks().unwrap();
         let anchors = doc.read_binary_floating_anchors().unwrap();
+        let groups = doc
+            .read_binary_shape_groups()
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(groups.iter().all(|group| anchors.contains(&group.anchor)));
         let notes = doc.read_binary_footnotes().unwrap();
         doc.read_binary_footnote_stories().unwrap();
         doc.read_binary_kinsoku().unwrap();
@@ -133,6 +137,37 @@ fn public_native_wps_layout_and_round_trip() {
                 assert_eq!(anchors.len(), 3);
                 check_continuous_columns(&mut source, &sections[2].setup, &sections[3].setup);
                 check_multicolumn_footnotes(&sections[2].setup);
+            }
+            "zhuhai-03.wps" => {
+                let [group] = groups.as_slice() else {
+                    panic!("expected one floating OfficeArt group");
+                };
+                assert_eq!(group.anchor.shape_id, 2050);
+                assert_eq!(group.shapes.len(), 17);
+                assert_eq!(
+                    (
+                        group.shapes[3].shape_id,
+                        group.shapes[3].parent,
+                        group.shapes[4].parent
+                    ),
+                    (2053, Some(0), Some(3))
+                );
+                let subdivision = group.shapes[3].group_bounds.unwrap();
+                assert_eq!((subdivision.left, subdivision.top), (18328, 158647));
+                let origin = sections[0].setup.column_rectangles(true).unwrap()[0];
+                let placed = group.anchor.place(origin, origin, true).unwrap();
+                let members = group.position_members(placed.object).unwrap();
+                assert_eq!(members.len(), group.shapes.len());
+                assert_eq!(
+                    members[0].corners[0],
+                    (placed.object.left as f64, placed.object.top as f64)
+                );
+                let nested = &members[4];
+                assert_eq!(nested.shape_id, 2054);
+                let scale_x = (placed.object.right - placed.object.left) as f64 / 7978.;
+                let expected_x = placed.object.left as f64 + (18328. - 16132.) * scale_x;
+                assert!((nested.corners[0].0 - expected_x).abs() < 1e-6);
+                assert!((nested.corners[0].1 - placed.object.top as f64).abs() < 1e-6);
             }
             _ => {}
         }

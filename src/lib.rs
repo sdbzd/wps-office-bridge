@@ -105,7 +105,10 @@ mod binary_list_labels;
 pub mod writer;
 
 pub use doc::WpsDocument;
-pub use binary_float::{BinaryAnchorStory, BinaryFloatingAnchor};
+pub use binary_float::{
+    BinaryAnchorStory, BinaryFloatingAnchor, BinaryGroupShape, BinaryShapeGroup, OfficeArtBounds,
+    PositionedGroupShape,
+};
 pub use binary_ruby::BinaryRubyAnnotation;
 pub use binary_footnotes::{BinaryFootnote, BinaryFootnoteStories};
 pub use formatting::{FormatRun, Formatting};

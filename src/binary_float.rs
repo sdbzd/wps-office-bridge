@@ -8,6 +8,9 @@ use crate::float_layout::{
 };
 use crate::{WpsDocument, WpsError, WpsFormatError};
 
+mod groups;
+pub use groups::{BinaryGroupShape, BinaryShapeGroup, OfficeArtBounds, PositionedGroupShape};
+
 const TWIP: i64 = 635;
 const SPA_SIZE: usize = 26;
 const DRAWING_GROUP: u16 = 0xf000;
