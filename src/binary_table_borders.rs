@@ -127,7 +127,7 @@ impl BinaryCellBorderOverrides {
     }
 }
 
-fn border(bytes: &[u8; 8], allow_nil: bool) -> BinaryTableBorder {
+pub(crate) fn border(bytes: &[u8; 8], allow_nil: bool) -> BinaryTableBorder {
     let [r, g, b, flags, width, line_type, spacing_and_effects, reserved] = *bytes;
     if allow_nil && [width, line_type, spacing_and_effects, reserved] == [255; 4] {
         return BinaryTableBorder::Nil;

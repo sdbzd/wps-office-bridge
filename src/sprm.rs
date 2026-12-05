@@ -331,8 +331,8 @@ impl Sprm {
                 }
                 Some(ParaAttr::StylePermutation(permuted))
             }
-            // `sprmPBrcTop` — `0x6424` / `0xC64E`, 4 bytes: the top border.
-            0x6424 | 0xC64E => Some(ParaAttr::BorderTop(u32_at(0))),
+            // Legacy `sprmPBrcTop80` — `0x6424`, 4 bytes: the top border.
+            0x6424 => Some(ParaAttr::BorderTop(u32_at(0))),
             // `sprmTShd` — `0xD609`: the cell shading.
             //
             // Measured on `tb3_shdcell.wps`: the file bytes are
@@ -371,16 +371,27 @@ impl Sprm {
                 }
                 Some(ParaAttr::TableBorders(borders))
             }
-            // `sprmPBrcLeft` — `0x6425` / `0xC64F`.
-            0x6425 | 0xC64F => Some(ParaAttr::BorderLeft(u32_at(0))),
-            // `sprmPBrcBottom` — `0x6426` / `0xC650`.
-            0x6426 | 0xC650 => Some(ParaAttr::BorderBottom(u32_at(0))),
-            // `sprmPBrcRight` — `0x6427` / `0xC651`.
-            0x6427 | 0xC651 => Some(ParaAttr::BorderRight(u32_at(0))),
-            // `sprmPBrcBetween` — `0x6428` / `0xC652`.
-            0x6428 | 0xC652 => Some(ParaAttr::BorderBetween(u32_at(0))),
-            // `sprmPBrcBar` — `0x6629` / `0xC653`.
-            0x6629 | 0xC653 => Some(ParaAttr::BorderBar(u32_at(0))),
+            // Legacy `sprmPBrcLeft80` — `0x6425`.
+            0x6425 => Some(ParaAttr::BorderLeft(u32_at(0))),
+            // Legacy `sprmPBrcBottom80` — `0x6426`.
+            0x6426 => Some(ParaAttr::BorderBottom(u32_at(0))),
+            // Legacy `sprmPBrcRight80` — `0x6427`.
+            0x6427 => Some(ParaAttr::BorderRight(u32_at(0))),
+            // Legacy `sprmPBrcBetween80` — `0x6428`.
+            0x6428 => Some(ParaAttr::BorderBetween(u32_at(0))),
+            // Legacy `sprmPBrcBar80` — `0x6629`.
+            0x6629 => Some(ParaAttr::BorderBar(u32_at(0))),
+            // Modern BrcOperand has a length prefix plus a full Brc.
+            0xC64E..=0xC653 => {
+                use crate::binary_paragraph_borders::{border_side, decode_border};
+                let crate::BinaryParagraphBorder::Modern(border) = decode_border(self).ok()? else {
+                    return None;
+                };
+                Some(ParaAttr::ModernParagraphBorder {
+                    side: border_side(self.opcode)?,
+                    border,
+                })
+            }
             _ => None,
         }
     }
@@ -726,6 +737,13 @@ pub enum ParaAttr {
     BorderBetween(u32),
     /// The frame's border (`sprmPBrcBar`).
     BorderBar(u32),
+    /// Modern paragraph border with a complete Brc operand.
+    ModernParagraphBorder {
+        /// Side of the paragraph box.
+        side: crate::BinaryParagraphBorderSide,
+        /// Full modern border.
+        border: crate::BinaryParagraphBorderStyle,
+    },
     /// A table cell's shading (`sprmTShd`, `0xD609`).
     ///
     /// Measured on `tb3_shdcell.wps`, whose run2 PAPX carries
