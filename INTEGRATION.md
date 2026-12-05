@@ -416,6 +416,14 @@ WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- 
 缺省、显式取消及不识别的值不会互相混淆。二进制使用 [MS-DOC 的 sprmCKcd](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/7022285b-9621-42e9-ad4d-4e02c115ef18)；
 真实 `em.docx` 验证 OOXML 五种值，不替代原生样本。这里不决定字形、位置、编辑或绘制。
 
+### 原生正文的内嵌公式定位
+
+`BinaryWriter::read_binary_equation_references()` 从正文 EMBED 字段定位旧式公式，
+返回分隔符的 UTF-16 位置、对象编号和 `Equation Native` 流长度。只检查字段和
+原始存储目录，不执行 OLE、不打开链接、不解码公式。实测江苏大学公开论文模板的
+8 处公式，无改动导出保持逐字节一致。旧式非标准字段表、页眉等子文档和公式显示不在此接口范围。
+参见 [MS-DOC：ObjectPool Storage](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/f7983581-d107-4a1f-b5f7-f3650e777c04)。
+
 ### WPS 保存的公文模板（DOCX）
 
 `OoxmlWriter::read_drawing_shape_outlines(story)` 读取 DrawingML 形状显式保存的线宽、基础
