@@ -124,6 +124,7 @@ pub use binary_float::{
 pub use binary_ruby::BinaryRubyAnnotation;
 pub use binary_drop_cap::{BinaryDropCap, DropCapPosition};
 pub use binary_footnotes::{
+    BinaryFootnoteTableBinding,
     BinaryEndnote, BinaryEndnoteStories, BinaryFootnote, BinaryFootnoteStories,
 };
 pub use binary_notes_settings::{

@@ -397,7 +397,7 @@ WPSIO_NATIVE_SAMPLES="$sample_dir" cargo test --locked --test native_wps -- --ig
 
 ### Word 格式兼容回归
 
-测试固定 31 个样本的来源和 SHA-256，包括 LibreOffice、Apache POI、Apache Tika 和学校公开模板。
+测试固定 33 个样本的来源和 SHA-256，包括 LibreOffice、Apache POI、Apache Tika 和学校公开模板。
 样本覆盖 VML 与 DrawingML、二进制正文和页眉浮动对象、多节分栏中的浮动表格、
 双向文字、手动分页、日文注音，以及 WPS Office 保存的 DOC 和 DOCX。无修改导出校验逐字节相等，
 并验证浮动表格定位和二进制注音编辑后可重读。测试不依赖桌面排版应用。
@@ -416,6 +416,13 @@ WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- 
 缺省、显式取消及不识别的值不会互相混淆。二进制使用 [MS-DOC 的 sprmCKcd](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/7022285b-9621-42e9-ad4d-4e02c115ef18)；
 真实 `em.docx` 验证 OOXML 五种值，不替代原生样本。这里不决定字形、位置、编辑或绘制。
 
+### 表格与脚注故事
+
+在二进制 Writer 中，`table_structure()` 包含所有故事中的表格。调用
+`bind_binary_footnote_tables(&tables)` 可区分正文表格里的脚注引用与实际放在脚注正文里的
+表格。返回全表索引和主文档中脚注标记的 CP，不重排表格或脚注。本库实测两个兼容 DOC，
+其中正文浮动表格里的脚注正文可定长改写并逐字节撤回；这些不是原生 .wps 或桌面分页验收。
+
 ### 原生正文的内嵌公式定位
 
 `BinaryWriter::read_binary_equation_references()` 从正文 EMBED 字段定位旧式公式，
@@ -433,7 +440,7 @@ VML 和渲染不在此接口内。[学校公开的两份 WPS DOCX 模板](https:
 
 ### 不支持格式的回归
 
-另外固定 3 个 Apache POI 样本，验证错误类型，不计入 31 份可读取的布局样本。
+另外固定 3 个 Apache POI 样本，验证错误类型，不计入 33 份可读取的布局样本。
 OLE2 包装的加密 OOXML 与加密 DOC 返回 `WpsError::Encrypted`；
 早期 Word 6 返回 `WpsError::Unsupported`。这不是解密或早期 WPS 专有格式支持。
 识别依据见 [MS-OFFCRYPTO：EncryptedPackage](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-offcrypto/b60c8b35-2db2-4409-8710-59d88a793f83)。
