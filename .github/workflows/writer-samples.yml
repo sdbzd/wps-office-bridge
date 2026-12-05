@@ -35,8 +35,17 @@ jobs:
           python-version: '3.12'
       - name: Download and verify all native samples
         run: |
-          $curl = Join-Path $env:ProgramFiles 'Git/mingw64/bin/curl.exe'
-          $env:CURL_SSL_BACKEND = 'openssl'
+          $candidates = @(
+            (Join-Path $env:ProgramFiles 'Git\mingw64\bin\curl.exe'),
+            (Join-Path $env:ProgramFiles 'Git\usr\bin\curl.exe'),
+            'C:\msys64\usr\bin\curl.exe',
+            (Join-Path $env:SystemRoot 'System32\curl.exe')
+          )
+          $curl = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $curl) { throw 'No Windows curl executable found' }
+          Write-Host "Using $curl"
+          & $curl --version
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to start curl' }
           python scripts/prepare_writer_samples.py tests/native_wps_samples.tsv "$env:RUNNER_TEMP/wps-native" --curl "$curl"
       - name: Round trips and native formatting regressions
         run: |
@@ -57,8 +66,17 @@ jobs:
           python-version: '3.12'
       - name: Download and verify all layout samples
         run: |
-          $curl = Join-Path $env:ProgramFiles 'Git/mingw64/bin/curl.exe'
-          $env:CURL_SSL_BACKEND = 'openssl'
+          $candidates = @(
+            (Join-Path $env:ProgramFiles 'Git\mingw64\bin\curl.exe'),
+            (Join-Path $env:ProgramFiles 'Git\usr\bin\curl.exe'),
+            'C:\msys64\usr\bin\curl.exe',
+            (Join-Path $env:SystemRoot 'System32\curl.exe')
+          )
+          $curl = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $curl) { throw 'No Windows curl executable found' }
+          Write-Host "Using $curl"
+          & $curl --version
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to start curl' }
           python scripts/prepare_writer_samples.py tests/public_layout_samples.tsv "$env:RUNNER_TEMP/wps-public" --curl "$curl"
       - name: Round trips and layout regressions
         run: |
