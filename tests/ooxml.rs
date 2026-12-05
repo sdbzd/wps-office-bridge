@@ -1889,3 +1889,41 @@ fn ooxml_emphasis_uses_inherited_marks_and_keeps_explicit_clear() {
     assert_eq!(runs[2].character_emphasis().unwrap(), Some(OtherOoxml("vendorMark".into())));
     assert!(runs[3].character_emphasis().is_err());
 }
+
+#[test]
+fn drawing_shape_strokes_keep_explicit_no_fill_and_zero_width() {
+    use wpsio::DrawingLinePaint::{NoFill, Other, Srgb};
+
+    let input = story_package("");
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    let xml = format!(
+        r#"<w:document xmlns:w="{W}"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+            xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+            xmlns:x="urn:other">
+          <w:body><w:p><w:r><w:drawing><wp:inline>
+            <wp:docPr id="17"/>
+            <a:graphic><a:graphicData>
+              <wps:wsp><wps:spPr><a:ln x:w="10" w="0"><a:noFill/></a:ln></wps:spPr></wps:wsp>
+              <wps:wsp><wps:spPr><a:ln><a:solidFill><a:srgbClr val="13FAa0"><a:alpha val="0"/></a:srgbClr></a:solidFill></a:ln></wps:spPr></wps:wsp>
+              <wps:wsp><wps:spPr><a:ln><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:ln></wps:spPr></wps:wsp>
+              <wps:wsp><wps:spPr><a:ln/></wps:spPr></wps:wsp>
+              <wps:wsp><wps:spPr><x:ln x:w="10"/></wps:spPr></wps:wsp>
+            </a:graphicData></a:graphic>
+          </wp:inline></w:drawing></w:r></w:p></w:body>
+        </w:document>"#
+    );
+    writer.replace_part(DOCUMENT, xml.as_bytes().to_vec()).unwrap();
+    let strokes = writer.read_drawing_shape_outlines(DOCUMENT).unwrap();
+    assert_eq!(strokes.len(), 4);
+    assert_eq!(strokes[0].drawing_id, Some(17));
+    assert_eq!(strokes[0].paint, Some(NoFill));
+    assert_eq!(strokes[0].width_emu, Some(0));
+    assert_eq!(strokes[1].paint, Some(Srgb([0x13, 0xfa, 0xa0])));
+    assert_eq!(strokes[1].width_emu, None);
+    assert_eq!(strokes[2].paint, Some(Other("schemeClr".into())));
+    assert_eq!(strokes[3].paint, None);
+    writer.replace_part(DOCUMENT, xml.replace("13FAa0", "bad").into_bytes()).unwrap();
+    assert!(writer.read_drawing_shape_outlines(DOCUMENT).is_err());
+}
