@@ -1033,3 +1033,32 @@ fn native_custom_tab_stops_preserve_paragraph_and_footer_alignment() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
     }
 }
+
+#[test]
+#[ignore = "requires the native WPS corpus in WPSIO_NATIVE_SAMPLES"]
+fn native_line_spacing_preserves_exact_minimum_and_fractional_rules() {
+    use wpsio::BinaryLineSpacing::{AtLeast, Exact, Multiple};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for (name, expected) in [
+        ("futian-01.wps", &[(0, Exact(580))][..]),
+        ("fujian-01.wps", &[(0, Multiple(240)), (140, AtLeast(240))]),
+        ("futian-02.wps", &[(176, Multiple(360))]),
+        ("ujs-paper.wps", &[(9864, AtLeast(0)), (26846, Multiple(281))]),
+    ] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let doc = writer.document();
+        let formatting = doc.formatting().unwrap();
+        for &(cp, rule) in expected {
+            assert_eq!(
+                formatting.resolve_at(doc, cp).unwrap().line_spacing().unwrap(),
+                Some(rule),
+                "{name} at UTF-16 CP {cp}",
+            );
+        }
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}

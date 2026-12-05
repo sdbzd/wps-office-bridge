@@ -49,7 +49,7 @@ OLE2 二进制 `.wps/.wpt`；单独标注的 OOXML 项不能替原生格式背�
 | PAR-02 | 命名样式后续、链接、快速样式与默认值 | 部分 | 缺 | 待核 | 待验 | 标准样式可保留或部分读取；WPS 扩展优先级未核 | — |
 | PAR-03 | 对齐、首行/悬挂缩进和段前段后 | 部分 | 缺 | 部分 | 待验 | 有标准属性与测量输入；未验证所有原生属性到布局的映射 | — |
 | PAR-04 | 制表位、前导符 | 部分 | 缺 | 待核 | 待验 | 解析逐层增删、有符号位置、对齐与前导符；未对照 WPS 绘制 | CI `tests/binary_tabs.rs::tab_layers_apply_signed_positions_tolerance_and_leaders`; 样本 `tests/native_wps.rs::native_custom_tab_stops_preserve_paragraph_and_footer_alignment` |
-| PAR-05 | 固定/最小/倍数行距 | 部分 | 缺 | 部分 | 待验 | 布局已有行高输入；不等同于完整的 WPS 行距求值 | — |
+| PAR-05 | 固定/最小/倍数行距 | 有 | 缺 | 部分 | 待验 | 读取有效的固定值、最小值和精确倍率；尚未验证字体度量、网格或分页是否与 WPS 一致 | CI `tests/binary_line_spacing.rs::line_spacing_resolves_latest_stored_rule_without_inventing_defaults`; 样本 `tests/native_wps.rs::native_line_spacing_preserves_exact_minimum_and_fractional_rules` |
 | PAR-06 | 段落边框、底纹和叠加规则 | 部分 | 缺 | 待核 | 待验 | 部分记录可读；边框合并与最终绘制待核 | — |
 | PAR-07 | 首字下沉与悬挂 | 部分 | 部分 | 部分 | 待验 | 改已有直接属性，不能新增；真实样本入口不等于已取得样本 | CI `tests/writer.rs::binary_drop_cap_changes_only_existing_inline_or_external_operands`; 样本 `tests/native_drop_cap.rs::native_drop_cap_edit_is_reversible` |
 | PAR-08 | 孤行控制、段中不分页、与下段同页 | 部分 | 缺 | 部分 | 待验 | 测量分页已有回归，特殊组合仍待桌面对照 | CI `tests/writer.rs::source_column_tail_reshapes_from_the_split_cp_and_obeys_widow_control`; CI `tests/writer.rs::continuous_column_balancing_preserves_keep_chains_and_manual_breaks` |
