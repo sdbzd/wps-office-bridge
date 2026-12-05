@@ -66,6 +66,11 @@ cargo test --locked --doc
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
+[真实 Writer 样本工作流](https://github.com/sdbzd/wps-office-bridge/actions/workflows/writer-samples.yml)
+独立于默认跨平台 CI，可手动触发并按周复测。每个样本先校验 SHA-256；源站不可达或
+文件变化会使对应套件失败，不会把缺样本算作通过。工作流不发布样本，不包含 WPS
+桌面回读和首字下沉专项验收。
+
 [公开原生 WPS 样本清单](tests/native_wps_samples.tsv) 记录了 32 份文件的来源和校验值。按清单准备文件后，可运行原样往返、结构解析和专项布局检查。
 
 ```bash
