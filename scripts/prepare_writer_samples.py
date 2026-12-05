@@ -58,7 +58,7 @@ def download(command, url, runner=subprocess.run):
     return result
 
 
-def prepare(sample, output, verify_only):
+def prepare(sample, output, verify_only, curl):
     name, expected, url, referer = sample
     destination = output / name
     try:
@@ -69,7 +69,7 @@ def prepare(sample, output, verify_only):
         with tempfile.TemporaryDirectory(prefix=".download-", dir=output) as temp:
             staged = Path(temp) / name
             command = [
-                "curl", "--fail", "--silent", "--show-error", "--location",
+                curl, "--fail", "--silent", "--show-error", "--location",
                 "--proto", "=https", "--proto-redir", "=https", "--retry", "2",
                 "--retry-max-time", "60", "--connect-timeout", "8", "--max-time", "25",
                 "--max-filesize", "33554432", "--output", str(staged),
@@ -92,6 +92,7 @@ def main():
     parser.add_argument("manifest", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--curl", default="curl", help="absolute curl path when selecting a TLS backend")
     args = parser.parse_args()
     try:
         rows = parse_manifest(args.manifest)
@@ -100,7 +101,7 @@ def main():
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
     with ThreadPoolExecutor(max_workers=6) as pool:
-        results = list(pool.map(lambda row: prepare(row, args.output, args.verify_only), rows))
+        results = list(pool.map(lambda row: prepare(row, args.output, args.verify_only, args.curl), rows))
     failures = [(name, error) for name, error in results if error is not None]
     for name, error in failures:
         print(f"{name}: {error}", flush=True)

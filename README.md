@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 选择对应的 main 提交，构建成功后在 **Artifacts** 下载：
 
 - `wpsio-cargo-source`：已通过 Cargo 验包的源码，可按接入文档集成到 Wordcraft。
-- `wpsio-release-<系统>-<架构>`：各平台的优化 Rust 库和编译器信息，不是安装程序。
+- `wpsio-release-Windows-X64`：Windows x64 MSVC 优化 Rust 库和编译器信息，不是安装程序。
 
 ## 验证
 
@@ -67,7 +67,7 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 [真实 Writer 样本工作流](https://github.com/sdbzd/wps-office-bridge/actions/workflows/writer-samples.yml)
-独立于默认跨平台 CI，可手动触发并按周复测。每个样本先校验 SHA-256；源站不可达或
+也在 Windows 上运行，独立于默认 CI，可手动触发并按周复测。每个样本先校验 SHA-256；源站不可达或
 文件变化会使对应套件失败，不会把缺样本算作通过。工作流不发布样本，不包含 WPS
 桌面回读和首字下沉专项验收。
 
