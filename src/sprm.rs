@@ -146,6 +146,11 @@ impl Sprm {
                 self.operand.get(at + 1).copied().unwrap_or(0),
             ])
         };
+        // These fields require a complete signed 16-bit operand (MS-DOC §2.6.2).
+        let signed_short = || {
+            let bytes: [u8; 2] = self.operand.as_slice().try_into().ok()?;
+            Some(i32::from(i16::from_le_bytes(bytes)))
+        };
         let i32_at = |at: usize| {
             i32::from_le_bytes([
                 self.operand.get(at).copied().unwrap_or(0),
@@ -198,12 +203,12 @@ impl Sprm {
             0x2640 => Some(ParaAttr::OutlineLevel(first)),
             // `sprmPFWidowControl` — `0x2431`, 1 byte.
             0x2431 => Some(ParaAttr::WidowControl(first != 0)),
-            // `sprmPDxcLeft` — `0x4456`, 4 bytes.
-            0x4456 => Some(ParaAttr::IndentLeftChars(i32_at(0))),
-            // `sprmPDxcRight` — `0x4455`, 4 bytes.
-            0x4455 => Some(ParaAttr::IndentRightChars(i32_at(0))),
-            // `sprmPDxcLeft1` — `0x4457`, 4 bytes.
-            0x4457 => Some(ParaAttr::IndentFirstChars(i32_at(0))),
+            // `sprmPDxcLeft` — `0x4456`, 2 signed bytes.
+            0x4456 => signed_short().map(ParaAttr::IndentLeftChars),
+            // `sprmPDxcRight` — `0x4455`, 2 signed bytes.
+            0x4455 => signed_short().map(ParaAttr::IndentRightChars),
+            // `sprmPDxcLeft1` — `0x4457`, 2 signed bytes.
+            0x4457 => signed_short().map(ParaAttr::IndentFirstChars),
             // `sprmPIstd` — `0x4600`, 2 bytes: the paragraph style index.
             0x4600 => Some(ParaAttr::StyleIndex(u16_at(0))),
             // `sprmPIncLvl` — `0x2602`, 1 byte: the outline level increment.
@@ -272,10 +277,10 @@ impl Sprm {
             0x244B => Some(ParaAttr::InnerTableCell(first != 0)),
             // `sprmPFInnerTtp` — `0x244C`, 1 byte.
             0x244C => Some(ParaAttr::InnerTtp(first != 0)),
-            // `sprmPDylBefore` — `0x4458`, 4 bytes: line spacing before.
-            0x4458 => Some(ParaAttr::LineSpacingBefore(i32_at(0))),
-            // `sprmPDylAfter` — `0x4459`, 4 bytes: line spacing after.
-            0x4459 => Some(ParaAttr::LineSpacingAfter(i32_at(0))),
+            // `sprmPDylBefore` — `0x4458`, 2 signed bytes: line spacing before.
+            0x4458 => signed_short().map(ParaAttr::LineSpacingBefore),
+            // `sprmPDylAfter` — `0x4459`, 2 signed bytes: line spacing after.
+            0x4459 => signed_short().map(ParaAttr::LineSpacingAfter),
             // `sprmPFOpenTch` — `0x245A`, 1 byte.
             0x245A => Some(ParaAttr::OpenTch(first != 0)),
             // `sprmPFDyaBeforeAuto` — `0x245B`, 1 byte.

@@ -47,7 +47,7 @@ OLE2 二进制 `.wps/.wpt`；单独标注的 OOXML 项不能替原生格式背�
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | PAR-01 | 命名段落/字符样式、基样式和直接格式 | 部分 | 部分 | 部分 | 待验 | 支持继承链和部分级联；样式表只能同尺寸替换 | CI `tests/writer.rs::style_chain_preserves_base_order_and_rejects_cycles`; CI `tests/writer.rs::binary_style_and_section_edits_keep_their_physical_records` |
 | PAR-02 | 命名样式后续、链接、快速样式与默认值 | 部分 | 缺 | 待核 | 待验 | 标准样式可保留或部分读取；WPS 扩展优先级未核 | — |
-| PAR-03 | 对齐、首行/悬挂缩进和段前段后 | 部分 | 缺 | 部分 | 待验 | 有标准属性与测量输入；未验证所有原生属性到布局的映射 | — |
+| PAR-03 | 对齐、首行/悬挂缩进和段前段后 | 部分 | 缺 | 部分 | 待验 | 字符缩进与行单位段距保留符号，已验真实悬挂缩进；对齐及布局仍待单独核对 | CI `tests/paragraph_operands.rs::character_indents_and_line_based_spacing_use_signed_two_byte_operands`; 样本 `tests/native_wps.rs::native_character_hanging_indents_remain_negative` |
 | PAR-04 | 制表位、前导符 | 部分 | 缺 | 待核 | 待验 | 解析逐层增删、有符号位置、对齐与前导符；未对照 WPS 绘制 | CI `tests/binary_tabs.rs::tab_layers_apply_signed_positions_tolerance_and_leaders`; 样本 `tests/native_wps.rs::native_custom_tab_stops_preserve_paragraph_and_footer_alignment` |
 | PAR-05 | 固定/最小/倍数行距 | 有 | 缺 | 部分 | 待验 | 读取有效的固定值、最小值和精确倍率；尚未验证字体度量、网格或分页是否与 WPS 一致 | CI `tests/binary_line_spacing.rs::line_spacing_resolves_latest_stored_rule_without_inventing_defaults`; 样本 `tests/native_wps.rs::native_line_spacing_preserves_exact_minimum_and_fractional_rules` |
 | PAR-06 | 段落边框、底纹和叠加规则 | 部分 | 缺 | 待核 | 待验 | 部分记录可读；边框合并与最终绘制待核 | — |
