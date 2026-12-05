@@ -78,14 +78,19 @@ impl Sprm {
             SPRM_CF_CAPS97 => Some(CharAttr::AllCaps(self.operand.first().copied().unwrap_or(0) != 0)),
             SPRM_CF_SMALL_CAPS => Some(CharAttr::SmallCaps(self.operand.first().copied().unwrap_or(0) != 0)),
             SPRM_CF_VANISH => Some(CharAttr::Hidden(self.operand.first().copied().unwrap_or(0) != 0)),
-            // `sprmCIss`: `1` is superscript, `2` is subscript, `0` clears it.
-            // Measured on `sprm4_sup.wps` (`48 2a 01`) and `sprm4_sub.wps`
-            // (`48 2a 02`).
-            SPRM_CI_ISS => match self.operand.first().copied() {
-                Some(1) => Some(CharAttr::VertAlign(VertAlign::Superscript)),
-                Some(2) => Some(CharAttr::VertAlign(VertAlign::Subscript)),
-                _ => None,
-            },
+            SPRM_CI_ISS => {
+                use crate::BinaryScriptPosition;
+                match crate::binary_character_position::script_position(&self.operand).ok()? {
+                    BinaryScriptPosition::Normal => Some(CharAttr::NormalScript),
+                    BinaryScriptPosition::Superscript => Some(CharAttr::VertAlign(VertAlign::Superscript)),
+                    BinaryScriptPosition::Subscript => Some(CharAttr::VertAlign(VertAlign::Subscript)),
+                }
+            }
+            crate::binary_character_position::BASELINE => {
+                crate::binary_character_position::baseline(&self.operand)
+                    .ok()
+                    .map(CharAttr::BaselineHalfPoints)
+            }
             // The font index is the operand of this entry; the first byte is
             // the operand size, the index follows it.
             SPRM_CRG_FTC => {
@@ -534,6 +539,10 @@ pub enum CharAttr {
     Highlight(crate::BinaryHighlight),
     /// Superscript or subscript.
     VertAlign(VertAlign),
+    /// Explicit reset to normal text, independent of a manual baseline shift.
+    NormalScript,
+    /// Explicit vertical baseline offset in signed half-points.
+    BaselineHalfPoints(i16),
     /// All capitals.
     AllCaps(bool),
     /// Small capitals.
@@ -1065,9 +1074,9 @@ mod tests {
     }
 
     #[test]
-    fn vertical_align_zero_is_plain() {
+    fn vertical_align_zero_explicitly_restores_normal() {
         let attrs = char_attributes(&[0x48, 0x2a, 0x00]);
-        assert!(attrs.is_empty());
+        assert_eq!(attrs, [CharAttr::NormalScript]);
     }
 
     #[test]

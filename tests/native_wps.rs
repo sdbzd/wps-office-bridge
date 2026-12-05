@@ -1255,3 +1255,32 @@ fn native_character_color_preserves_automatic_reset_and_full_rgb() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
     }
 }
+
+#[test]
+#[ignore = "requires guangan-02.wps, ujs-paper.wps, futian-03.wps and yuexiu-03.wps"]
+fn native_character_script_and_baseline_keep_resets_and_signed_offsets() {
+    use wpsio::BinaryScriptPosition::{Normal, Subscript, Superscript};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for (name, scripts, baselines) in [
+        ("guangan-02.wps", &[(156, Superscript)][..], &[][..]),
+        ("ujs-paper.wps", &[(5181, Superscript), (15972, Subscript)], &[(17538, -28), (26900, 4)]),
+        ("futian-03.wps", &[(0, Normal)], &[]),
+        ("yuexiu-03.wps", &[], &[(4, 5)]),
+    ] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let doc = writer.document();
+        let formatting = doc.formatting().unwrap();
+        let position = |cp| formatting.resolve_at(doc, cp).unwrap().character_position().unwrap();
+        for &(cp, script) in scripts {
+            assert_eq!(position(cp).script, Some(script), "{name}: script at CP {cp}");
+        }
+        for &(cp, baseline) in baselines {
+            assert_eq!(position(cp).baseline_half_points, Some(baseline), "{name}: baseline at CP {cp}");
+        }
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}

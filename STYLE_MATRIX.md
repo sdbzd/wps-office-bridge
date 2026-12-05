@@ -31,7 +31,7 @@ OLE2 二进制 `.wps/.wpt`；单独标注的 OOXML 项不能替原生格式背�
 | CHR-01 | 中西文字体、字体表和字体槽 | 部分 | 缺 | 部分 | 待验 | 读取字体表；整形依赖调用方提供字库，未证明 WPS 缺字回退一致 | CI `tests/text_layout.rs::fallback_fonts_share_emu_scale_and_preserve_graphemes_and_visual_order` |
 | CHR-02 | 字号、粗体、斜体 | 部分 | 缺 | 部分 | 待验 | 可解析常用字符修饰；不承诺通用属性写回或 WPS 度量一致 | CI `tests/writer.rs::binary_lookups_apply_style_modifiers_then_resolve_relative_character_toggles` |
 | CHR-03 | 颜色、高亮、下划线、删除线 | 部分 | 缺 | 待核 | 待验 | 已验字符高亮与字体颜色，区分自动、明确 RGB 和无记录；下划线、删除线及视觉效果待核 | CI `tests/binary_highlight.rs::highlight_uses_character_layers_and_does_not_confuse_color_or_shading`; 样本 `tests/native_wps.rs::native_character_highlight_distinguishes_yellow_clear_and_absence`; CI `tests/binary_character_color.rs::character_color_keeps_auto_as_an_override`; 样本 `tests/native_wps.rs::native_character_color_preserves_automatic_reset_and_full_rgb` |
-| CHR-04 | 上标、下标和字符基线 | 部分 | 缺 | 待核 | 待验 | 有二进制属性解码，未认证完整布局 | — |
+| CHR-04 | 上标、下标和字符基线 | 部分 | 缺 | 待核 | 待验 | 已验上标、下标、恢复普通及有符号半点基线偏移；未验证实际字体位置或渲染 | CI `tests/binary_character_position.rs::script_resets_and_baseline_overrides_remain_independent`; 样本 `tests/native_wps.rs::native_character_script_and_baseline_keep_resets_and_signed_offsets` |
 | CHR-05 | 全大写、小型大写、隐藏文字 | 部分 | 缺 | 待核 | 待验 | 按相应二进制修饰解析；各效果视觉规则未核 | — |
 | CHR-06 | 字符间距、缩放、字距微调 | 部分 | 缺 | 部分 | 待验 | 有字形进距与整形机制，不代表所有 WPS 字符参数已映射 | — |
 | CHR-07 | 双向文字、混排及语言设置 | 部分 | 缺 | 部分 | 待验 | 整形测试覆盖部分字形与视觉顺序；复杂页面待核 | CI `tests/text_layout.rs::fallback_fonts_share_emu_scale_and_preserve_graphemes_and_visual_order` |
