@@ -2,7 +2,7 @@
 
 use super::SectionLayout;
 use crate::page_layout::EMU_PER_TWIP;
-use crate::{BinaryWriter, WpsError, WpsFormatError};
+use crate::{BinaryWriter, WpsDocument, WpsError, WpsFormatError};
 
 const GRID_MODE: u16 = 0x5032;
 const LINE_PITCH: u16 = 0x9031;
@@ -10,6 +10,9 @@ const CHARACTER_PITCH_DELTA: u16 = 0x7030;
 const LINE_PITCH_RANGE: std::ops::RangeInclusive<i16> = 1..=31_680;
 const CHARACTER_DELTA_RANGE: std::ops::RangeInclusive<i32> = -670_925..=6_488_064;
 const PITCH_UNITS_PER_POINT: i64 = 4096;
+// [MS-DOC] Dop2000.copts starts at 508; four bytes of Copts80 precede bit D.
+const DOP_COPTS_END: usize = 540;
+const DOP_DONT_ADJUST_LINE_HEIGHT_IN_TABLE: usize = 512;
 
 /// The grid mode of a binary section.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -145,6 +148,37 @@ impl BinaryDocumentGrid {
     }
 }
 
+impl WpsDocument {
+    /// Snap a measured binary line in a zero-based section when applicable.
+    ///
+    /// Supply the effective line grid setting as `use_grid` and indicate
+    /// whether the line is within a table cell. The document compatibility
+    /// flag can suppress line-height adjustment in tables only.
+    ///
+    /// # Errors
+    /// Returns an error for an absent section or malformed section or DOP records.
+    pub fn snap_binary_grid_line_height_emu(
+        &self,
+        section: usize,
+        measured_height: i64,
+        use_grid: bool,
+        in_table: bool,
+    ) -> Result<Option<i64>, WpsError> {
+        let sections = self.layout_sections()?;
+        let grid = sections
+            .get(section)
+            .ok_or_else(|| WpsError::Unsupported(format!("unknown section {section}")))?
+            .document_grid()?;
+        let suppress_in_table = in_table
+            && use_grid
+            && grid.line_pitch_emu().is_some()
+            && self
+                .table_block(31)?
+                .is_some_and(dont_adjust_line_height_in_table);
+        Ok(grid.snap_line_height_emu(measured_height, use_grid && !suppress_in_table))
+    }
+}
+
 impl BinaryWriter<'_> {
     /// Set the grid mode of a section with an existing grid mode operand.
     ///
@@ -220,6 +254,11 @@ impl BinaryWriter<'_> {
     }
 }
 
+fn dont_adjust_line_height_in_table(dop: &[u8]) -> bool {
+    dop.get(..DOP_COPTS_END)
+        .is_some_and(|data| data[DOP_DONT_ADJUST_LINE_HEIGHT_IN_TABLE] & 0x08 != 0)
+}
+
 fn invalid_operand(opcode: u16) -> WpsError {
     WpsFormatError::Inconsistent(format!("invalid document grid operand {opcode:#06x}")).into()
 }
@@ -229,6 +268,17 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use crate::Sprm;
+
+    #[test]
+    fn reads_table_line_height_bit_only_in_complete_copts() {
+        let mut dop = [0_u8; DOP_COPTS_END];
+        dop[DOP_DONT_ADJUST_LINE_HEIGHT_IN_TABLE - 4] = 0x08;
+        dop[DOP_DONT_ADJUST_LINE_HEIGHT_IN_TABLE] = 0xf7; // all other bits set
+        assert!(!dont_adjust_line_height_in_table(&dop));
+        dop[DOP_DONT_ADJUST_LINE_HEIGHT_IN_TABLE] = 0x08;
+        assert!(!dont_adjust_line_height_in_table(&dop[..DOP_COPTS_END - 1]));
+        assert!(dont_adjust_line_height_in_table(&dop));
+    }
 
     #[test]
     fn parses_signed_grid_delta_and_snaps_measured_lines() {

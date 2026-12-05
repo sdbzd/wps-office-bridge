@@ -250,7 +250,10 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
 - 用 `SectionLayout::document_grid` 读取文档网格模式、行距和字符间距。已有二进制网格操作数
   可通过 `BinaryWriter::set_section_grid_mode`、`set_section_grid_line_pitch` 和
   `set_section_grid_character_pitch_delta` 定长写回。Wordcraft 把已有测量结果和生效的
-  网格开关传给 `snap_line_height_emu` 计算对齐后的行高。
+  网格开关和是否在表格内，传给 `WpsDocument::snap_binary_grid_line_height_emu`；
+  它读取节网格与文档的表格不对齐兼容位。若调用方已解析有效网格策略，仍可直接使用
+  `BinaryDocumentGrid::snap_line_height_emu`。这两个接口只调整已测行高，不负责字形整形。
+  [Copts 表格兼容选项](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/93788691-b8f0-44a8-8fee-a8d6491dc0c4) ·
   [二进制分节网格属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/46c3ec54-53ff-4c0a-b0d6-07ad15d2546e)
 
 - `BinaryFormatting::drop_cap` 读取首字下沉或悬挂位置、下沉行数和正文间距。
