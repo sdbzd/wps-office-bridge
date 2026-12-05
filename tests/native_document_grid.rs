@@ -57,3 +57,77 @@ fn native_grid_pitch_is_updated_in_place() {
         "the native corpus must exercise an active document grid"
     );
 }
+
+#[test]
+#[ignore = "requires hbut-01.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_grid_honors_the_table_line_height_compatibility_bit() {
+    use wpsio::{WpsDocument, container::Container};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let original = fs::read(Path::new(&root).join("hbut-01.wps")).unwrap();
+    let doc = WpsDocument::from_bytes(&original).unwrap();
+    let grid = doc.layout_sections().unwrap()[0].document_grid().unwrap();
+    assert_eq!(grid.mode, BinaryGridMode::CharactersAndLines);
+    assert_eq!(grid.line_pitch_twips, Some(579));
+    assert_eq!(grid.character_pitch_delta, Some(-849));
+    assert!(!doc.table_structure().unwrap().is_empty());
+    let pitch = 579 * wpsio::page_layout::EMU_PER_TWIP;
+    let measured = pitch - 1;
+
+    assert_eq!(
+        doc
+            .snap_binary_grid_line_height_emu(0, measured, true, true)
+            .unwrap(),
+        Some(pitch)
+    );
+    assert_eq!(
+        doc
+            .snap_binary_grid_line_height_emu(0, measured, false, true)
+            .unwrap(),
+        Some(measured)
+    );
+
+    // Keep the native grid, section geometry and table; toggle only bit D
+    // of Copts in a test copy to exercise the opposite compatibility setting.
+    let word = doc.container.require("WordDocument").unwrap();
+    let fc_dop = doc.fib.rg_fc_lcb_offset + 31 * 8;
+    let dop_at = u32::from_le_bytes(word[fc_dop..fc_dop + 4].try_into().unwrap()) as usize;
+    assert_eq!(doc.table_block(31).unwrap().unwrap()[512] & 8, 0);
+    let mut table = doc.table.bytes().to_vec();
+    table[dop_at + 512] |= 8;
+    let mut patch = Container { streams: Vec::new() };
+    patch.set(&doc.table_name, table);
+    let mut variant = original.clone();
+    patch.apply_in_place(&mut variant).unwrap();
+    assert_eq!(
+        original.iter().zip(&variant).filter(|(a, b)| a != b).count(),
+        1
+    );
+    let variant = WpsDocument::from_bytes(&variant).unwrap();
+    assert_eq!(variant.text, doc.text);
+    assert_eq!(
+        variant.layout_sections().unwrap(),
+        doc.layout_sections().unwrap()
+    );
+    assert_eq!(
+        variant.table_structure().unwrap(),
+        doc.table_structure().unwrap()
+    );
+    assert_eq!(
+        variant
+            .snap_binary_grid_line_height_emu(0, measured, true, false)
+            .unwrap(),
+        Some(pitch)
+    );
+    assert_eq!(
+        variant
+            .snap_binary_grid_line_height_emu(0, measured, true, true)
+            .unwrap(),
+        Some(measured)
+    );
+    assert!(
+        variant
+            .snap_binary_grid_line_height_emu(usize::MAX, measured, true, true)
+            .is_err()
+    );
+}
