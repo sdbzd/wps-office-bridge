@@ -252,6 +252,11 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   单元格范围覆盖的 TC80 记录；用所在行的结束标记 CP 和从 0 开始的源单元格序号定位。
   [TCGRF 单元格属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/11bf5b1c-943f-421d-bbf3-39088cd1b8dd)
 
+- 用 `TableRowProperties::direct_modern_borders` 读六个现代直接行边框，使用
+  `BinaryRow::direct_modern_cell_border_overrides` 读单元格覆盖。保留自动色和显式 RGB 的区别，
+  并区分缺少覆盖和明确取消。两接口不处理旧式边框、样式优先级或共享边界的冲突。
+  [现代行边框结构](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/203adfdf-332c-4f4e-b3d9-3a809d4b275b)
+
 - 用 `SectionLayout::document_grid` 读取文档网格模式、行距和字符间距。已有二进制网格操作数
   可通过 `BinaryWriter::set_section_grid_mode`、`set_section_grid_line_pitch` 和
   `set_section_grid_character_pitch_delta` 定长写回。Wordcraft 把已有测量结果和生效的
