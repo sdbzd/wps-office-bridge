@@ -20,7 +20,7 @@ diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
 +    "wps",
      "txt",
      "md",
-@@ -229,6 +230,25 @@
+@@ -229,6 +230,26 @@
  fn read_bytes(name: &str, bytes: &[u8], password: Option<&str>, page: &wordcraft_doc::SectionProps) -> Result<(Document, bool), String> {
      let ext = ext_of(name);
 +    // WPS bridge identifies the actual Writer payload. The existing WordCraft
