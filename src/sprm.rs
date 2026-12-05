@@ -123,9 +123,11 @@ impl Sprm {
                 Some(CharAttr::FontIndex(index as usize))
             }
             // `0x2A3E` `sprmCKul`: the underline kind, not a boolean.
-            SPRM_CF_KUL => {
-                let kind = self.operand.first().copied().unwrap_or(0);
-                Some(CharAttr::Underline(kind != 0))
+            SPRM_CF_KUL => crate::binary_character_underline::kind(&self.operand)
+                .ok()
+                .map(|kind| CharAttr::Underline(kind != crate::BinaryUnderlineKind::Cleared)),
+            crate::binary_character_underline::COLOR => {
+                crate::binary_character_underline::color(&self.operand).ok().map(CharAttr::UnderlineColor)
             }
             // 4-byte offset into the `Data` stream.
             SPRM_CPIC_LOCATION => {
@@ -418,7 +420,7 @@ pub const SPRM_CF_BOLD: u16 = 0x0835;
 /// `sprmCFItalic`.
 pub const SPRM_CF_ITALIC: u16 = 0x0836;
 /// `sprmCKul` — underline.
-pub const SPRM_CF_KUL: u16 = 0x2A3E;
+pub const SPRM_CF_KUL: u16 = crate::binary_character_underline::KIND;
 /// `sprmCFVanish` — hidden text.
 ///
 /// Measured: `sprm4_hidden.wps` has `08 0e 3c 08`, so the CHPX is
@@ -538,6 +540,8 @@ pub enum CharAttr {
     Italic(bool),
     /// Underline.
     Underline(bool),
+    /// Stored underline COLORREF, independent of font color.
+    UnderlineColor(crate::BinaryColorRef),
     /// Strike-through.
     Strike(bool),
     /// Font size in points.
