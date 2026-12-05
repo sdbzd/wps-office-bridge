@@ -37,7 +37,7 @@ OLE2 二进制 `.wps/.wpt`；单独标注的 OOXML 项不能替原生格式背�
 | CHR-07 | 双向文字、混排及语言设置 | 部分 | 缺 | 部分 | 待验 | 整形测试覆盖部分字形与视觉顺序；复杂页面待核 | CI `tests/text_layout.rs::fallback_fonts_share_emu_scale_and_preserve_graphemes_and_visual_order` |
 | CHR-08 | 拼音、注音 | 部分 | 部分 | 部分 | 待验 | 支持已知二进制结构的读和局部编辑；注音度量与源位置有回归 | CI `tests/text_layout.rs::ruby_and_warichu_measure_atomic_advance_and_source_positions`; 样本 `tests/public_layout.rs::public_writer_layout` |
 | CHR-09 | 双行合一和括号 | 部分 | 缺 | 部分 | 待验 | 可读已知中文排版属性，可测量；组合渲染未验收 | CI `tests/writer.rs::binary_east_asian_properties_expose_document_rules_and_double_line_style`; CI `tests/text_layout.rs::ruby_and_warichu_measure_atomic_advance_and_source_positions` |
-| CHR-10 | 竖排字形与整页竖排 | 部分 | 缺 | 部分 | 待验 | 支持竖排字形进距；完整竖排页面及方向混排未做 | — |
+| CHR-10 | 竖排字形与整页竖排 | 部分 | 缺 | 部分 | 待验 | 保留分节流向、横排规划器拒绝竖排或未知流向；真实横排显式值、缺省及构造竖排已核，完整竖排页面未做 | CI `tests/writer.rs::binary_section_direction_is_preserved_and_not_paginated_as_horizontal`; 样本 `tests/public_layout.rs::public_legacy_page_explicitly_stores_horizontal_flow`; 样本 `tests/native_wps.rs::native_page_direction_can_be_unspecified` |
 | CHR-11 | 带圈字符、合字、着重号 | 待核 | 缺 | 待核 | 待验 | 三类效果不得由相似字形测试推定已支持 | — |
 | CHR-12 | 禁则、标点挤压和溢出 | 部分 | 缺 | 部分 | 待验 | 已知禁则与测量换行；逐种标点、不同 WPS 版本仍待核 | CI `tests/text_layout.rs::chinese_constraints_apply_to_the_fitted_line_and_keep_hard_breaks` |
 

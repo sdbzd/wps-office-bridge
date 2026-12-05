@@ -289,6 +289,10 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   不把字体颜色或字符底纹混作高亮。
   [字符属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/7022285b-9621-42e9-ad4d-4e02c115ef18)
 
+- `read_binary_page_sections` 保留分节文字流向：显式横排投影为 `lrTb`，其他二进制值保留为
+  `msotxfl:0xNNNN`，并可读取原始 `text_flow`。横排分页器和栏平衡不会把竖排、旋转或未知方向
+  当横排；仍可读取页边界和栏矩形，完整竖排绘制不在此接口范围。
+  见 [MS-ODRAW MSOTXFL](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-odraw/7e4ea24f-316d-45d2-aab0-f97b9a6fa49f)。
 - 用 `WpsDocument::read_binary_textboxes` 读取正文与页眉文本框的形状编号和全局 UTF-16 区间。
   可复用占位记录不会变成文本框；不解析链接链、组内编辑、水印语义或实际绘制。
   见 [MS-DOC FTXBXS](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/d0a81fe8-f9e8-4130-9233-84732e3d9420)。
