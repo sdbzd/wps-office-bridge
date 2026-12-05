@@ -7,6 +7,11 @@ use crate::{Sprm, WpsDocument, WpsError, WpsFormatError, sprm};
 
 mod document_grid;
 pub use document_grid::{BinaryDocumentGrid, BinaryGridMode};
+mod page_borders;
+pub use page_borders::{
+    BinaryPageBorder, BinaryPageBorderDepth, BinaryPageBorderOffset, BinaryPageBorderPlacement,
+    BinaryPageBorderScope, BinaryPageBorders,
+};
 
 /// A section of the main story and its stored layout modifiers.
 #[derive(Debug, Clone, PartialEq, Eq)]

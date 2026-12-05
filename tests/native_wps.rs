@@ -1416,3 +1416,42 @@ fn native_single_strike_explicitly_off() {
     }
     assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
 }
+
+#[test]
+#[ignore = "requires zhongshan-04.wps and zhuhai-03.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_page_border_separates_no_line_and_page_edge_placement() {
+    use wpsio::layout::{
+        BinaryPageBorder, BinaryPageBorderDepth, BinaryPageBorderOffset, BinaryPageBorderScope,
+    };
+    use wpsio::{BinaryColorRef, BinaryParagraphBorderStyle};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for (name, explicit_no_line) in [("zhongshan-04.wps", true), ("zhuhai-03.wps", false)] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let actual = writer.document().layout_sections().unwrap()[0].page_borders().unwrap();
+        let edges = [actual.top, actual.left, actual.bottom, actual.right];
+        if explicit_no_line {
+            let no_line = Some(BinaryPageBorder::Modern(BinaryParagraphBorderStyle::Specified {
+                color: BinaryColorRef::Automatic,
+                line_type: 0,
+                raw_width: 0,
+                spacing_points: 0,
+                shadow: false,
+                frame: false,
+            }));
+            assert_eq!(edges, [no_line; 4]);
+            assert!(actual.placement.is_none());
+        } else {
+            assert_eq!(edges, [None; 4]);
+            let placement = actual.placement.unwrap();
+            assert_eq!(placement.scope, BinaryPageBorderScope::AllPages);
+            assert_eq!(placement.depth, BinaryPageBorderDepth::InFront);
+            assert_eq!(placement.offset, BinaryPageBorderOffset::FromPageEdge);
+            assert_eq!(placement.raw, 32);
+        }
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}

@@ -289,6 +289,9 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   不把字体颜色或字符底纹混作高亮。
   [字符属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/7022285b-9621-42e9-ad4d-4e02c115ef18)
 
+- 用 `SectionLayout::page_borders` 读取物理四边及边框作用页面、前后层级和量距参考。
+  存在位置属性不等于有边框，明确设置为无边框也不同于缺少记录；不包含写回、绘制及行号。
+  见 [MS-DOC 页边框属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/0c78e922-0e27-4e1e-8122-25bb05b4c290)。
 - 用 `SectionLayout::document_grid` 读取文档网格模式、行距和字符间距。已有二进制网格操作数
   可通过 `BinaryWriter::set_section_grid_mode`、`set_section_grid_line_pitch` 和
   `set_section_grid_character_pitch_delta` 定长写回。Wordcraft 把已有测量结果和生效的
