@@ -62,6 +62,8 @@ impl Sprm {
             crate::binary_highlight::HIGHLIGHT => crate::binary_highlight::decode_highlight(&self.operand)
                 .ok()
                 .map(CharAttr::Highlight),
+            crate::binary_character_shading::LEGACY_SHADING | crate::binary_character_shading::MODERN_SHADING =>
+                crate::binary_character_shading::decode_shading(self).ok().map(CharAttr::Shading),
             // `0x286F` is **not** a discriminator: `sprm3_plain.wps` and
             // `sprm4_plain.wps` both carry `6f 28 01`, so WPS writes it as
             // `1` even for plain text. Decoding it as `AllCaps` made every
@@ -546,6 +548,8 @@ pub enum CharAttr {
     AutomaticColor,
     /// Stored highlight color or explicit clearing of highlighting.
     Highlight(crate::BinaryHighlight),
+    /// Stored background shading on the character run.
+    Shading(crate::BinaryCharacterShading),
     /// Superscript or subscript.
     VertAlign(VertAlign),
     /// Explicit reset to normal text, independent of a manual baseline shift.

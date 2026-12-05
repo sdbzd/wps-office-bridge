@@ -1312,3 +1312,40 @@ fn native_character_spacing_preserves_tracking_scale_and_kerning() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
     }
 }
+
+#[test]
+#[ignore = "requires futian-05.wps, futian-01.wps and hbut-01.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_character_shading_distinguishes_white_automatic_and_absence() {
+    use wpsio::{BinaryCharacterShading::{Legacy, Modern}, BinaryColorRef::{Automatic, Rgb}, BinaryHighlight, BinaryShading, CharAttr};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for (name, cp, shading, highlight) in [
+        ("futian-05.wps", 42, Some((256, Rgb([255; 3]))), None),
+        ("futian-01.wps", 0, Some((0, Automatic)), Some(BinaryHighlight::Cleared)),
+        ("hbut-01.wps", 2965, None, None),
+    ] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let format = writer.document().resolve_formatting_at(cp).unwrap();
+        let modern = shading.map(|(_, background)| Modern(BinaryShading {
+            foreground: Automatic,
+            background,
+            pattern: 0,
+        }));
+        let raw: Vec<_> = format.character.iter().filter_map(|op| match op.attribute() {
+            Some(CharAttr::Shading(value)) => Some(value),
+            _ => None,
+        }).collect();
+        let expected: Vec<_> = shading
+            .map(|(packed, _)| Legacy(packed))
+            .into_iter()
+            .chain(modern)
+            .collect();
+        assert_eq!(raw, expected, "{name}: stored character shading at CP {cp}");
+        assert_eq!(format.character_shading().unwrap(), modern, "{name}: CP {cp}");
+        assert_eq!(format.character_highlight().unwrap(), highlight, "{name}: separate highlight");
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}
