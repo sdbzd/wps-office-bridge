@@ -93,7 +93,10 @@ jobs:
             $transportArgs += @('--fallback-curl', $systemCurl)
           }
           python scripts/prepare_writer_samples.py tests/public_layout_samples.tsv "$env:RUNNER_TEMP/wps-public" @transportArgs
-      - name: Round trips and layout regressions
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to prepare the layout corpus' }
+          python scripts/prepare_writer_samples.py tests/format_boundary_samples.tsv "$env:RUNNER_TEMP/wps-boundary" @transportArgs
+      - name: Round trips, layout regressions, and format boundaries
         run: |
           $env:WPSIO_COMPLEX_SAMPLES = "$env:RUNNER_TEMP/wps-public"
-          cargo test --locked --test public_layout -- --ignored
+          $env:WPSIO_FORMAT_BOUNDARY_SAMPLES = "$env:RUNNER_TEMP/wps-boundary"
+          cargo test --locked --test public_layout --test format_boundary -- --ignored
