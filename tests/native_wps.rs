@@ -1062,3 +1062,31 @@ fn native_line_spacing_preserves_exact_minimum_and_fractional_rules() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
     }
 }
+
+#[test]
+#[ignore = "requires guangan-02.wps and ujs-paper.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_character_hanging_indents_remain_negative() {
+    use wpsio::sprm::ParaAttr;
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for (name, cp, hundredths) in [
+        ("guangan-02.wps", 325, -100),
+        ("ujs-paper.wps", 3708, -200),
+    ] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let layers = writer.document().resolve_formatting_at(cp).unwrap();
+        let first_line = layers
+            .paragraph
+            .iter()
+            .rev()
+            .find_map(|property| match property.paragraph_attribute() {
+                Some(ParaAttr::IndentFirstChars(value)) => Some(value),
+                _ => None,
+            });
+        assert_eq!(first_line, Some(hundredths), "{name}: CP {cp}");
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}
