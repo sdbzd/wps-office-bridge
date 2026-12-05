@@ -9,6 +9,7 @@ use wpsio::{CellMargins, PreferredWidth, RowHeight, WriterSource};
 fn public_native_wps_layout_and_round_trip() {
     let dir = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
     let mut field_count = 0;
+    let mut files_with_modern_borders = 0;
     for line in include_str!("native_wps_samples.tsv").lines() {
         let (name, _) = line.split_once('\t').unwrap();
         let bytes =
@@ -72,9 +73,18 @@ fn public_native_wps_layout_and_round_trip() {
         assert_eq!(sections.len(), headers.len(), "{name}");
         doc.formatting()
             .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let mut has_modern_borders = false;
         for row in tables.iter().flat_map(|table| &table.rows) {
             assert_eq!(row.geometry().cells.len(), row.cells.len(), "{name}");
+            let stored = row.properties.direct_modern_borders()
+                .unwrap_or_else(|error| panic!("{name}: row border: {error}"));
+            has_modern_borders |= stored.is_some();
+            for index in 0..row.cells.len() {
+                row.direct_modern_cell_border_overrides(index)
+                    .unwrap_or_else(|error| panic!("{name}: cell border: {error}"));
+            }
         }
+        files_with_modern_borders += usize::from(has_modern_borders);
 
         match name {
             "hbut-01.wps" => {
@@ -219,6 +229,7 @@ fn public_native_wps_layout_and_round_trip() {
             _ => {}
         }
     }
+    assert_eq!(files_with_modern_borders, 20, "pinned modern border coverage");
     assert!(field_count > 0, "the corpus must exercise native stored fields");
 }
 

@@ -90,6 +90,7 @@ pub mod page_layout;
 mod page_footnotes;
 pub mod text_layout;
 pub mod table_layout;
+mod binary_table_borders;
 pub mod binary_table;
 mod binary_table_styles;
 pub mod binary_cascade;
@@ -135,6 +136,9 @@ pub use opc::{Relationship, RelationshipTarget};
 pub use layout::SectionLayout;
 pub use table_layout::{BinaryCellGeometry, BinaryCellVerticalAlignment, BinaryRowGeometry, CellMargins, FloatingTablePosition, PreferredWidth, RowHeight, TableRowProperties};
 pub use binary_table_styles::{BinaryCellStyle, BinaryTableStyleSheet};
+pub use binary_table_borders::{
+    BinaryBorderColor, BinaryCellBorderOverrides, BinaryRowBorders, BinaryTableBorder,
+};
 pub use binary_table::{BinaryCell, BinaryRow, BinaryTable};
 pub use binary_cascade::BinaryFormatting;
 pub use binary_list_labels::{BinaryListCounter, BinaryListLabel};

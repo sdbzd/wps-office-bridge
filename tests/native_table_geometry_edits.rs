@@ -310,3 +310,42 @@ fn native_cell_range_alignment_overrides_only_selected_cells() {
     row.properties.modifiers.retain(|op| op.opcode != 0xd62c);
     assert_eq!(row.direct_cell_vertical_alignment(1), original_second);
 }
+
+#[test]
+#[ignore = "requires hbut-01.wps, yantai-04.wps and guangan-02.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_modern_table_borders_distinguish_color_and_explicit_no_border() {
+    use wpsio::{BinaryBorderColor, BinaryTableBorder};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for (name, color, width, line_type) in [
+        ("hbut-01.wps", BinaryBorderColor::Automatic, 4, 1),
+        ("yantai-04.wps", BinaryBorderColor::Rgb([0, 0, 0]), 4, 1),
+        ("guangan-02.wps", BinaryBorderColor::Automatic, 0, 0),
+    ] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let writer = binary(&input);
+        let tables = writer.document().table_structure().unwrap();
+        let row = &tables[0].rows[0];
+        let borders = row.properties.direct_modern_borders().unwrap().unwrap();
+        let expected = BinaryTableBorder::Specified {
+            color,
+            line_type,
+            raw_width: width,
+            spacing_points: 0,
+            shadow: false,
+            frame: false,
+        };
+        assert_eq!(borders.top, expected, "{name}");
+        assert_eq!(borders.right, expected, "{name}");
+        if name == "yantai-04.wps" {
+            let cell = row.direct_modern_cell_border_overrides(0).unwrap();
+            assert_eq!(cell.diagonal_down, Some(BinaryTableBorder::Nil));
+        } else {
+            assert_eq!(
+                row.direct_modern_cell_border_overrides(0).unwrap().diagonal_down,
+                None
+            );
+        }
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}
