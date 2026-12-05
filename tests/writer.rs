@@ -3303,3 +3303,13 @@ fn binary_page_number_in_dash_keeps_both_delimiters_and_spaces() {
         Some("- 123 -")
     );
 }
+
+#[test]
+fn document_without_comments_returns_an_empty_list() {
+    let bytes = fixture(cfb::Version::V3);
+    let WriterSource::Binary(writer) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("expected binary fixture");
+    };
+    assert!(writer.document().read_binary_comments().unwrap().is_empty());
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), bytes);
+}

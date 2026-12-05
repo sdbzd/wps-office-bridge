@@ -289,6 +289,9 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   不把字体颜色或字符底纹混作高亮。
   [字符属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/7022285b-9621-42e9-ad4d-4e02c115ef18)
 
+- 用 `WpsDocument::read_binary_comments` 读取批注标记位置和批注正文的 UTF-16 范围。
+  标记不是被圈选文字的完整区间。接口不读取作者、批注书签、回复、修订或保护，不提供写回。
+  见 [MS-DOC 批注](https://learn.microsoft.com/en-us/openspecs/office_file_formats/MS-DOC/486f5a89-fba5-412f-8ac6-1c551654ddcd)。
 - 用 `WpsDocument::binary_named_style_metadata` 读取计数样式表中的后续段落样式、链接和快捷标记。
   后续样式编号 0 有效，而链接字段 0 表示没有链接；旧标准记录缺少链接字段时单独返回 `NotStored`。
   不推断默认样式，也不把标准记录的偏移用于早期专有 WPS 样式表。
