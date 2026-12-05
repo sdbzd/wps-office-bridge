@@ -1381,3 +1381,20 @@ fn native_character_underline_keeps_single_clear_and_automatic_color() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
     }
 }
+
+#[test]
+#[ignore = "requires futian-01.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_all_caps_false_is_not_the_east_asian_hint() {
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let input = fs::read(Path::new(&root).join("futian-01.wps")).unwrap();
+    let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected native WPS");
+    };
+    let format = writer.document().resolve_formatting_at(0).unwrap();
+    let result = format.character_visibility().unwrap();
+    assert_eq!(result.all_caps, Some(false));
+    assert_eq!(result.small_caps, None);
+    assert_eq!(result.hidden, None);
+    assert!(format.character.iter().any(|op| op.opcode == 0x286f && op.operand == [1]));
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+}

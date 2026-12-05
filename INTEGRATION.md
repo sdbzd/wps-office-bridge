@@ -281,6 +281,8 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   区分无记录；独立于段落底纹、字体颜色和字符高亮。暂不提供写回或渲染。
 - 用 `BinaryFormatting::character_underline` 分开读取下划线线型和颜色，区分显式取消、自动色和无记录。
   旧 `CharAttr::Underline(bool)` 保留，复杂线型使用新的读取接口。暂不提供写回或渲染。
+- 用 `BinaryFormatting::character_visibility` 在样式继承后分开读取全大写、小型大写和隐藏，
+  区分无记录和显式关闭；不改正文、不决定打印时是否显示。原生关闭及二进制 DOC 启用均有回归。
 - 用 `BinaryFormatting::character_highlight` 读取字符高亮。区分调色板颜色、明确取消和无记录，
   不把字体颜色或字符底纹混作高亮。
   [字符属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/7022285b-9621-42e9-ad4d-4e02c115ef18)
