@@ -46,19 +46,33 @@ def matches(path, expected):
         return file_digest(file, "sha256").hexdigest() == expected
 
 
-def download(command, url, runner=subprocess.run):
-    # Some source servers reject the runner's first EC group. Retry this TLS
-    # negotiation error only, with certificate and hostname verification intact.
+def download(command, url, fallback_curl=None, runner=subprocess.run):
+    # Some origins reject the default OpenSSL group. Keep verification on.
     variants = ([], ["--curves", "P-256:X25519:P-384"],
                 ["--tlsv1.2", "--tls-max", "1.2", "--curves", "P-256:P-384"])
     for extra in variants:
         result = runner(command + extra + ["--", url], capture_output=True, text=True)
         if result.returncode != 35 or "bad ecpoint" not in result.stderr.lower():
-            return result
+            break
+
+    # Try a different Windows TLS backend and HTTP/1.1 only for a timeout,
+    # connection reset, or the specific EC negotiation error. Never switch on
+    # certificate, HTTP status, or checksum errors.
+    details = result.stderr.lower()
+    transient = result.returncode in (28, 56) or (
+        result.returncode == 35 and ("connection reset" in details or "bad ecpoint" in details)
+    )
+    if transient and fallback_curl and command[0] != fallback_curl:
+        alternate = [fallback_curl, *command[1:], "--http1.1", "--", url]
+        retry = runner(alternate, capture_output=True, text=True)
+        if retry.returncode:
+            retry.stderr = f"primary: {result.stderr.strip()}; alternate: {retry.stderr.strip()}"
+        else:
+            print(f"Alternate HTTPS transport recovered {urlsplit(url).hostname}", flush=True)
+        return retry
     return result
 
-
-def prepare(sample, output, verify_only, curl):
+def prepare(sample, output, verify_only, curl, fallback_curl=None):
     name, expected, url, referer = sample
     destination = output / name
     try:
@@ -76,7 +90,7 @@ def prepare(sample, output, verify_only, curl):
             ]
             if referer:
                 command.extend(["--referer", referer])
-            result = download(command, url)
+            result = download(command, url, fallback_curl)
             if result.returncode:
                 return name, f"download failed ({result.stderr.strip() or result.returncode})"
             if not matches(staged, expected):
@@ -93,6 +107,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--verify-only", action="store_true")
     parser.add_argument("--curl", default="curl", help="absolute curl path when selecting a TLS backend")
+    parser.add_argument("--fallback-curl", help="optional alternate TLS backend executable")
     args = parser.parse_args()
     try:
         rows = parse_manifest(args.manifest)
@@ -101,7 +116,7 @@ def main():
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
     with ThreadPoolExecutor(max_workers=6) as pool:
-        results = list(pool.map(lambda row: prepare(row, args.output, args.verify_only, args.curl), rows))
+        results = list(pool.map(lambda row: prepare(row, args.output, args.verify_only, args.curl, args.fallback_curl), rows))
     failures = [(name, error) for name, error in results if error is not None]
     for name, error in failures:
         print(f"{name}: {error}", flush=True)

@@ -1,16 +1,6 @@
 //! Direct modern MS-DOC table borders stored in native Writer files.
 
-use crate::{BinaryRow, TableRowProperties, WpsError, WpsFormatError};
-
-/// Color source of a binary border.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BinaryBorderColor {
-    Automatic,
-    /// Red, green, and blue, in that order.
-    Rgb([u8; 3]),
-    /// An unrecognized stored COLORREF, preserved instead of guessing.
-    Other(u32),
-}
+use crate::{BinaryBorderColor, BinaryColorRef, BinaryRow, TableRowProperties, WpsError, WpsFormatError};
 
 /// A stored binary border or a cell override explicitly suppressing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,11 +132,7 @@ fn border(bytes: &[u8; 8], allow_nil: bool) -> BinaryTableBorder {
     if allow_nil && [width, line_type, spacing_and_effects, reserved] == [255; 4] {
         return BinaryTableBorder::Nil;
     }
-    let color = match flags {
-        0 => BinaryBorderColor::Rgb([r, g, b]),
-        255 => BinaryBorderColor::Automatic,
-        _ => BinaryBorderColor::Other(u32::from_le_bytes([r, g, b, flags])),
-    };
+    let color = BinaryColorRef::from_bytes([r, g, b, flags]);
     BinaryTableBorder::Specified {
         color,
         line_type,

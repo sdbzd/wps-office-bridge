@@ -136,11 +136,15 @@ pub use opc::{Relationship, RelationshipTarget};
 pub use layout::SectionLayout;
 pub use table_layout::{BinaryCellGeometry, BinaryCellVerticalAlignment, BinaryRowGeometry, CellMargins, FloatingTablePosition, PreferredWidth, RowHeight, TableRowProperties};
 pub use binary_table_styles::{BinaryCellStyle, BinaryTableStyleSheet};
+mod binary_color_ref;
+pub use binary_color_ref::{BinaryBorderColor, BinaryColorRef};
 pub use binary_table_borders::{
-    BinaryBorderColor, BinaryCellBorderOverrides, BinaryRowBorders, BinaryTableBorder,
+    BinaryCellBorderOverrides, BinaryRowBorders, BinaryTableBorder,
 };
 pub use binary_table::{BinaryCell, BinaryRow, BinaryTable};
 pub use binary_cascade::BinaryFormatting;
+mod binary_paragraph_shading;
+pub use binary_paragraph_shading::{BinaryParagraphShading, BinaryShading};
 mod binary_paragraph_alignment;
 pub use binary_paragraph_alignment::BinaryParagraphAlignment;
 mod binary_line_spacing;
