@@ -9,6 +9,7 @@ on:
       - '.github/workflows/writer-samples.yml'
       - 'scripts/prepare_writer_samples.py'
       - 'tests/*_samples.tsv'
+      - 'tests/native_table_geometry_edits.rs'
   push:
     branches: [main]
     paths:
