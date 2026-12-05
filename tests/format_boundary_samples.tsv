@@ -1,0 +1,3 @@
+bug53475-password-is-pass.docx	c182f7825ae588fe1c28497588d1bded635a5bef7eb7370fd1c589233a6471d5	https://raw.githubusercontent.com/apache/poi/2915fbea02307270f9137d678ffaa79343f97f18/test-data/document/bug53475-password-is-pass.docx
+password_tika_binaryrc4.doc	9231e724bb17a2e5f74815728d90b06e15684cf5fb2443a6fa24deebd33be952	https://raw.githubusercontent.com/apache/poi/2915fbea02307270f9137d678ffaa79343f97f18/test-data/document/password_tika_binaryrc4.doc
+Word6_sections.doc	2786192392dbd409db0ad80a955960e762f98d939608c282106cf8b8ec951a55	https://raw.githubusercontent.com/apache/poi/2915fbea02307270f9137d678ffaa79343f97f18/test-data/document/Word6_sections.doc

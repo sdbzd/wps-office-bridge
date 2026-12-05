@@ -411,6 +411,19 @@ done < tests/public_layout_samples.tsv
 WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- --ignored
 ```
 
+### 不支持格式的回归
+
+另外固定 3 个 Apache POI 样本，验证错误类型，不计入 27 份可读取的布局样本。
+OLE2 包装的加密 OOXML 与加密 DOC 返回 `WpsError::Encrypted`；
+早期 Word 6 返回 `WpsError::Unsupported`。这不是解密或早期 WPS 专有格式支持。
+识别依据见 [MS-OFFCRYPTO：EncryptedPackage](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-offcrypto/b60c8b35-2db2-4409-8710-59d88a793f83)。
+
+```bash
+boundary_dir="$(mktemp -d)"
+python scripts/prepare_writer_samples.py tests/format_boundary_samples.tsv "$boundary_dir" || exit 1
+WPSIO_FORMAT_BOUNDARY_SAMPLES="$boundary_dir" cargo test --locked --test format_boundary -- --ignored
+```
+
 ## 分节页眉页脚
 
 - OOXML 用 `read_section_headers(main_part)` 读取各节声明和继承的六个槽。

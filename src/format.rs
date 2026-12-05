@@ -119,8 +119,8 @@ impl Format {
 /// # Errors
 ///
 /// Returns [`WpsError::Unsupported`] when the buffer is neither OLE2 nor ZIP,
-/// and [`WpsFormatError::MissingStream`] when the container holds no stream
-/// that names a WPS application.
+/// [`WpsError::Encrypted`] for an OLE2-wrapped encrypted OOXML package, and
+/// [`WpsFormatError::MissingStream`] when no supported payload is identified.
 pub fn identify(bytes: &[u8]) -> Result<Format, WpsError> {
     match Format::container_of(bytes) {
         Some(Container::Ole2) => identify_ole2(bytes),
@@ -159,6 +159,11 @@ fn identify_ole2(bytes: &[u8]) -> Result<Format, WpsError> {
             payload: Payload::MsPpt,
             template: false,
         });
+    }
+    // MS-OFFCRYPTO §2.3.4.4: the package encloses the original OOXML payload.
+    // Do not guess its application or inspect the encrypted bytes.
+    if container.is_stream("/EncryptionInfo") && container.is_stream("/EncryptedPackage") {
+        return Err(WpsError::Encrypted("OLE2-wrapped OOXML package".into()));
     }
     Err(
         WpsFormatError::MissingStream("WordDocument, Workbook or PowerPoint Document".into())
