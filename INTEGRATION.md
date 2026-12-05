@@ -271,6 +271,8 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   按格式层顺序应用制表位增删。默认等距制表间隔仍由文档 DOP 提供；该函数不绘制制表位。
   [段落制表位增删](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/6ff24fa9-40d8-4b54-93ab-d66a88e9ba5b)
 
+- 用 `BinaryFormatting::character_color` 读取有效字体颜色，区分自动色、明确 RGB 和无记录。
+  二进制字体颜色的自动值重置上层颜色，不等于明确的黑色；`CharAttr::AutomaticColor` 表示这一重置。
 - 用 `BinaryFormatting::character_highlight` 读取字符高亮。区分调色板颜色、明确取消和无记录，
   不把字体颜色或字符底纹混作高亮。
   [字符属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/7022285b-9621-42e9-ad4d-4e02c115ef18)
