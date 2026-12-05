@@ -137,6 +137,8 @@ pub use layout::SectionLayout;
 pub use table_layout::{BinaryCellGeometry, BinaryCellVerticalAlignment, BinaryRowGeometry, CellMargins, FloatingTablePosition, PreferredWidth, RowHeight, TableRowProperties};
 pub use binary_table_styles::{BinaryCellStyle, BinaryTableStyleSheet};
 mod binary_character_color;
+mod binary_character_position;
+pub use binary_character_position::{BinaryCharacterPosition, BinaryScriptPosition};
 mod binary_color_ref;
 pub use binary_color_ref::{BinaryBorderColor, BinaryColorRef};
 pub use binary_table_borders::{
