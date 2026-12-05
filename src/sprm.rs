@@ -54,14 +54,14 @@ impl Sprm {
                 let half = u16::from_le_bytes([self.operand.first().copied().unwrap_or(0), self.operand.get(1).copied().unwrap_or(0)]);
                 Some(CharAttr::FontSize(half as f32 / 2.0))
             }
-            SPRM_CF_CV => indexed_color(*self.operand.first()?).map(CharAttr::Color),
+            SPRM_CF_CV | SPRM_CCV => match crate::binary_character_color::decode_character_color(self).ok()? {
+                crate::BinaryColorRef::Automatic => Some(CharAttr::AutomaticColor),
+                crate::BinaryColorRef::Rgb([r, g, b]) => Some(CharAttr::Color(win32::Color { r, g, b })),
+                crate::BinaryColorRef::Other(_) => None,
+            },
             crate::binary_highlight::HIGHLIGHT => crate::binary_highlight::decode_highlight(&self.operand)
                 .ok()
                 .map(CharAttr::Highlight),
-            SPRM_CCV => {
-                let bytes = self.operand.first_chunk::<4>()?;
-                win32::Color::from_win32(u32::from_le_bytes(*bytes)).map(CharAttr::Color)
-            }
             // `0x286F` is **not** a discriminator: `sprm3_plain.wps` and
             // `sprm4_plain.wps` both carry `6f 28 01`, so WPS writes it as
             // `1` even for plain text. Decoding it as `AllCaps` made every
@@ -528,6 +528,8 @@ pub enum CharAttr {
     FontSize(f32),
     /// Colour, RGB.
     Color(win32::Color),
+    /// Explicit reset to the consumer's automatic font color.
+    AutomaticColor,
     /// Stored highlight color or explicit clearing of highlighting.
     Highlight(crate::BinaryHighlight),
     /// Superscript or subscript.

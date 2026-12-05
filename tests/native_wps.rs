@@ -1220,3 +1220,38 @@ fn native_paragraph_borders_keep_stored_spacing_even_without_a_line() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
     }
 }
+
+#[test]
+#[ignore = "requires hbut-01.wps, ujs-paper.wps, futian-05.wps and yuexiu-02.wps"]
+fn native_character_color_preserves_automatic_reset_and_full_rgb() {
+    use wpsio::{BinaryColorRef::{Automatic, Rgb}, CharAttr};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for (name, cp, expected) in [
+        ("hbut-01.wps", 2965, Some(Automatic)),
+        ("ujs-paper.wps", 112, Some(Rgb([255, 0, 0]))),
+        ("ujs-paper.wps", 9638, Some(Rgb([0, 66, 118]))),
+        ("futian-05.wps", 42, Some(Rgb([0, 0, 0]))),
+        ("yuexiu-02.wps", 18, None),
+    ] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let format = writer.document().resolve_formatting_at(cp).unwrap();
+        assert_eq!(
+            format.character_color().unwrap(),
+            expected,
+            "{name} at UTF-16 CP {cp}",
+        );
+        if expected == Some(Automatic) {
+            let mut stored_colors = format.character.iter().rev().filter_map(|op| match op.attribute() {
+                attr @ Some(CharAttr::AutomaticColor | CharAttr::Color(_)) => attr,
+                _ => None,
+            });
+            assert_eq!(stored_colors.next(), Some(CharAttr::AutomaticColor));
+            assert!(stored_colors.any(|attr| matches!(attr, CharAttr::Color(color) if color.r == 255)));
+        }
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}
