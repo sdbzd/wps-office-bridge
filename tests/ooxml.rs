@@ -1853,3 +1853,39 @@ fn vml_text_paths_keep_direct_values_and_skip_templates_and_spoofs() {
     assert_eq!(paths[1].on, None);
     assert!(writer.read_vml_text_paths("word/missing.xml").is_err());
 }
+
+#[test]
+fn ooxml_emphasis_uses_inherited_marks_and_keeps_explicit_clear() {
+    use wpsio::EmphasisMark::{Cleared, Dot, OtherOoxml};
+
+    let style_xml = format!(
+        r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:em w:val="dot"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#
+    );
+    let input = story_package("");
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    writer
+        .insert_related_part(
+            DOCUMENT,
+            "custom/emphasis-styles.xml",
+            style_xml.into_bytes(),
+            STYLES_TYPE,
+            "styles",
+            &format!("{OFFICE_REL}/styles"),
+        )
+        .unwrap();
+    let document = format!(
+        r#"<w:document xmlns:w="{W}" xmlns:x="urn:extension"><w:body><w:p>
+          <w:r><w:t>inherit</w:t></w:r>
+          <w:r><w:rPr><w:em w:val="none"/><x:em x:val="foo"/></w:rPr><w:t>clear</w:t></w:r>
+          <w:r><w:rPr><w:em w:val="vendorMark"/></w:rPr><w:t>unknown</w:t></w:r>
+          <w:r><w:rPr><w:em x:val="none"/></w:rPr><w:t>invalid</w:t></w:r>
+        </w:p></w:body></w:document>"#
+    );
+    writer.replace_part(DOCUMENT, document.into_bytes()).unwrap();
+    let result = writer.resolve_formatting(DOCUMENT, DOCUMENT).unwrap();
+    let runs = &result[0].runs;
+    assert_eq!(runs[0].character_emphasis().unwrap(), Some(Dot));
+    assert_eq!(runs[1].character_emphasis().unwrap(), Some(Cleared));
+    assert_eq!(runs[2].character_emphasis().unwrap(), Some(OtherOoxml("vendorMark".into())));
+    assert!(runs[3].character_emphasis().is_err());
+}

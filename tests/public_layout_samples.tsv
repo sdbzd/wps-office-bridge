@@ -26,3 +26,4 @@ testWPSAttachment.docx	f9373ab9c763603ce72e4a5490c727be745bf48a98d703bab1c9f98ff
 textbox-wps-only.docx	4729718d131f088e99ec03c8899a6faefdc0ac4d9368f7d86fdb8c0d427b7e95	https://raw.githubusercontent.com/LibreOffice/core/adc1b2e5c0f9e4d43c31926e5a6b91e7e7b29014/sw/qa/extras/ooxmlimport/data/textbox-wps-only.docx
 tight-wrap-fromdoc-C12.docx	9513dd9d54b30984d2cd648e73beab397d7e157c29cb5a8b3e197f14a4e57662	https://raw.githubusercontent.com/LibreOffice/core/adc1b2e5c0f9e4d43c31926e5a6b91e7e7b29014/sw/qa/extras/ooxmlimport/data/tight-wrap-fromdoc-C12.docx
 WordArt.docx	699a49de0453fc5a200b3273b9b8627fc4bed05fa77dd68fddcd635cd0904981	https://raw.githubusercontent.com/LibreOffice/core/adc1b2e5c0f9e4d43c31926e5a6b91e7e7b29014/sw/qa/extras/ooxmlimport/data/WordArt.docx
+em.docx	f1af17a47c07f4302bc3a0f49e864df4b30a1b4f598aa281f87adbe9bda73292	https://raw.githubusercontent.com/LibreOffice/core/adc1b2e5c0f9e4d43c31926e5a6b91e7e7b29014/sw/qa/extras/ooxmlexport/data/em.docx

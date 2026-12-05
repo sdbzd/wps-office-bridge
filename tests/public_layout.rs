@@ -372,3 +372,20 @@ fn public_wordart_reads_shape_text_without_rendering() {
     assert_eq!(path.on, None); // "on" belongs to the type, not the shape.
     assert_eq!(writer.to_bytes().unwrap(), bytes);
 }
+
+#[test]
+#[ignore = "requires the pinned em.docx fixture documented in INTEGRATION.md"]
+fn public_docx_resolves_all_five_emphasis_values() {
+    use wpsio::EmphasisMark::{Circle, Cleared, Comma, Dot, UnderDot};
+
+    let dir = env::var_os("WPSIO_COMPLEX_SAMPLES").expect("set WPSIO_COMPLEX_SAMPLES");
+    let bytes = fs::read(Path::new(&dir).join("em.docx")).unwrap();
+    let writer = OoxmlWriter::from_bytes(&bytes).unwrap();
+    let story = writer.resolve_formatting(MAIN, MAIN).unwrap();
+    let marks: Vec<_> = story.iter()
+        .flat_map(|paragraph| &paragraph.runs)
+        .filter_map(|run| run.character_emphasis().unwrap())
+        .collect();
+    assert_eq!(marks, [Cleared, Dot, Comma, Circle, UnderDot]);
+    assert_eq!(writer.to_bytes().unwrap(), bytes);
+}

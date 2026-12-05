@@ -163,6 +163,8 @@ mod binary_shading;
 pub use binary_shading::BinaryShading;
 mod binary_character_shading;
 pub use binary_character_shading::BinaryCharacterShading;
+mod character_emphasis;
+pub use character_emphasis::EmphasisMark;
 mod binary_character_underline;
 pub use binary_character_underline::{BinaryCharacterUnderline, BinaryUnderlineKind};
 mod binary_character_strike;
