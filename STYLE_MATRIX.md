@@ -107,7 +107,7 @@ OLE2 二进制 `.wps/.wpt`；单独标注的 OOXML 项不能替原生格式背�
 | REF-04 | 表格内脚注与重复表头 | 部分 | 缺 | 部分 | 待验 | 引用随源单元格布局，重复表头不重复脚注正文 | CI `tests/writer.rs::table_footnotes_follow_their_bands_and_repeat_headers_only_as_rows` |
 | REF-05 | 尾注编号、目标节和正文 | 部分 | 部分 | 缺 | 待验 | 已有文字可等长写回；尾注正文分页、结构插删未完成 | CI `tests/writer.rs::binary_endnote_edit_preserves_other_stories_and_reference_tables`; 样本 `tests/native_note_numbering.rs::native_note_settings_follow_document_versions` |
 | REF-06 | 书签、章节与文本位置引用 | 部分 | 缺 | 不适用 | 待验 | 书签 UTF-16 范围可读；结构变更后的引用重算未实现 | 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
-| REF-07 | 目录、题注、交叉引用、域和超链接 | 部分 | 缺 | 待核 | 待验 | 现有域或引用可保留，复杂域重计算没有独立验收 | — |
+| REF-07 | 目录、题注、交叉引用、域和超链接 | 部分 | 缺 | 待核 | 待验 | 域文本以 UTF-16 CP 定位；验证已有域的位置，不执行域或重算目录 | CI `tests/writer.rs::binary_field_positions_follow_utf16_before_and_inside_nested_fields`; 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
 | REF-08 | 批注、修订、保护与内容控件 | 部分 | 缺 | 待核 | 待验 | 保留原记录；不承诺可编辑、接受修订或解密 | — |
 
 ## 格式边界

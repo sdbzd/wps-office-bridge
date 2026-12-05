@@ -8,6 +8,7 @@ use wpsio::{CellMargins, PreferredWidth, RowHeight, WriterSource};
 #[ignore = "requires the native WPS files in tests/native_wps_samples.tsv"]
 fn public_native_wps_layout_and_round_trip() {
     let dir = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let mut field_count = 0;
     for line in include_str!("native_wps_samples.tsv").lines() {
         let (name, _) = line.split_once('\t').unwrap();
         let bytes =
@@ -24,6 +25,18 @@ fn public_native_wps_layout_and_round_trip() {
         assert_eq!(source.to_bytes().unwrap().as_ref(), bytes, "{name}");
 
         let doc = source.document();
+        let units: Vec<_> = doc.text.encode_utf16().collect();
+        let fields = wpsio::fld::extract_fields(&doc.text);
+        for field in &fields {
+            assert_eq!(
+                units.get(field.cp),
+                Some(&(wpsio::fld::FIELD_BEGIN as u16)),
+                "{name}: field CP {} must point at the opening marker",
+                field.cp
+            );
+        }
+        assert!(fields.windows(2).all(|pair| pair[0].cp < pair[1].cp), "{name}");
+        field_count += fields.len();
         let bookmarks = doc
             .read_binary_bookmarks()
             .unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -206,6 +219,7 @@ fn public_native_wps_layout_and_round_trip() {
             _ => {}
         }
     }
+    assert!(field_count > 0, "the corpus must exercise native stored fields");
 }
 
 fn check_native_binding_mode(bytes: &[u8]) {

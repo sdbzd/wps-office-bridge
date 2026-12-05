@@ -99,7 +99,7 @@ pub fn parse_fields(plc: &[u8]) -> Result<Vec<Field>, WpsError> {
 /// written; a field with no separator has an empty result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldText {
-    /// The CP of the field's `0x13`.
+    /// UTF-16 code-unit position of `0x13`, relative to the supplied text.
     pub cp: usize,
     /// The instruction, between the `0x13` and the `0x14`.
     pub instruction: String,
@@ -137,7 +137,10 @@ pub fn extract_fields(text: &str) -> Vec<FieldText> {
     }
     let mut out = Vec::new();
     let mut stack: Vec<Open> = Vec::new();
-    for (cp, ch) in text.chars().enumerate() {
+    let mut offset = 0;
+    for ch in text.chars() {
+        let cp = offset;
+        offset += ch.len_utf16();
         match ch {
             FIELD_BEGIN => stack.push(Open {
                 cp,
