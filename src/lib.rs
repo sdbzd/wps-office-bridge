@@ -133,7 +133,7 @@ pub use theme_colors::{ThemeColors, ThemeSwatch, WordColor};
 pub use theme_fonts::{FontFamilies, ThemeFontLanguages, ThemeFontSet, ThemeFonts};
 pub use opc::{Relationship, RelationshipTarget};
 pub use layout::SectionLayout;
-pub use table_layout::{BinaryCellGeometry, BinaryRowGeometry, CellMargins, FloatingTablePosition, PreferredWidth, RowHeight, TableRowProperties};
+pub use table_layout::{BinaryCellGeometry, BinaryCellVerticalAlignment, BinaryRowGeometry, CellMargins, FloatingTablePosition, PreferredWidth, RowHeight, TableRowProperties};
 pub use binary_table_styles::{BinaryCellStyle, BinaryTableStyleSheet};
 pub use binary_table::{BinaryCell, BinaryRow, BinaryTable};
 pub use binary_cascade::BinaryFormatting;

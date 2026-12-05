@@ -220,3 +220,93 @@ fn assert_in_stream(image: &[u8], name: &str, changes: &[usize]) {
         );
     }
 }
+
+#[test]
+#[ignore = "requires hbut-01.wps and guangan-03.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_cell_vertical_alignment_is_read_and_reversible() {
+    use wpsio::BinaryCellVerticalAlignment::{Bottom, Center, Top};
+
+    let directory = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let input = fs::read(Path::new(&directory).join("hbut-01.wps")).unwrap();
+    let mut writer = binary(&input);
+    let before = writer.document().table_structure().unwrap();
+    let row = &before[0].rows[0];
+    let cp = row.cp.end - 1;
+    assert_eq!(row.direct_cell_vertical_alignment(0), Some(Center));
+    assert_eq!(
+        before[4].rows[1].direct_cell_vertical_alignment(0),
+        Some(Bottom)
+    );
+    let other_input = fs::read(Path::new(&directory).join("guangan-03.wps")).unwrap();
+    let other = binary(&other_input);
+    assert_eq!(
+        other.document().table_structure().unwrap()[0].rows[2]
+            .direct_cell_vertical_alignment(4),
+        Some(Top)
+    );
+
+    assert!(
+        writer
+            .set_binary_cell_vertical_alignment(cp, row.cells.len(), Bottom)
+            .is_err()
+    );
+    assert!(
+        writer
+            .set_binary_cell_vertical_alignment(cp - 1, 0, Bottom)
+            .is_err()
+    );
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    writer
+        .set_binary_cell_vertical_alignment(cp, 0, Bottom)
+        .unwrap();
+    let changed = writer.to_bytes().unwrap();
+    let mut bits = byte_diffs(&input, &changed)
+        .into_iter()
+        .map(|i| input[i] ^ changed[i])
+        .collect::<Vec<_>>();
+    bits.sort_unstable();
+    assert_eq!(bits, [1, 0x80]);
+
+    let mut reopened = binary(&changed);
+    let after = reopened.document().table_structure().unwrap();
+    let new_row = &after[0].rows[0];
+    assert_eq!(new_row.direct_cell_vertical_alignment(0), Some(Bottom));
+    assert_eq!(
+        new_row.direct_cell_vertical_alignment(1),
+        row.direct_cell_vertical_alignment(1)
+    );
+    let mut first_cell = row.cells[0].clone();
+    first_cell.flags = first_cell.flags.map(|bits| (bits & !0x0180) | 0x0100);
+    assert_eq!(new_row.cells[0], first_cell);
+    assert_eq!(new_row.cells[1..], row.cells[1..]);
+    assert_eq!(new_row.geometry(), row.geometry());
+    assert_eq!(&after[0].rows[1..], &before[0].rows[1..]);
+    assert_eq!(&after[1..], &before[1..]);
+    assert_eq!(reopened.document().text, writer.document().text);
+    reopened
+        .set_binary_cell_vertical_alignment(cp, 0, Center)
+        .unwrap();
+    assert_eq!(reopened.to_bytes().unwrap().as_ref(), input);
+}
+
+
+#[test]
+#[ignore = "requires hbut-01.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_cell_range_alignment_overrides_only_selected_cells() {
+    use wpsio::{BinaryCellVerticalAlignment::{Bottom, Center, Top}, Sprm};
+
+    let directory = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let input = fs::read(Path::new(&directory).join("hbut-01.wps")).unwrap();
+    let writer = binary(&input);
+    let mut row = writer.document().table_structure().unwrap()[0].rows[0].clone();
+    let original_second = row.direct_cell_vertical_alignment(1);
+    assert_eq!(row.direct_cell_vertical_alignment(0), Some(Center));
+    for operand in [[3, 0, 1, 2], [3, 1, 2, 0], [3, 1, 0, 2], [3, 0, 255, 0]] {
+        row.properties.modifiers.push(Sprm { opcode: 0xd62c, operand: operand.to_vec() });
+    }
+    assert_eq!(row.direct_cell_vertical_alignment(0), Some(Bottom));
+    assert_eq!(row.direct_cell_vertical_alignment(1), Some(Top));
+    assert_eq!(row.direct_cell_vertical_alignment(row.cells.len()), None);
+    row.properties.modifiers.retain(|op| op.opcode != 0xd62c);
+    assert_eq!(row.direct_cell_vertical_alignment(1), original_second);
+}
