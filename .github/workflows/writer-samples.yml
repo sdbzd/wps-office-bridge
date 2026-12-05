@@ -10,6 +10,8 @@ on:
       - 'scripts/prepare_writer_samples.py'
       - 'tests/*_samples.tsv'
       - 'tests/native_table_geometry_edits.rs'
+      - 'tests/native_wps.rs'
+      - 'tests/native_document_grid.rs'
   push:
     branches: [main]
     paths:

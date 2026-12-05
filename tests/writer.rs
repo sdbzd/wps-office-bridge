@@ -3286,3 +3286,20 @@ fn binary_field_positions_follow_utf16_before_and_inside_nested_fields() {
     assert_eq!(fields[1].instruction, " PAGE ");
     assert_eq!(fields[1].result, "7");
 }
+
+#[test]
+fn binary_page_number_in_dash_keeps_both_delimiters_and_spaces() {
+    let section = wpsio::layout::SectionLayout {
+        cp: 0..1,
+        sepx_offset: None,
+        modifiers: vec![wpsio::Sprm {
+            opcode: 0x300e,
+            operand: vec![0x39],
+        }],
+    };
+    assert_eq!(section.binary_page_number_label(1).as_deref(), Some("- 1 -"));
+    assert_eq!(
+        section.binary_page_number_label(123).as_deref(),
+        Some("- 123 -")
+    );
+}

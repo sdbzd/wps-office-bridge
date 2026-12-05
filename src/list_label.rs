@@ -11,6 +11,7 @@ pub enum ListSuffix {
 pub(crate) fn format_number(format: &str, value: i64) -> Option<String> {
     match format {
         "decimal" | "decimalHalfWidth" => Some(value.to_string()),
+        "numberInDash" => Some(format!("- {value} -")),
         "decimalZero" => Some(if value < 0 {
             format!("-{:02}", value.unsigned_abs())
         } else {

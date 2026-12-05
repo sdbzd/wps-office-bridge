@@ -957,3 +957,38 @@ fn check_measured_pagination(table: &wpsio::BinaryTable, source: &wpsio::page_la
             .any(|row| row.row == 0 && row.repeated)
     );
 }
+
+
+#[test]
+#[ignore = "requires hbut-01.wps and hbut-02.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_number_in_dash_matches_wps_cached_page_labels() {
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for name in ["hbut-01.wps", "hbut-02.wps"] {
+        let bytes = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&bytes).unwrap() else {
+            panic!("{name}: expected a native binary WPS file");
+        };
+        let doc = writer.document();
+        let sections = doc.layout_sections().unwrap();
+        let page_sections = doc.read_binary_page_sections().unwrap();
+        let fields: Vec<_> = wpsio::fld::extract_fields(&doc.text)
+            .into_iter()
+            .filter(|field| field.instruction.split_whitespace().next() == Some("PAGE"))
+            .collect();
+        assert_eq!(fields.len(), 2, "{name}");
+        for (field, (number, token)) in fields.iter().zip([(16, "- 16 -"), (17, "- 17 -")]) {
+            assert_eq!(field.result, token, "{name}: stored WPS cache changed");
+            assert_eq!(
+                sections[0].binary_page_number_label(number).as_deref(),
+                Some(field.result.as_str()),
+                "{name}: computed page label differs from WPS cache"
+            );
+        }
+        assert_eq!(page_sections[0].setup.page_number_start, Some(1), "{name}");
+        assert_eq!(
+            page_sections[0].setup.page_number_format.as_deref(),
+            Some("numberInDash"),
+            "{name}"
+        );
+    }
+}
