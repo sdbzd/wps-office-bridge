@@ -143,6 +143,9 @@ pub use binary_table_borders::{
 };
 pub use binary_table::{BinaryCell, BinaryRow, BinaryTable};
 pub use binary_cascade::BinaryFormatting;
+mod binary_paragraph_borders;
+pub use binary_paragraph_borders::{BinaryParagraphBorder, BinaryParagraphBorders, BinaryParagraphBorderSide};
+pub use binary_table_borders::BinaryTableBorder as BinaryParagraphBorderStyle;
 mod binary_paragraph_shading;
 pub use binary_paragraph_shading::{BinaryParagraphShading, BinaryShading};
 mod binary_paragraph_alignment;

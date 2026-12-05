@@ -1189,3 +1189,34 @@ fn native_paragraph_shading_keeps_automatic_white_and_absence_distinct() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
     }
 }
+
+#[test]
+#[ignore = "requires yantai-02.wps, yuexiu-05.wps and futian-01.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_paragraph_borders_keep_stored_spacing_even_without_a_line() {
+    use wpsio::{BinaryColorRef, BinaryParagraphBorder::Modern, BinaryParagraphBorderStyle, BinaryParagraphBorders};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let no_line = |spacing_points| Some(Modern(BinaryParagraphBorderStyle::Specified {
+        color: BinaryColorRef::Automatic, line_type: 0, raw_width: 0, spacing_points,
+        shadow: false, frame: false,
+    }));
+    for (name, cp, expected) in [
+        ("yantai-02.wps", 685, BinaryParagraphBorders {
+            top: no_line(1), left: no_line(4), bottom: no_line(1), right: no_line(4),
+            ..BinaryParagraphBorders::default()
+        }),
+        ("yuexiu-05.wps", 28, BinaryParagraphBorders {
+            top: no_line(0), left: no_line(0), bottom: no_line(0), right: no_line(0),
+            between: no_line(0), bar: None,
+        }),
+        ("futian-01.wps", 0, BinaryParagraphBorders::default()),
+    ] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let format = writer.document().resolve_formatting_at(cp).unwrap();
+        assert_eq!(format.paragraph_borders().unwrap(), expected, "{name}: UTF-16 CP {cp}");
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}
