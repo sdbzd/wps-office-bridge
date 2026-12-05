@@ -91,6 +91,15 @@ impl Sprm {
                     .ok()
                     .map(CharAttr::BaselineHalfPoints)
             }
+            crate::binary_character_spacing::TRACKING => {
+                crate::binary_character_spacing::tracking(&self.operand).ok().map(CharAttr::TrackingTwips)
+            }
+            crate::binary_character_spacing::SCALE => {
+                crate::binary_character_spacing::scale(&self.operand).ok().map(CharAttr::HorizontalScalePercent)
+            }
+            crate::binary_character_spacing::KERNING => {
+                crate::binary_character_spacing::kerning(&self.operand).ok().map(CharAttr::KerningMinHalfPoints)
+            }
             // The font index is the operand of this entry; the first byte is
             // the operand size, the index follows it.
             SPRM_CRG_FTC => {
@@ -543,6 +552,12 @@ pub enum CharAttr {
     NormalScript,
     /// Explicit vertical baseline offset in signed half-points.
     BaselineHalfPoints(i16),
+    /// Additional horizontal spacing in signed twips.
+    TrackingTwips(i16),
+    /// Horizontal glyph scaling percentage.
+    HorizontalScalePercent(u16),
+    /// Minimum font size for kerning in half-points, or zero to disable.
+    KerningMinHalfPoints(u16),
     /// All capitals.
     AllCaps(bool),
     /// Small capitals.

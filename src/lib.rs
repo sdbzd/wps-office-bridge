@@ -138,6 +138,8 @@ pub use table_layout::{BinaryCellGeometry, BinaryCellVerticalAlignment, BinaryRo
 pub use binary_table_styles::{BinaryCellStyle, BinaryTableStyleSheet};
 mod binary_character_color;
 mod binary_character_position;
+mod binary_character_spacing;
+pub use binary_character_spacing::BinaryCharacterSpacing;
 pub use binary_character_position::{BinaryCharacterPosition, BinaryScriptPosition};
 mod binary_color_ref;
 pub use binary_color_ref::{BinaryBorderColor, BinaryColorRef};

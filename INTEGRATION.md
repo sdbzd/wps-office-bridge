@@ -271,6 +271,8 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   按格式层顺序应用制表位增删。默认等距制表间隔仍由文档 DOP 提供；该函数不绘制制表位。
   [段落制表位增删](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/6ff24fa9-40d8-4b54-93ab-d66a88e9ba5b)
 
+- 用 `BinaryFormatting::character_spacing` 分开读取正负字符间距、水平缩放比例和启用字偶距的最小字号。
+  阈值 0 明确禁用字偶距，缩放 100 明确恢复原宽；两者都不同于无记录。此接口不直接改字形。
 - 用 `BinaryFormatting::character_position` 分别读取上标、下标、明确恢复普通，以及有符号的半点基线偏移。
   不把基线偏移当成上标/下标，也不按字形推算这些设置如何组合。
 - 用 `BinaryFormatting::character_color` 读取有效字体颜色，区分自动色、明确 RGB 和无记录。

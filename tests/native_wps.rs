@@ -1284,3 +1284,31 @@ fn native_character_script_and_baseline_keep_resets_and_signed_offsets() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
     }
 }
+
+#[test]
+#[ignore = "requires the native WPS corpus in WPSIO_NATIVE_SAMPLES"]
+fn native_character_spacing_preserves_tracking_scale_and_kerning() {
+    use wpsio::BinaryCharacterSpacing;
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let values = |tracking_twips, scale_percent, kerning_min_half_points| BinaryCharacterSpacing {
+        tracking_twips,
+        scale_percent,
+        kerning_min_half_points,
+    };
+    for (name, cp, expected) in [
+        ("yuexiu-03.wps", 34, values(Some(20), Some(135), Some(2))),
+        ("guangan-02.wps", 4, values(Some(-11), Some(96), Some(0))),
+        ("futian-04.wps", 4, values(None, None, Some(44))),
+        ("yuexiu-06.wps", 491, values(None, Some(80), Some(2))),
+        ("futian-01.wps", 0, values(Some(0), None, Some(2))),
+    ] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let format = writer.document().resolve_formatting_at(cp).unwrap();
+        assert_eq!(format.character_spacing().unwrap(), expected, "{name}: CP {cp}");
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}
