@@ -32,6 +32,15 @@
 
 use crate::errors::{WpsError, WpsFormatError};
 
+/// Return only absolute values. Relative toggles require the style cascade.
+pub(crate) fn absolute_toggle(operand: &[u8]) -> Option<bool> {
+    match operand {
+        [0] => Some(false),
+        [1] => Some(true),
+        _ => None,
+    }
+}
+
 /// A `sprm` entry: its opcode and its operand bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sprm {
@@ -50,7 +59,8 @@ impl Sprm {
         match self.opcode {
             SPRM_CF_BOLD => Some(CharAttr::Bold(self.operand.first().copied().unwrap_or(0) != 0)),
             SPRM_CF_ITALIC => Some(CharAttr::Italic(self.operand.first().copied().unwrap_or(0) != 0)),
-            SPRM_CF_STRIKE => Some(CharAttr::Strike(self.operand.first().copied().unwrap_or(0) != 0)),
+            SPRM_CF_STRIKE => absolute_toggle(&self.operand).map(CharAttr::Strike),
+            SPRM_CF_DOUBLE_STRIKE => absolute_toggle(&self.operand).map(CharAttr::DoubleStrike),
             SPRM_CF_HPS => {
                 let half = u16::from_le_bytes([self.operand.first().copied().unwrap_or(0), self.operand.get(1).copied().unwrap_or(0)]);
                 Some(CharAttr::FontSize(half as f32 / 2.0))
@@ -78,11 +88,11 @@ impl Sprm {
             // | `sprm4_caps.wps` | `1` | `0` |
             // | `sprm4_smallcaps.wps` | `0` | `1` |
             SPRM_CF_CAPS => None,
-            SPRM_CF_CAPS97 => crate::binary_character_visibility::absolute_toggle(&self.operand)
+            SPRM_CF_CAPS97 => absolute_toggle(&self.operand)
                 .map(CharAttr::AllCaps),
-            SPRM_CF_SMALL_CAPS => crate::binary_character_visibility::absolute_toggle(&self.operand)
+            SPRM_CF_SMALL_CAPS => absolute_toggle(&self.operand)
                 .map(CharAttr::SmallCaps),
-            SPRM_CF_VANISH => crate::binary_character_visibility::absolute_toggle(&self.operand)
+            SPRM_CF_VANISH => absolute_toggle(&self.operand)
                 .map(CharAttr::Hidden),
             SPRM_CI_ISS => {
                 use crate::BinaryScriptPosition;
@@ -431,12 +441,14 @@ pub const SPRM_CF_KUL: u16 = crate::binary_character_underline::KIND;
 /// `0x080E` (1 byte) then `0x083C` (1 byte).
 pub const SPRM_CF_VANISH: u16 = 0x083C;
 
-/// `sprmCFDStrike` — strike-through.
+/// `sprmCFStrike` — single strikethrough.
 ///
 /// Measured: `sprm3_strike.wps` has `08 11 37 08`. The `0x11` is the
 /// operand of the leading `0x080E`-family entry, so the strike entry is
 /// `0x0837`.
 pub const SPRM_CF_STRIKE: u16 = 0x0837;
+/// `sprmCFDStrike` — double strikethrough, using a ToggleOperand.
+pub const SPRM_CF_DOUBLE_STRIKE: u16 = 0x2A53;
 
 /// `sprmCIco` — indexed colour. This constant retains its original name.
 pub const SPRM_CF_CV: u16 = 0x2A42;
@@ -544,8 +556,10 @@ pub enum CharAttr {
     Underline(bool),
     /// Stored underline COLORREF, independent of font color.
     UnderlineColor(crate::BinaryColorRef),
-    /// Strike-through.
+    /// Single strikethrough.
     Strike(bool),
+    /// Double strikethrough.
+    DoubleStrike(bool),
     /// Font size in points.
     FontSize(f32),
     /// Colour, RGB.
