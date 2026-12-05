@@ -397,10 +397,14 @@ WPSIO_NATIVE_SAMPLES="$sample_dir" cargo test --locked --test native_wps -- --ig
 
 ### Word 格式兼容回归
 
-测试固定 27 个 LibreOffice、Apache POI 和 Apache Tika 样本的来源提交和 SHA-256。
+测试固定 28 个 LibreOffice、Apache POI 和 Apache Tika 样本的来源提交和 SHA-256。
 样本覆盖 VML 与 DrawingML、二进制正文和页眉浮动对象、多节分栏中的浮动表格、
 双向文字、手动分页、日文注音，以及 WPS Office 保存的 DOC 和 DOCX。无修改导出校验逐字节相等，
 并验证浮动表格定位和二进制注音编辑后可重读。测试不依赖桌面排版应用。
+`OoxmlWriter::read_vml_text_paths(part)` 读取同一故事中 VML 形状直接记录的艺术字内容，
+保留形状 ID、类型引用和文字样式原值。不计算形状类型继承，不选择兼容回退分支，
+不支持绘制、写回或原生 WPS。验证样本是 Word 生成的 `WordArt.docx`。
+参见 [Microsoft VML TextPath](https://learn.microsoft.com/en-us/windows/win32/vml/msdn-online-vml-textpath-element)。
 
 ```bash
 sample_dir="$(mktemp -d)"
@@ -413,7 +417,7 @@ WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- 
 
 ### 不支持格式的回归
 
-另外固定 3 个 Apache POI 样本，验证错误类型，不计入 27 份可读取的布局样本。
+另外固定 3 个 Apache POI 样本，验证错误类型，不计入 28 份可读取的布局样本。
 OLE2 包装的加密 OOXML 与加密 DOC 返回 `WpsError::Encrypted`；
 早期 Word 6 返回 `WpsError::Unsupported`。这不是解密或早期 WPS 专有格式支持。
 识别依据见 [MS-OFFCRYPTO：EncryptedPackage](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-offcrypto/b60c8b35-2db2-4409-8710-59d88a793f83)。

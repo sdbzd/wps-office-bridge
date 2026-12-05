@@ -354,3 +354,21 @@ fn public_legacy_page_explicitly_stores_horizontal_flow() {
     assert_eq!(sections[0].setup.text_direction.as_deref(), Some("lrTb"));
     assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
 }
+
+#[test]
+#[ignore = "requires the pinned WordArt.docx fixture documented in INTEGRATION.md"]
+fn public_wordart_reads_shape_text_without_rendering() {
+    let dir = env::var_os("WPSIO_COMPLEX_SAMPLES").expect("set WPSIO_COMPLEX_SAMPLES");
+    let bytes = fs::read(Path::new(&dir).join("WordArt.docx")).unwrap();
+    let writer = OoxmlWriter::from_bytes(&bytes).unwrap();
+    let paths = writer.read_vml_text_paths(MAIN).unwrap();
+    assert_eq!(paths.len(), 1);
+    let path = &paths[0];
+    assert_eq!(path.shape_id.as_deref(), Some("_x0000_i1025"));
+    assert_eq!(path.shape_type.as_deref(), Some("#_x0000_t144"));
+    assert_eq!(path.text, "WORD-ART");
+    assert_eq!(path.style.as_deref(), Some("font-family:\"Arial Black\""));
+    assert_eq!(path.fit_shape.as_deref(), Some("t"));
+    assert_eq!(path.on, None); // "on" belongs to the type, not the shape.
+    assert_eq!(writer.to_bytes().unwrap(), bytes);
+}
