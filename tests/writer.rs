@@ -3313,3 +3313,12 @@ fn document_without_comments_returns_an_empty_list() {
     assert!(writer.document().read_binary_comments().unwrap().is_empty());
     assert_eq!(writer.to_bytes().unwrap().as_ref(), bytes);
 }
+
+#[test]
+fn document_without_textbox_stories_has_no_textboxes() {
+    let bytes = fixture(cfb::Version::V3);
+    let WriterSource::Binary(writer) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("expected binary fixture");
+    };
+    assert!(writer.document().read_binary_textboxes().unwrap().is_empty());
+}

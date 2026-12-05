@@ -100,6 +100,8 @@ mod ooxml_headers;
 mod binary_headers;
 mod binary_comments;
 pub use binary_comments::BinaryComment;
+mod binary_textboxes;
+pub use binary_textboxes::{BinaryTextbox, BinaryTextboxStory};
 mod binary_footnotes;
 mod binary_drop_cap;
 mod binary_notes_settings;

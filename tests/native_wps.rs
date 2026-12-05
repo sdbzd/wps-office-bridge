@@ -1503,3 +1503,28 @@ fn native_wps_without_comments_has_no_phantom_markers() {
     assert!(source.document().read_binary_comments().unwrap().is_empty());
     assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
 }
+
+#[test]
+#[ignore = "requires zhuhai-03.wps and yantai-01.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_textboxes_keep_main_and_header_shape_ids_and_cp_ranges() {
+    use wpsio::{BinaryTextbox, BinaryTextboxStory};
+
+    let dir = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for (name, story, expected) in [
+        ("zhuhai-03.wps", BinaryTextboxStory::Main, vec![
+            (2052, 30..38), (2054, 38..62), (2055, 62..80), (2056, 80..95),
+            (2057, 95..127), (2058, 127..144), (2064, 144..158), (2067, 158..181),
+        ]),
+        ("yantai-01.wps", BinaryTextboxStory::Header, vec![(2049, 705..738)]),
+    ] {
+        let bytes = fs::read(Path::new(&dir).join(name)).unwrap();
+        let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let expected = expected.into_iter().map(|(shape_id, body)| {
+            BinaryTextbox { story, shape_id, body }
+        }).collect::<Vec<_>>();
+        assert_eq!(source.document().read_binary_textboxes().unwrap(), expected, "{name}");
+        assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+    }
+}
