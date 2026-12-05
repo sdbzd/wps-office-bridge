@@ -141,6 +141,8 @@ pub use binary_table_borders::{
 };
 pub use binary_table::{BinaryCell, BinaryRow, BinaryTable};
 pub use binary_cascade::BinaryFormatting;
+mod binary_tabs;
+pub use binary_tabs::{BinaryTabAlignment, BinaryTabLeader, BinaryTabStop};
 pub use binary_list_labels::{BinaryListCounter, BinaryListLabel};
 pub use binary_numbering::{BinaryListLevel, BinaryListSelection, BinaryNumbering};
 pub use header_footer::{HeaderFooterSlot, SectionHeaders};

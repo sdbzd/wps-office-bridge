@@ -1003,3 +1003,33 @@ fn native_number_in_dash_matches_wps_cached_page_labels() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires yantai-01.wps, hbut-01.wps and ujs-paper.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_custom_tab_stops_preserve_paragraph_and_footer_alignment() {
+    use wpsio::{BinaryTabAlignment::{Center, Right}, BinaryTabLeader, BinaryTabStop};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let stop = |position_twips, alignment| BinaryTabStop {
+        position_twips,
+        alignment,
+        leader: BinaryTabLeader::None,
+    };
+    for (name, cp, expected) in [
+        ("yantai-01.wps", 0, vec![stop(4153, Center)]),
+        ("hbut-01.wps", 4111, vec![stop(4153, Center), stop(8306, Right)]),
+        (
+            "ujs-paper.wps",
+            15823,
+            vec![stop(-6603, Right), stop(2232, Center), stop(4816, Right)],
+        ),
+    ] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let format = writer.document().resolve_formatting_at(cp).unwrap();
+        assert_eq!(format.custom_tab_stops().unwrap(), expected, "{name}");
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}
