@@ -159,6 +159,8 @@ mod binary_character_shading;
 pub use binary_character_shading::BinaryCharacterShading;
 mod binary_character_underline;
 pub use binary_character_underline::{BinaryCharacterUnderline, BinaryUnderlineKind};
+mod binary_character_strike;
+pub use binary_character_strike::BinaryCharacterStrike;
 mod binary_character_visibility;
 pub use binary_character_visibility::BinaryCharacterVisibility;
 mod binary_paragraph_alignment;

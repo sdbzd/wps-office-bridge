@@ -21,6 +21,24 @@ pub struct BinaryFormatting {
     pub character: Vec<Sprm>,
 }
 
+impl BinaryFormatting {
+    pub(crate) fn character_toggle(&self, opcode: u16) -> Result<Option<bool>, WpsError> {
+        self.character
+            .iter()
+            .rev()
+            .find(|op| op.opcode == opcode && !op.operand.is_empty())
+            .map(|op| {
+                sprm::absolute_toggle(&op.operand).ok_or_else(|| {
+                    WpsFormatError::Inconsistent(format!(
+                        "invalid or unresolved binary character toggle {opcode:#06x}"
+                    ))
+                    .into()
+                })
+            })
+            .transpose()
+    }
+}
+
 impl WpsDocument {
     /// Resolve the named-style and direct property layers at a UTF-16 CP.
     ///
@@ -271,7 +289,10 @@ fn append_character(target: &mut Vec<Sprm>, layer: &[Sprm]) {
         .filter(|op| group(op) == 2 && op.opcode != 0x4a30)
     {
         let mut modifier = modifier.clone();
-        if modifier.opcode >> 13 == 0 && matches!(modifier.operand.as_slice(), [0x80 | 0x81]) {
+        // MS-DOC defines double strike as a ToggleOperand despite its spra of 1.
+        if (modifier.opcode >> 13 == 0 || modifier.opcode == sprm::SPRM_CF_DOUBLE_STRIKE)
+            && matches!(modifier.operand.as_slice(), [0x80 | 0x81])
+        {
             let inherited = target[..from]
                 .iter()
                 .rev()
@@ -291,7 +312,30 @@ fn group(op: &Sprm) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::append_character;
-    use crate::{BinaryCharacterVisibility, BinaryFormatting, Sprm};
+    use crate::{BinaryCharacterStrike, BinaryCharacterVisibility, BinaryFormatting, Sprm};
+
+    #[test]
+    fn relative_single_and_double_strike_use_their_own_inherited_values() {
+        let op = |opcode, value| Sprm { opcode, operand: vec![value] };
+        let mut formatting = BinaryFormatting {
+            paragraph_style: 0,
+            character_style: None,
+            paragraph: vec![],
+            character: vec![],
+        };
+        append_character(&mut formatting.character, &[op(0x0837, 1), op(0x2a53, 0)]);
+        append_character(&mut formatting.character, &[op(0x0837, 0x80), op(0x2a53, 0x81), op(0x286f, 0x81)]);
+        assert_eq!(
+            formatting.character_strike().ok(),
+            Some(BinaryCharacterStrike { single: Some(true), double: Some(true) })
+        );
+        assert_eq!(formatting.character.last().map(|op| op.operand.as_slice()), Some(&[0x81][..]));
+        append_character(&mut formatting.character, &[op(0x0837, 0x81), op(0x2a53, 0x80)]);
+        assert_eq!(
+            formatting.character_strike().ok(),
+            Some(BinaryCharacterStrike { single: Some(false), double: Some(true) })
+        );
+    }
 
     #[test]
     fn relative_visibility_uses_each_inherited_value() {

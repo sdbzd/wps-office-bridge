@@ -1398,3 +1398,21 @@ fn native_all_caps_false_is_not_the_east_asian_hint() {
     assert!(format.character.iter().any(|op| op.opcode == 0x286f && op.operand == [1]));
     assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
 }
+
+#[test]
+#[ignore = "requires futian-01.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_single_strike_explicitly_off() {
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let input = fs::read(Path::new(&root).join("futian-01.wps")).unwrap();
+    let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected native WPS");
+    };
+    for cp in [425, 438, 446] {
+        let format = writer.document().resolve_formatting_at(cp).unwrap();
+        assert_eq!(format.character_strike().unwrap(), wpsio::BinaryCharacterStrike {
+            single: Some(false),
+            double: None,
+        }, "CP {cp}");
+    }
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+}

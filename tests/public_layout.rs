@@ -292,3 +292,19 @@ fn public_legacy_doc_has_small_caps_all_caps_and_hidden_text() {
     }
     assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
 }
+
+#[test]
+#[ignore = "requires pinned FloatingPictures.doc in WPSIO_COMPLEX_SAMPLES"]
+fn public_legacy_doc_decodes_double_strike() {
+    let dir = env::var_os("WPSIO_COMPLEX_SAMPLES").expect("set WPSIO_COMPLEX_SAMPLES");
+    let bytes = fs::read(Path::new(&dir).join("FloatingPictures.doc")).unwrap();
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("expected binary DOC");
+    };
+    let format = source.document().resolve_formatting_at(2616).unwrap();
+    let double = format.character.iter().rev().find(|op| op.opcode == 0x2a53).unwrap();
+    assert_eq!(double.operand, [1]);
+    assert_eq!(double.attribute(), Some(wpsio::CharAttr::DoubleStrike(true)));
+    assert_eq!(format.character_strike().unwrap().double, Some(true));
+    assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+}
