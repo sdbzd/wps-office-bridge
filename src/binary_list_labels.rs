@@ -207,6 +207,7 @@ pub(crate) fn formatted_code(code: u8) -> Option<&'static str> {
         0x25 => "chineseCounting",
         0x26 => "chineseLegalSimplified",
         0x27 => "chineseCountingThousand",
+        0x39 => "numberInDash",
         _ => return None,
     })
 }
