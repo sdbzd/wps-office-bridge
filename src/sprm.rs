@@ -43,7 +43,8 @@ pub struct Sprm {
 
 impl Sprm {
     /// The character attributes this opcode sets, when it is one of the
-    /// measured ones.
+    /// measured ones. A relative visibility operand requires a resolved
+    /// style context and is not returned as an absolute flag.
     #[must_use]
     pub fn attribute(&self) -> Option<CharAttr> {
         match self.opcode {
@@ -77,9 +78,12 @@ impl Sprm {
             // | `sprm4_caps.wps` | `1` | `0` |
             // | `sprm4_smallcaps.wps` | `0` | `1` |
             SPRM_CF_CAPS => None,
-            SPRM_CF_CAPS97 => Some(CharAttr::AllCaps(self.operand.first().copied().unwrap_or(0) != 0)),
-            SPRM_CF_SMALL_CAPS => Some(CharAttr::SmallCaps(self.operand.first().copied().unwrap_or(0) != 0)),
-            SPRM_CF_VANISH => Some(CharAttr::Hidden(self.operand.first().copied().unwrap_or(0) != 0)),
+            SPRM_CF_CAPS97 => crate::binary_character_visibility::absolute_toggle(&self.operand)
+                .map(CharAttr::AllCaps),
+            SPRM_CF_SMALL_CAPS => crate::binary_character_visibility::absolute_toggle(&self.operand)
+                .map(CharAttr::SmallCaps),
+            SPRM_CF_VANISH => crate::binary_character_visibility::absolute_toggle(&self.operand)
+                .map(CharAttr::Hidden),
             SPRM_CI_ISS => {
                 use crate::BinaryScriptPosition;
                 match crate::binary_character_position::script_position(&self.operand).ok()? {
@@ -451,11 +455,9 @@ pub const SPRM_CRF_FTC1: u16 = 0x4A50;
 /// `sprmCRgFtc2` — font slot 2, `sprmChr<0x51, 1, operand_2b_2>`.
 pub const SPRM_CRF_FTC2: u16 = 0x4A51;
 
-/// `sprmCFCaps` — all capitals.
+/// Historical name retained for `sprmCIdctHint`, not an all-caps property.
 ///
-/// Measured: `sprm4_caps.wps` has `08 11 6f 28`, and the plain document has
-/// `08 0b 6f 28`: the `0x286F` entry is what caps changes, so the caps
-/// entry is `0x286F` and its operand is the `0x11`/`0x0b` before it.
+/// Use [`SPRM_CF_CAPS97`] for all capitals. The hint also appears on plain runs.
 pub const SPRM_CF_CAPS: u16 = 0x286F;
 
 /// `sprmCFSmallCaps` — small capitals.

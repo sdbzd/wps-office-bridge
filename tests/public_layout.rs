@@ -270,3 +270,25 @@ fn check_table_position(position: &wpsio::FloatingTablePosition) {
         [0..320 * T, 1680 * T..4000 * T]
     );
 }
+
+#[test]
+#[ignore = "requires pinned FloatingPictures.doc in WPSIO_COMPLEX_SAMPLES"]
+fn public_legacy_doc_has_small_caps_all_caps_and_hidden_text() {
+    let dir = env::var_os("WPSIO_COMPLEX_SAMPLES").expect("set WPSIO_COMPLEX_SAMPLES");
+    let bytes = fs::read(Path::new(&dir).join("FloatingPictures.doc")).unwrap();
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("expected binary DOC");
+    };
+    let doc = source.document();
+    for (cp, field) in [(2710, "small_caps"), (2724, "all_caps"), (2736, "hidden")] {
+        let result = doc.resolve_formatting_at(cp).unwrap().character_visibility().unwrap();
+        let option = match field {
+            "small_caps" => result.small_caps,
+            "all_caps" => result.all_caps,
+            "hidden" => result.hidden,
+            _ => unreachable!(),
+        };
+        assert_eq!(option, Some(true), "{field} at CP {cp}");
+    }
+    assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+}

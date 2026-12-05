@@ -287,3 +287,30 @@ fn append_character(target: &mut Vec<Sprm>, layer: &[Sprm]) {
 fn group(op: &Sprm) -> u16 {
     (op.opcode >> 10) & 7
 }
+
+#[cfg(test)]
+mod tests {
+    use super::append_character;
+    use crate::{BinaryCharacterVisibility, BinaryFormatting, Sprm};
+
+    #[test]
+    fn relative_visibility_uses_each_inherited_value() {
+        let op = |opcode, value| Sprm { opcode, operand: vec![value] };
+        let mut formatting = BinaryFormatting {
+            paragraph_style: 0,
+            character_style: None,
+            paragraph: vec![],
+            character: vec![],
+        };
+        append_character(&mut formatting.character, &[op(0x083a, 0), op(0x083b, 1), op(0x083c, 1)]);
+        append_character(&mut formatting.character, &[op(0x083a, 0x80), op(0x083b, 0x81), op(0x083c, 0x80)]);
+        assert_eq!(
+            formatting.character_visibility().ok(),
+            Some(BinaryCharacterVisibility {
+                all_caps: Some(false),
+                small_caps: Some(false),
+                hidden: Some(true),
+            }),
+        );
+    }
+}
