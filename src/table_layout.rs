@@ -6,6 +6,11 @@ use crate::float_layout::{
 use crate::page_layout::EMU_PER_TWIP;
 use crate::{BinaryRow, FormatRun, PapxRun, Sprm, WpsDocument, WpsError, WpsFormatError, sprm};
 
+const DEFINE_TABLE: u16 = 0xd608;
+const CELL_RANGE_VERTICAL_ALIGN: u16 = 0xd62c;
+const CELL_VERTICAL_ALIGN_SHIFT: u32 = 7;
+const CELL_VERTICAL_ALIGN_MASK: u16 = 0b11 << CELL_VERTICAL_ALIGN_SHIFT;
+
 /// Stored row height constraint, in twips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowHeight {
@@ -52,7 +57,43 @@ pub struct BinaryRowGeometry {
     pub cells: Vec<BinaryCellGeometry>,
 }
 
+/// Vertical alignment stored in a binary table cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BinaryCellVerticalAlignment {
+    Top = 0,
+    Center = 1,
+    Bottom = 2,
+}
+
 impl BinaryRow {
+    /// Read direct vertical alignment in source-cell order, without named styles.
+    ///
+    /// A cell-range setting after the last table definition overrides TC80.
+    /// An absent or reserved stored value is reported as unknown.
+    #[must_use]
+    pub fn direct_cell_vertical_alignment(
+        &self,
+        cell: usize,
+    ) -> Option<BinaryCellVerticalAlignment> {
+        let flags = self.cells.get(cell)?.flags;
+        for entry in self
+            .properties
+            .modifiers
+            .iter()
+            .rev()
+            .take_while(|entry| entry.opcode != DEFINE_TABLE)
+            .filter(|entry| entry.opcode == CELL_RANGE_VERTICAL_ALIGN)
+        {
+            if let Some((range, value)) = cell_range_alignment(&entry.operand, self.cells.len())
+                && range.contains(&cell)
+            {
+                return Some(value);
+            }
+        }
+        BinaryCellVerticalAlignment::from_flags(flags?)
+    }
+
     /// Interpret the stored row defaults and per-cell width and padding overrides.
     /// The preferred widths coexist with the grid edges in the table structure.
     #[must_use]
@@ -119,6 +160,35 @@ impl BinaryRow {
             cells,
         }
     }
+}
+
+impl BinaryCellVerticalAlignment {
+    fn from_value(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Top),
+            1 => Some(Self::Center),
+            2 => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+
+    fn from_flags(flags: u16) -> Option<Self> {
+        Self::from_value(((flags & CELL_VERTICAL_ALIGN_MASK) >> CELL_VERTICAL_ALIGN_SHIFT) as u8)
+    }
+}
+
+fn cell_range_alignment(
+    operand: &[u8],
+    count: usize,
+) -> Option<(std::ops::Range<usize>, BinaryCellVerticalAlignment)> {
+    let [3, first, limit, value] = operand else {
+        return None;
+    };
+    let range = usize::from(*first)..usize::from(*limit);
+    if range.is_empty() || range.end > count {
+        return None;
+    }
+    Some((range, BinaryCellVerticalAlignment::from_value(*value)?))
 }
 
 impl CellMargins {
@@ -446,6 +516,71 @@ fn column_boundaries(operand: &[u8]) -> Result<Vec<i16>, WpsError> {
 }
 
 impl WpsDocument {
+    pub(crate) fn replace_cell_vertical_alignment(
+        &mut self,
+        cp: u32,
+        cell: usize,
+        alignment: BinaryCellVerticalAlignment,
+    ) -> Result<(), WpsError> {
+        let tables = self.table_structure()?;
+        let row = tables
+            .iter()
+            .flat_map(|table| &table.rows)
+            .find(|row| row.cp.end.checked_sub(1) == Some(cp))
+            .ok_or_else(|| WpsError::Write("CP is not a table row mark".into()))?;
+        let original_flags = row.cells.get(cell).and_then(|cell| cell.flags).ok_or_else(|| {
+            WpsError::Write("cell has no stored binary descriptor".into())
+        })?;
+        self.edit_direct_papx(cp, |document, run, modifiers| {
+            document
+                .table_row_properties(run)?
+                .ok_or_else(|| WpsError::Write("selected PAPX is not a table row".into()))?;
+            if modifiers.iter().any(|entry| matches!(entry.opcode, 0x7621 | 0x5622)) {
+                return Err(WpsError::Write("table cell definitions move within the row".into()));
+            }
+            let mut definitions = modifiers
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.opcode == DEFINE_TABLE);
+            let (index, definition) = definitions
+                .next()
+                .ok_or_else(|| WpsError::Write("missing table cell definition".into()))?;
+            if definitions.next().is_some() {
+                return Err(WpsError::Write("repeated table cell definitions".into()));
+            }
+            let mut operand = definition.operand.clone();
+            let count = operand.get(2).copied().map_or(0, usize::from);
+            if cell >= count || count != row.cells.len() || count > 63 {
+                return Err(WpsError::Write("ambiguous table cell definition count".into()));
+            }
+            for entry in modifiers[index + 1..]
+                .iter()
+                .filter(|entry| entry.opcode == CELL_RANGE_VERTICAL_ALIGN)
+            {
+                let (range, _) = cell_range_alignment(&entry.operand, count)
+                    .ok_or_else(|| WpsError::Write("invalid cell alignment override".into()))?;
+                if range.contains(&cell) {
+                    return Err(WpsError::Write("cell alignment uses a range override".into()));
+                }
+            }
+            // Length word, column count, boundary array, then 20-byte TC80 records.
+            let at = 3 + 2 * (count + 1) + 20 * cell;
+            let descriptor = operand.get_mut(at..at + 20)
+                .ok_or_else(|| WpsError::Write("incomplete binary cell descriptor".into()))?;
+            let flags = u16::from_le_bytes([descriptor[0], descriptor[1]]);
+            if flags != original_flags || BinaryCellVerticalAlignment::from_flags(flags).is_none() {
+                return Err(WpsError::Write("unknown or mismatched cell flags".into()));
+            }
+            let updated = (flags & !CELL_VERTICAL_ALIGN_MASK)
+                | (u16::from(alignment as u8) << CELL_VERTICAL_ALIGN_SHIFT);
+            if updated == flags {
+                return Ok(Vec::new());
+            }
+            descriptor[..2].copy_from_slice(&updated.to_le_bytes());
+            Ok(vec![(index, operand)])
+        })
+    }
+
     pub(crate) fn replace_row_operand(
         &mut self,
         cp: u32,

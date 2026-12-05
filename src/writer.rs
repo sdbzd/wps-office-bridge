@@ -180,6 +180,23 @@ impl BinaryWriter<'_> {
         self.document.replace_row_operand(cp, opcode, operand)
     }
 
+    /// Change the alignment bits of an existing TC80 cell descriptor in place.
+    ///
+    /// Locate the row by its terminating UTF-16 CP and use a zero-based cell
+    /// index in that row. No cell geometry or neighboring flag bits change.
+    ///
+    /// # Errors
+    /// Returns an error when the cell has no unique editable descriptor or
+    /// its alignment is overridden by a cell range.
+    pub fn set_binary_cell_vertical_alignment(
+        &mut self,
+        row_mark_cp: u32,
+        cell: usize,
+        alignment: crate::BinaryCellVerticalAlignment,
+    ) -> Result<(), WpsError> {
+        self.document.replace_cell_vertical_alignment(row_mark_cp, cell, alignment)
+    }
+
     /// Replace the raw binary STSH while retaining its range and style slots.
     ///
     /// Use `document().table_block(1)` to read the original payload. The

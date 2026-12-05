@@ -247,6 +247,11 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   [OOXML 浮动表格定位](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/4175e818-958f-4b4f-b6f7-17003f1721b5) ·
   [MS-DOC 表格属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/b39a6648-501c-4361-8366-4f042f579469)
 
+- 用 `BinaryRow::direct_cell_vertical_alignment` 读取原生单元格直接垂直对齐（顶端、居中、底端）。
+  该接口不计算命名样式。可用 `BinaryWriter::set_binary_cell_vertical_alignment` 修改已有且不被
+  单元格范围覆盖的 TC80 记录；用所在行的结束标记 CP 和从 0 开始的源单元格序号定位。
+  [TCGRF 单元格属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/11bf5b1c-943f-421d-bbf3-39088cd1b8dd)
+
 - 用 `SectionLayout::document_grid` 读取文档网格模式、行距和字符间距。已有二进制网格操作数
   可通过 `BinaryWriter::set_section_grid_mode`、`set_section_grid_line_pitch` 和
   `set_section_grid_character_pitch_delta` 定长写回。Wordcraft 把已有测量结果和生效的
