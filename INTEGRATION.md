@@ -257,6 +257,8 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   并区分缺少覆盖和明确取消。两接口不处理旧式边框、样式优先级或共享边界的冲突。
   [现代行边框结构](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/203adfdf-332c-4f4e-b3d9-3a809d4b275b)
 
+- 用 `WpsDocument::resolve_paragraph_alignment_at` 读取最后生效的段落对齐。区分物理左右、随文字方向的首尾、
+  分散对齐和旧版两端对齐压缩级别。无显式值返回 `None`，不决定绘制时的字符分布。
 - 用 `BinaryFormatting::line_spacing` 读取最后生效的固定行距、最小行距或倍数行距，
   倍数按分母 240 精确保留。无显式值返回 `None`；不计算字体度量、网格吸附或分页。
 - 用 `BinaryFormatting::custom_tab_stops` 读取有符号位置、自定义对齐和前导符，

@@ -3,9 +3,10 @@
 use std::collections::HashSet;
 
 use crate::{
-    BinaryCellStyle, FormatRun, Formatting, PapxRun, Sprm, StyleSheet, WpsDocument, WpsError,
-    WpsFormatError, sprm,
+    BinaryCellStyle, BinaryParagraphAlignment, FormatRun, Formatting, PapxRun, Sprm, StyleSheet,
+    WpsDocument, WpsError, WpsFormatError, sprm,
 };
+use crate::binary_paragraph_alignment::alignment_operand;
 
 /// Stored MS-DOC paragraph and character layers at one UTF-16 position.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,17 @@ impl WpsDocument {
     pub fn resolve_formatting_at(&self, cp: u32) -> Result<BinaryFormatting, WpsError> {
         self.formatting()?.resolve_at(self, cp)
     }
+
+    /// Read the effective stored paragraph alignment without applying text direction or rendering.
+    ///
+    /// # Errors
+    /// Returns an error for malformed formatting, an invalid alignment, or an out-of-range CP.
+    pub fn resolve_paragraph_alignment_at(
+        &self,
+        cp: u32,
+    ) -> Result<Option<BinaryParagraphAlignment>, WpsError> {
+        self.formatting()?.resolve_paragraph_alignment_at(self, cp)
+    }
 }
 
 impl Formatting {
@@ -54,7 +66,7 @@ impl Formatting {
         document: &WpsDocument,
         cp: u32,
     ) -> Result<BinaryFormatting, WpsError> {
-        self.resolve_layers(document, cp, None)
+        self.resolve_layers(document, cp, None, None)
     }
 
     /// Resolve formatting starting with the style of the containing table cell.
@@ -68,7 +80,22 @@ impl Formatting {
         cp: u32,
         cell: &BinaryCellStyle,
     ) -> Result<BinaryFormatting, WpsError> {
-        self.resolve_layers(document, cp, Some(cell))
+        self.resolve_layers(document, cp, Some(cell), None)
+    }
+
+    /// Read paragraph alignment from this snapshot, retaining style, PAPX and
+    /// piece-modifier boundaries when resolving old and new alignment codes.
+    ///
+    /// # Errors
+    /// Returns an error for malformed formatting, an invalid alignment, or an out-of-range CP.
+    pub fn resolve_paragraph_alignment_at(
+        &self,
+        document: &WpsDocument,
+        cp: u32,
+    ) -> Result<Option<BinaryParagraphAlignment>, WpsError> {
+        let mut operand = None;
+        self.resolve_layers(document, cp, None, Some(&mut operand))?;
+        operand.as_ref().map(BinaryParagraphAlignment::decode).transpose()
     }
 
     fn resolve_layers(
@@ -76,6 +103,7 @@ impl Formatting {
         document: &WpsDocument,
         cp: u32,
         cell: Option<&BinaryCellStyle>,
+        mut alignment: Option<&mut Option<Sprm>>,
     ) -> Result<BinaryFormatting, WpsError> {
         if cp >= document.clx.total_chars() {
             return Err(WpsFormatError::Inconsistent("CP outside the piece table".into()).into());
@@ -90,12 +118,16 @@ impl Formatting {
             .transpose()?
             .unwrap_or_default();
         let mut paragraph_direct = sprm::parse(&papx)?;
-        paragraph_direct.extend(
-            document
-                .piece_modifiers(paragraph_cp)?
-                .into_iter()
-                .filter(|op| group(op) == 1),
-        );
+        let paragraph_piece = document.piece_modifiers(paragraph_cp)?;
+        let alignment_requested = alignment.is_some();
+        let direct_alignment = if alignment_requested {
+            alignment_operand(&paragraph_piece)
+                .or_else(|| alignment_operand(&paragraph_direct))
+                .cloned()
+        } else {
+            None
+        };
+        paragraph_direct.extend(paragraph_piece.into_iter().filter(|op| group(op) == 1));
         let mut character_direct = character_run
             .map(|r| sprm::parse(&r.record.chpx))
             .transpose()?
@@ -110,14 +142,25 @@ impl Formatting {
             .or_else(|| paragraph_run.map(|r| r.record.istd))
             .unwrap_or(0);
         let character_style = selected_style(&character_direct, 0x4a30);
+        let mut record_alignment = |candidate: Option<&Sprm>| {
+            if let (Some(target), Some(candidate)) = (alignment.as_deref_mut(), candidate) {
+                *target = Some(candidate.clone());
+            }
+        };
         let mut paragraph = Vec::new();
         let mut character = Vec::new();
         if let Some(cell) = cell {
+            if alignment_requested {
+                record_alignment(alignment_operand(&cell.paragraph));
+            }
             paragraph.extend_from_slice(&cell.paragraph);
             append_character(&mut character, &cell.character);
         }
         if let Some(sheet) = &self.styles {
             for style in layers(sheet, paragraph_style)? {
+                if alignment_requested {
+                    record_alignment(alignment_operand(&style.grupe));
+                }
                 paragraph.extend(style.grupe.iter().filter(|op| group(op) == 1).cloned());
                 append_character(&mut character, &style.grupe);
             }
@@ -132,6 +175,9 @@ impl Formatting {
                 .into_iter()
                 .filter(|op| group(op) == 1 && op.opcode != 0x4600),
         );
+        if let (Some(target), Some(direct)) = (alignment, direct_alignment) {
+            *target = Some(direct);
+        }
         append_character(&mut character, &character_direct);
         Ok(BinaryFormatting {
             paragraph_style,
