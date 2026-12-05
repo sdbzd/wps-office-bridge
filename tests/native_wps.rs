@@ -1528,3 +1528,17 @@ fn native_textboxes_keep_main_and_header_shape_ids_and_cp_ranges() {
         assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
     }
 }
+
+#[test]
+#[ignore = "requires futian-01.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_page_direction_can_be_unspecified() {
+    let dir = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let bytes = fs::read(Path::new(&dir).join("futian-01.wps")).unwrap();
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("expected native WPS");
+    };
+    let sections = source.document().read_binary_page_sections().unwrap();
+    assert_eq!(sections[0].text_flow, None);
+    assert_eq!(sections[0].setup.text_direction, None);
+    assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+}

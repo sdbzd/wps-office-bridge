@@ -112,7 +112,9 @@ pub struct PageSection {
     pub right_to_left: bool,
     pub page_number_start: Option<i64>,
     pub page_number_format: Option<String>,
-    /// Stored section text direction, such as tbRl.
+    /// Explicit section text direction. OOXML retains its lexical value.
+    /// Binary horizontal flow is `lrTb`; other MSOTXFL codes are exposed as
+    /// `msotxfl:0xNNNN` without flattening them to the same orientation.
     pub text_direction: Option<String>,
 }
 
@@ -695,9 +697,10 @@ fn binary_section(
                 .unwrap_or_else(|| i64::from(word(0x501c).unwrap_or(0))),
         );
     }
+    let text_flow = word(0x5033);
     Ok(BinaryPageSection {
         cp: section.cp.clone(),
-        text_flow: word(0x5033),
+        text_flow,
         setup: PageSection {
             xml_range: 0..0,
             start,
@@ -722,12 +725,26 @@ fn binary_section(
                 .stored_page_number_code()
                 .and_then(crate::binary_list_labels::formatted_code)
                 .map(str::to_owned),
-            text_direction: None,
+            text_direction: text_flow.map(|code| match code {
+                0 | 4 => "lrTb".to_owned(),
+                other => format!("msotxfl:{other:#06x}"),
+            }),
         },
     })
 }
 
 impl PageSection {
+    // The measured page planner advances down horizontal columns; geometry
+    // alone does not authorize interpreting rotated or vertical glyph flows.
+    fn require_horizontal_flow(&self) -> Result<(), WpsError> {
+        match self.text_direction.as_deref() {
+            None | Some("lrTb" | "tb") => Ok(()),
+            Some(direction) => Err(WpsError::Unsupported(format!(
+                "page pagination does not support section text direction {direction}"
+            ))),
+        }
+    }
+
     fn body_rectangle(&self, odd: bool) -> Result<EmuRect, WpsError> {
         let margins = self.margins;
         let mirror = self.mirrored_margins && !odd;
@@ -831,6 +848,7 @@ fn paginate_paragraphs(
 ) -> Result<Vec<PlannedPage>, WpsError> {
     let mut cursor = FlowCursor::default();
     for (index, section) in sections.iter().enumerate() {
+        section.setup.require_horizontal_flow()?;
         let continued = balance
             && index > 0
             && cursor.start_balanced_section(index, &sections[index - 1], section)?;
@@ -1153,6 +1171,7 @@ impl<'a> FlowCursor<'a> {
         setup: &PageSection,
         previous: Option<&PageSection>,
     ) -> Result<(), WpsError> {
+        setup.require_horizontal_flow()?;
         if self.pages.is_empty() {
             self.next_number = setup.page_number_start.unwrap_or(1);
             return self.page(index, setup);
@@ -1173,7 +1192,7 @@ impl<'a> FlowCursor<'a> {
         if self.continuous_bands
             && setup.start == SectionStart::Continuous
             && same_page
-            && previous.is_some_and(|previous| previous.text_direction == setup.text_direction)
+            && previous.is_some()
             && self.page_body == Some(setup.body_rectangle(odd)?)
             && self.start_continuous_band(setup, next_columns)
         {

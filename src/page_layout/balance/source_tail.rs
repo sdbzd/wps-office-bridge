@@ -59,6 +59,7 @@ pub fn balance_source_column_tail(
     paragraphs: &[ColumnTailParagraph],
     measure: impl FnMut(usize, Range<u32>, i64) -> Result<ColumnTailLine, WpsError>,
 ) -> Result<Option<BalancedSourceTail>, WpsError> {
+    setup.require_horizontal_flow()?;
     let columns = setup.column_rectangles(odd_page)?;
     if top < columns[0].top || top > columns[0].bottom {
         return Err(invalid("invalid source column tail geometry"));

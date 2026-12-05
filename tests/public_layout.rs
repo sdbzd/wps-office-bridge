@@ -340,3 +340,17 @@ fn public_legacy_header_textbox_retains_shape_id_and_body() {
     ]);
     assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
 }
+
+#[test]
+#[ignore = "requires pinned WithArtShapes.doc in WPSIO_COMPLEX_SAMPLES"]
+fn public_legacy_page_explicitly_stores_horizontal_flow() {
+    let dir = env::var_os("WPSIO_COMPLEX_SAMPLES").expect("set WPSIO_COMPLEX_SAMPLES");
+    let bytes = fs::read(Path::new(&dir).join("WithArtShapes.doc")).unwrap();
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("expected binary DOC");
+    };
+    let sections = source.document().read_binary_page_sections().unwrap();
+    assert_eq!(sections[0].text_flow, Some(0));
+    assert_eq!(sections[0].setup.text_direction.as_deref(), Some("lrTb"));
+    assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+}

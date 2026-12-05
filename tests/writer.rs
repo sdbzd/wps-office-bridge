@@ -3322,3 +3322,64 @@ fn document_without_textbox_stories_has_no_textboxes() {
     };
     assert!(writer.document().read_binary_textboxes().unwrap().is_empty());
 }
+
+#[test]
+fn binary_section_direction_is_preserved_and_not_paginated_as_horizontal() {
+    use wpsio::page_layout::{
+        MeasuredBlockSection, MeasuredSection, SectionStart, paginate,
+        paginate_balanced_columns, paginate_blocks,
+    };
+    use wpsio::WpsError;
+
+    let base = fixture(cfb::Version::V3);
+    let WriterSource::Binary(original) = WriterSource::from_bytes(&base).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    let base_sections = original.document().read_binary_page_sections().unwrap();
+    let horizontal = &base_sections[0].setup;
+
+    for (raw, expected) in [
+        (1_u16, "msotxfl:0x0001"),
+        (0, "lrTb"),
+        (4, "lrTb"),
+        (2, "msotxfl:0x0002"),
+        (3, "msotxfl:0x0003"),
+        (5, "msotxfl:0x0005"),
+        (0xf123, "msotxfl:0xf123"),
+    ] {
+        let mut container = Container::from_bytes(&base).unwrap();
+        let mut word = container.require("WordDocument").unwrap().to_vec();
+        u16_at(&mut word, 0xa00, 15);
+        word[0xa0a..0xa0d].copy_from_slice(&[9, 0x30, 0]); // continuous
+        word[0xa0d..0xa0f].copy_from_slice(&[0x33, 0x50]);
+        word[0xa0f..0xa11].copy_from_slice(&raw.to_le_bytes());
+        container.set("WordDocument", word);
+        let bytes = container.to_bytes().unwrap();
+        let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+            panic!("expected binary Writer");
+        };
+        let sections = source.document().read_binary_page_sections().unwrap();
+        let section = &sections[0];
+        assert_eq!(section.text_flow, Some(raw));
+        assert_eq!(section.setup.start, SectionStart::Continuous);
+        assert!(!section.setup.column_rectangles(true).unwrap().is_empty());
+        let measured = [
+            MeasuredSection { setup: horizontal, paragraphs: &[] },
+            MeasuredSection { setup: &section.setup, paragraphs: &[] },
+        ];
+        let blocks = [
+            MeasuredBlockSection { setup: horizontal, blocks: &[] },
+            MeasuredBlockSection { setup: &section.setup, blocks: &[] },
+        ];
+        if matches!(raw, 0 | 4) {
+            assert_eq!(paginate(&measured).unwrap().len(), 1);
+            assert_eq!(paginate_blocks(&blocks).unwrap().pages.len(), 1);
+        } else {
+            assert!(matches!(paginate(&measured), Err(WpsError::Unsupported(_))));
+            assert!(matches!(paginate_balanced_columns(&measured), Err(WpsError::Unsupported(_))));
+            assert!(matches!(paginate_blocks(&blocks), Err(WpsError::Unsupported(_))));
+        }
+        assert_eq!(section.setup.text_direction.as_deref(), Some(expected));
+        assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+    }
+}

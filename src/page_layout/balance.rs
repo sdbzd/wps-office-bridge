@@ -56,6 +56,7 @@ pub fn balance_column_tail(
 ) -> Result<Option<BalancedColumnTail>, WpsError> {
     use super::invalid;
 
+    setup.require_horizontal_flow()?;
     let columns = setup.column_rectangles(odd_page)?;
     if measurements.len() != columns.len() || top < columns[0].top || top > columns[0].bottom {
         return Err(invalid("invalid measured column tail geometry"));
@@ -242,9 +243,7 @@ impl FlowCursor<'_> {
             return Ok(false);
         }
         let odd = !self.pages.len().is_multiple_of(2);
-        if page_body(previous.setup, odd)? != page_body(next.setup, odd)?
-            || previous.setup.text_direction != next.setup.text_direction
-        {
+        if page_body(previous.setup, odd)? != page_body(next.setup, odd)? {
             return Ok(false);
         }
         let frame = self.frame();
