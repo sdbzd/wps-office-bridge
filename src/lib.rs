@@ -148,6 +148,8 @@ pub use binary_line_spacing::BinaryLineSpacing;
 mod binary_tabs;
 pub use binary_tabs::{BinaryTabAlignment, BinaryTabLeader, BinaryTabStop};
 pub use binary_list_labels::{BinaryListCounter, BinaryListLabel};
+mod binary_highlight;
+pub use binary_highlight::BinaryHighlight;
 pub use binary_numbering::{BinaryListLevel, BinaryListSelection, BinaryNumbering};
 pub use header_footer::{HeaderFooterSlot, SectionHeaders};
 pub use ooxml_headers::OoxmlHeaderFooter;
