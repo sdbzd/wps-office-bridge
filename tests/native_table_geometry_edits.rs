@@ -349,3 +349,76 @@ fn native_modern_table_borders_distinguish_color_and_explicit_no_border() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
     }
 }
+
+#[test]
+#[ignore = "requires yantai-03.wps and yantai-04.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_desktop_comparison_inputs_are_controlled() {
+    use std::io::Write as _;
+
+    let directory = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let directory = Path::new(&directory);
+    let table_bytes = fs::read(directory.join("yantai-04.wps")).unwrap();
+    let mut writer = binary(&table_bytes);
+    let table_noop = writer.to_bytes().unwrap().into_owned();
+    assert_eq!(table_noop, table_bytes);
+    let original_tables = writer.document().table_structure().unwrap();
+    let row = &original_tables[0].rows[0];
+    let cp = row.cp.end - 1;
+    let mut expected = row.geometry();
+    assert!(expected.cells.iter().all(|cell| cell.margins.left == 108));
+    for cell in &mut expected.cells {
+        cell.margins.left = 216;
+    }
+    // Double one stored margin to make the difference visible in WPS. This
+    // changes the first row's existing external left-padding operand only.
+    writer
+        .replace_table_row_operand(cp, 0xd634, &[6, 0, 1, 2, 3, 216, 0])
+        .unwrap();
+    let changed = writer.to_bytes().unwrap().into_owned();
+    let differences = byte_diffs(&table_bytes, &changed);
+    assert_eq!(differences.len(), 1);
+    assert_in_stream(&table_bytes, "Data", &differences);
+    let mut reopened = binary(&changed);
+    let changed_tables = reopened.document().table_structure().unwrap();
+    assert_eq!(changed_tables[0].rows[0].geometry(), expected);
+    assert_eq!(
+        changed_tables[0].rows[0].properties.floating_position(),
+        row.properties.floating_position()
+    );
+    assert_eq!(changed_tables[0].rows[0].cells, row.cells);
+    assert_eq!(&changed_tables[0].rows[1..], &original_tables[0].rows[1..]);
+    assert_eq!(&changed_tables[1..], &original_tables[1..]);
+    reopened
+        .replace_table_row_operand(cp, 0xd634, &[6, 0, 1, 2, 3, 108, 0])
+        .unwrap();
+    assert_eq!(reopened.to_bytes().unwrap().as_ref(), table_bytes);
+
+    let footer_bytes = fs::read(directory.join("yantai-03.wps")).unwrap();
+    let footer_noop = binary(&footer_bytes).to_bytes().unwrap().into_owned();
+    assert_eq!(footer_noop, footer_bytes);
+
+    // Running the regression in CI never writes comparison files. The manual
+    // run may request a new local directory; never replace an existing folder.
+    if let Some(output) = env::var_os("WPSIO_VISUAL_CASES_OUT") {
+        let output = Path::new(&output);
+        fs::create_dir(output).expect("comparison output must be a new directory");
+        for (name, bytes) in [
+            ("table-original.wps", table_bytes.as_slice()),
+            ("table-bridge-noop.wps", table_noop.as_slice()),
+            ("table-bridge-left-padding-216.wps", changed.as_slice()),
+            ("footer-original.wps", footer_bytes.as_slice()),
+            ("footer-bridge-noop.wps", footer_noop.as_slice()),
+        ] {
+            fs::File::create_new(output.join(name)).unwrap().write_all(bytes).unwrap();
+        }
+        fs::File::create_new(output.join("case.txt")).unwrap()
+            .write_all(format!(
+                "Source: yantai-04.wps and yantai-03.wps from tests/native_wps_samples.tsv\n\
+                 Target: table 1, row 1, marker CP {cp}, left padding 108 -> 216 twips\n\
+                 Bridge changed Data stream image byte offset {} only\n\
+                 Footer case: no changes; use as a rendering comparison control\n\
+                 Windows WPS Desktop acceptance: not run by this test\n",
+                differences[0],
+            ).as_bytes()).unwrap();
+    }
+}
