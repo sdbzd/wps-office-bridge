@@ -4,6 +4,11 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '17 3 * * 3'
+  pull_request:
+    paths:
+      - '.github/workflows/writer-samples.yml'
+      - 'scripts/prepare_writer_samples.py'
+      - 'tests/*_samples.tsv'
   push:
     branches: [main]
     paths:
