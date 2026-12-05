@@ -1542,3 +1542,27 @@ fn native_page_direction_can_be_unspecified() {
     assert_eq!(sections[0].setup.text_direction, None);
     assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
 }
+
+#[test]
+#[ignore = "requires the pinned Jiangsu University WPS thesis template"]
+fn native_ujs_locates_eight_embedded_equations_without_opening_them() {
+    let dir = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let bytes = fs::read(Path::new(&dir).join("ujs-paper.wps")).unwrap();
+    let WriterSource::Binary(writer) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("not a binary Writer document");
+    };
+    let equations = writer.read_binary_equation_references().unwrap();
+    assert_eq!(
+        equations.iter().map(|x| x.separator_cp).collect::<Vec<_>>(),
+        [15_848, 15_943, 16_720, 16_762, 17_432, 17_469, 17_497, 17_537]
+    );
+    assert_eq!(
+        equations.iter().map(|x| x.storage_id).collect::<Vec<_>>(),
+        (1_234_567_890..=1_234_567_897).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        equations.iter().map(|x| x.native_stream_len).collect::<Vec<_>>(),
+        [404, 347, 375, 416, 551, 926, 532, 776]
+    );
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), bytes);
+}

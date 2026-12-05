@@ -64,6 +64,21 @@ impl BinaryWriter<'_> {
         &self.document
     }
 
+    /// Locate Equation Editor objects referenced by main-story EMBED fields.
+    ///
+    /// Reads field references and original OLE directory metadata only. It
+    /// does not activate the object, decode the equation, or select a rendering.
+    /// Other object types, subdocuments, linked objects, and old nonstandard
+    /// field tables are not supported by this accessor.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable container, field, or formatting metadata.
+    pub fn read_binary_equation_references(
+        &self,
+    ) -> Result<Vec<crate::BinaryEquationReference>, WpsError> {
+        crate::binary_equations::references(self.original, &self.document)
+    }
+
     /// Edit an existing native drop cap at its paragraph-mark UTF-16 position.
     ///
     /// Updates the stored position, line count and any changed text distances

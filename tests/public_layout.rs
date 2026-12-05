@@ -431,3 +431,17 @@ fn public_wps_templates_keep_red_rule_group_strokes_and_footer_selection() {
         assert_eq!(writer.to_bytes().unwrap(), bytes, "{name}");
     }
 }
+
+#[test]
+#[ignore = "requires public documents with non-equation OLE objects"]
+fn ordinary_object_pool_entries_are_not_equations() {
+    let dir = env::var_os("WPSIO_COMPLEX_SAMPLES").expect("set WPSIO_COMPLEX_SAMPLES");
+    for name in ["FloatingPictures.doc", "testWPSAttachment.doc"] {
+        let bytes = fs::read(Path::new(&dir).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&bytes).unwrap() else {
+            panic!("{name}: not a binary document");
+        };
+        assert!(writer.read_binary_equation_references().unwrap().is_empty(), "{name}");
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), bytes, "{name}");
+    }
+}

@@ -102,6 +102,8 @@ mod header_footer;
 mod ooxml_headers;
 mod binary_headers;
 mod binary_comments;
+mod binary_equations;
+pub use binary_equations::BinaryEquationReference;
 pub use binary_comments::BinaryComment;
 mod binary_textboxes;
 pub use binary_textboxes::{BinaryTextbox, BinaryTextboxStory};

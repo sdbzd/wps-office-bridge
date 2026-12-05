@@ -94,7 +94,7 @@ OLE2 二进制 `.wps/.wpt`；单独标注的 OOXML 项不能替原生格式背�
 | OBJ-03 | 四周/紧密/穿越/上下环绕 | 部分 | 缺 | 部分 | 待验 | 已知模式和轮廓可规划；复杂组合桌面对照待补 | CI `tests/text_layout.rs::binary_float_collisions_relocate_contours_and_remeasure_wrapped_text`; 样本 `tests/public_layout.rs::public_writer_layout` |
 | OBJ-04 | 组合图形：嵌套、旋转、翻转 | 部分 | 缺 | 部分 | 待验 | 坐标变换和已知轮廓可读/布局；组合属性写回未完成 | 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
 | OBJ-05 | 文本框、组合内文本框和水印 | 部分 | 缺 | 部分 | 待验 | 实测原生正文及页眉文本框的形状编号和文字区间；组合编辑、水印语义及视觉仍待核 | CI `tests/writer.rs::document_without_textbox_stories_has_no_textboxes`; 样本 `tests/native_wps.rs::native_textboxes_keep_main_and_header_shape_ids_and_cp_ranges`; 样本 `tests/public_layout.rs::public_legacy_header_textbox_retains_shape_id_and_body` |
-| OBJ-06 | 艺术字、公式、图表 | 待核 | 缺 | 待核 | 待验 | 原生读取仍待核；OOXML VML 艺术字查 XML-05，不能视为原生、公式或图表支持 | — |
+| OBJ-06 | 艺术字、公式、图表 | 部分 | 缺 | 待核 | 待验 | 原生正文内嵌的旧式公式已验定位；不解析公式、不启动嵌入组件，原生艺术字和图表未验；OOXML VML 艺术字见 XML-05 | 样本 `tests/native_wps.rs::native_ujs_locates_eight_embedded_equations_without_opening_them`; 样本 `tests/public_layout.rs::ordinary_object_pool_entries_are_not_equations` |
 | OBJ-07 | 嵌入对象和原生对象关系 | 部分 | 缺 | 不适用 | 待验 | 可保留嵌套流；不可据此承诺修改对象内容 | CI `tests/writer.rs::nested_stream_edits_are_exact_and_failures_leave_the_image_unchanged` |
 
 ## 脚注、引用与审阅
