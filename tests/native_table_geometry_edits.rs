@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::{env, fs, path::Path};
-use wpsio::{CellMargins, PreferredWidth, WriterSource};
+use wpsio::{BinaryWriter, CellMargins, PreferredWidth, WriterSource, container::locate_stream};
 
 #[test]
 #[ignore = "requires hbut-01.wps and yantai-04.wps in WPSIO_NATIVE_SAMPLES"]
@@ -94,4 +94,129 @@ fn native_direct_table_geometry_edits_touch_only_target_bytes() {
             .iter()
             .all(|cell| cell.margins.left == 109 && cell.margins.right == 108)
     );
+}
+
+#[test]
+#[ignore = "requires yantai-04.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_text_and_external_table_edits_compose_and_revert_byte_exactly() {
+    let directory = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let original = fs::read(Path::new(&directory).join("yantai-04.wps")).unwrap();
+    let mut text_first = binary(&original);
+    let mut padding_first = binary(&original);
+    let tables = text_first.document().table_structure().unwrap();
+    let row = &tables[0].rows[0];
+    let row_cp = row.cp.end - 1;
+    let original_glyph = '基';
+    let replacement_glyph = '测';
+    assert!(text_first.document().text.starts_with(original_glyph));
+    assert!(
+        row.geometry()
+            .cells
+            .iter()
+            .all(|cell| cell.margins.left == 108)
+    );
+
+    text_first.replace_text_range(0..1, "测").unwrap();
+    let text_only = text_first.to_bytes().unwrap().into_owned();
+    padding_first
+        .replace_table_row_operand(row_cp, 0xd634, &[6, 0, 1, 2, 3, 109, 0])
+        .unwrap();
+    let padding_only = padding_first.to_bytes().unwrap().into_owned();
+
+    // A rejected edit must leave both the file image and parsed state intact.
+    assert!(
+        text_first
+            .replace_table_row_operand(row_cp, 0xd634, &[6, 0, 1, 2, 2, 109, 0])
+            .is_err()
+    );
+    assert!(padding_first.replace_text_range(0..1, "\r").is_err());
+    assert_eq!(text_first.to_bytes().unwrap().as_ref(), text_only);
+    assert_eq!(padding_first.to_bytes().unwrap().as_ref(), padding_only);
+
+    text_first
+        .replace_table_row_operand(row_cp, 0xd634, &[6, 0, 1, 2, 3, 109, 0])
+        .unwrap();
+    padding_first.replace_text_range(0..1, "测").unwrap();
+    let both = text_first.to_bytes().unwrap();
+    assert_eq!(padding_first.to_bytes().unwrap(), both);
+
+    // Prove that edits affect only their own physical CFB stream bytes.
+    let text_changes = byte_diffs(&original, &text_only);
+    let padding_changes = byte_diffs(&original, &padding_only);
+    assert_eq!(text_changes.len(), 2);
+    assert_in_stream(&original, "WordDocument", &text_changes);
+    assert_eq!(padding_changes.len(), 1);
+    assert_in_stream(&original, "Data", &padding_changes);
+    let mut expected = text_only.clone();
+    for &offset in &padding_changes {
+        expected[offset] = padding_only[offset];
+    }
+    assert_eq!(byte_diffs(&expected, &both), Vec::<usize>::new());
+
+    let mut undo_text_first = binary(&both);
+    let mut undo_padding_first = binary(&both);
+    let original_text = binary(&original).document().text.clone();
+    let mut expected_text = String::from(replacement_glyph);
+    expected_text.push_str(original_text.strip_prefix(original_glyph).unwrap());
+    assert_eq!(undo_text_first.document().text, expected_text);
+    let mut expected_geometry = row.geometry();
+    for cell in &mut expected_geometry.cells {
+        cell.margins.left = 109;
+    }
+    let changed = undo_text_first.document().table_structure().unwrap();
+    assert_eq!(changed[0].rows[0].geometry(), expected_geometry);
+    assert_eq!(changed[0].rows[0].cells, row.cells);
+    assert_eq!(&changed[0].rows[1..], &tables[0].rows[1..]);
+    assert_eq!(&changed[1..], &tables[1..]);
+
+    undo_text_first.replace_text_range(0..1, "基").unwrap();
+    assert_eq!(undo_text_first.to_bytes().unwrap().as_ref(), padding_only);
+    undo_text_first
+        .replace_table_row_operand(row_cp, 0xd634, &[6, 0, 1, 2, 3, 108, 0])
+        .unwrap();
+    assert_eq!(undo_text_first.to_bytes().unwrap().as_ref(), original);
+
+    undo_padding_first
+        .replace_table_row_operand(row_cp, 0xd634, &[6, 0, 1, 2, 3, 108, 0])
+        .unwrap();
+    assert_eq!(undo_padding_first.to_bytes().unwrap().as_ref(), text_only);
+    undo_padding_first.replace_text_range(0..1, "基").unwrap();
+    assert_eq!(undo_padding_first.to_bytes().unwrap().as_ref(), original);
+}
+
+fn binary(bytes: &[u8]) -> Box<BinaryWriter<'_>> {
+    let WriterSource::Binary(writer) = WriterSource::from_bytes(bytes).unwrap() else {
+        panic!("not a binary WPS file");
+    };
+    writer
+}
+
+fn byte_diffs(original: &[u8], edited: &[u8]) -> Vec<usize> {
+    assert_eq!(original.len(), edited.len());
+    original
+        .iter()
+        .zip(edited)
+        .enumerate()
+        .filter_map(|(offset, (old, new))| (old != new).then_some(offset))
+        .collect()
+}
+
+// locate_stream returns sector starts, not individual byte positions.
+fn assert_in_stream(image: &[u8], name: &str, changes: &[usize]) {
+    let mut file = cfb::CompoundFile::open(std::io::Cursor::new(image)).unwrap();
+    let stream_len = usize::try_from(file.open_stream(name).unwrap().len()).unwrap();
+    let mini_cutoff = u32::from_le_bytes(image[56..60].try_into().unwrap()) as usize;
+    let shift_at = if stream_len < mini_cutoff { 32 } else { 30 };
+    let shift = u16::from_le_bytes(image[shift_at..shift_at + 2].try_into().unwrap());
+    let sector_size = 1_usize << shift;
+    let sectors = locate_stream(image, name).unwrap();
+    for &offset in changes {
+        assert!(
+            sectors.iter().enumerate().any(|(index, &start)| {
+                let size = stream_len.saturating_sub(index * sector_size).min(sector_size);
+                (start..start + size).contains(&offset)
+            }),
+            "byte {offset} lies outside {name}"
+        );
+    }
 }
