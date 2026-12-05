@@ -1090,3 +1090,40 @@ fn native_character_hanging_indents_remain_negative() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
     }
 }
+
+#[test]
+#[ignore = "requires ujs-paper.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_distributed_alignment_overrides_legacy_compression() {
+    use wpsio::BinaryParagraphAlignment::{Distributed, LegacyJustifiedMedium};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let input = fs::read(Path::new(&root).join("ujs-paper.wps")).unwrap();
+    let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+        panic!("expected native WPS");
+    };
+    let doc = writer.document();
+    assert_eq!(
+        doc.resolve_paragraph_alignment_at(17407).unwrap(),
+        Some(Distributed),
+    );
+
+    // The raw PAPX group has the same byte for both operands, and WPS
+    // placed the older 0x2403 after the newer 0x2461.
+    let formatting = doc.formatting().unwrap();
+    let run = formatting
+        .paragraphs
+        .iter()
+        .find(|r| r.cp.contains(&17407))
+        .unwrap();
+    let papx = wpsio::sprm::parse(&doc.paragraph_properties(&run.record).unwrap()).unwrap();
+    let [.., logical, legacy] = papx.as_slice() else {
+        panic!("expected paired alignment properties");
+    };
+    assert_eq!((logical.opcode, logical.operand.as_slice()), (0x2461, &[4][..]));
+    assert_eq!((legacy.opcode, legacy.operand.as_slice()), (0x2403, &[4][..]));
+    assert_eq!(
+        wpsio::BinaryParagraphAlignment::from_property_group(std::slice::from_ref(legacy)).unwrap(),
+        Some(LegacyJustifiedMedium),
+    );
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+}
