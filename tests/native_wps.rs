@@ -1127,3 +1127,38 @@ fn native_distributed_alignment_overrides_legacy_compression() {
     );
     assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
 }
+
+#[test]
+#[ignore = "requires futian-05.wps, yuexiu-05.wps and futian-01.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_paragraph_shading_keeps_automatic_white_and_absence_distinct() {
+    use wpsio::{BinaryColorRef, BinaryParagraphShading::Modern, BinaryShading, ParaAttr};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for (name, cp, background) in [
+        ("futian-05.wps", 49, Some(BinaryColorRef::Rgb([255; 3]))),
+        ("yuexiu-05.wps", 28, Some(BinaryColorRef::Automatic)),
+        ("futian-01.wps", 0, None),
+    ] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let format = writer.document().resolve_formatting_at(cp).unwrap();
+        let expected = background.map(|background| BinaryShading {
+            foreground: BinaryColorRef::Automatic,
+            background,
+            pattern: 0,
+        });
+        assert_eq!(
+            format.paragraph_shading().unwrap(),
+            expected.map(Modern),
+            "{name} at UTF-16 CP {cp}",
+        );
+        let parsed_modern = format.paragraph.iter().find_map(|op| match op.paragraph_attribute() {
+            Some(ParaAttr::ModernShading(shading)) => Some(shading),
+            _ => None,
+        });
+        assert_eq!(parsed_modern, expected, "{name}: low-level decode");
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}

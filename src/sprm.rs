@@ -235,8 +235,11 @@ impl Sprm {
             0x442B => Some(ParaAttr::FrameHeight(i16::from_le_bytes([first, self.operand.get(1).copied().unwrap_or(0)]) as i32)),
             // `sprmPDcs` — `0x442C`, 2 bytes: the drop cap sink.
             0x442C => Some(ParaAttr::DropCapRows(i16::from_le_bytes([first, self.operand.get(1).copied().unwrap_or(0)]) as i32)),
-            // `sprmPShd` — `0x442D` / `0xC64D`, 2 bytes: paragraph shading.
-            0x442D | 0xC64D => Some(ParaAttr::Shading(u16_at(0))),
+            // Legacy Shd80 and modern SHDOperand have different widths and color encodings.
+            0x442D | 0xC64D => match crate::binary_paragraph_shading::decode_shading(self).ok()? {
+                crate::BinaryParagraphShading::Legacy(packed) => Some(ParaAttr::Shading(packed)),
+                crate::BinaryParagraphShading::Modern(shading) => Some(ParaAttr::ModernShading(shading)),
+            },
             // `sprmPDyaFromText` — `0x842E`, 2 bytes: the frame's text distance.
             0x842E => Some(ParaAttr::FrameDistanceTop(i16::from_le_bytes([first, self.operand.get(1).copied().unwrap_or(0)]) as i32)),
             // `sprmPDxaFromText` — `0x842F`, 2 bytes.
@@ -647,8 +650,10 @@ pub enum ParaAttr {
     FrameHeight(i32),
     /// The drop cap's sunk rows (`sprmPDcs`).
     DropCapRows(i32),
-    /// Paragraph shading, as the `SHD` operand (`sprmPShd`).
+    /// Packed legacy paragraph shading (`sprmPShd80`).
     Shading(u16),
+    /// Modern paragraph shading with full colors and pattern (`sprmPShd`).
+    ModernShading(crate::BinaryShading),
     /// The frame's distance from the text, in twips (`sprmPDyaFromText`).
     FrameDistanceTop(i32),
     /// The frame's distance from the text, in twips (`sprmPDxaFromText`).

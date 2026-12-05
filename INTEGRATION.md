@@ -257,6 +257,9 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   并区分缺少覆盖和明确取消。两接口不处理旧式边框、样式优先级或共享边界的冲突。
   [现代行边框结构](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/203adfdf-332c-4f4e-b3d9-3a809d4b275b)
 
+- 用 `BinaryFormatting::paragraph_shading` 读取生效的段落底纹。现代记录保留自动色、明确 RGB、图案编号；
+  旧记录保留打包值。无记录不同于图案清除或明确白色，不据此推定最终绘制。
+  [现代底纹操作数](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/d50c378a-2b85-425f-83a2-0676b946584e)
 - 用 `WpsDocument::resolve_paragraph_alignment_at` 读取最后生效的段落对齐。区分物理左右、随文字方向的首尾、
   分散对齐和旧版两端对齐压缩级别。无显式值返回 `None`，不决定绘制时的字符分布。
 - 用 `BinaryFormatting::line_spacing` 读取最后生效的固定行距、最小行距或倍数行距，
