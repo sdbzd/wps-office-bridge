@@ -46,6 +46,18 @@ def matches(path, expected):
         return file_digest(file, "sha256").hexdigest() == expected
 
 
+def download(command, url, runner=subprocess.run):
+    # Some source servers reject the runner's first EC group. Retry this TLS
+    # negotiation error only, with certificate and hostname verification intact.
+    variants = ([], ["--curves", "P-256:X25519:P-384"],
+                ["--tlsv1.2", "--tls-max", "1.2", "--curves", "P-256:P-384"])
+    for extra in variants:
+        result = runner(command + extra + ["--", url], capture_output=True, text=True)
+        if result.returncode != 35 or "bad ecpoint" not in result.stderr.lower():
+            return result
+    return result
+
+
 def prepare(sample, output, verify_only):
     name, expected, url, referer = sample
     destination = output / name
@@ -58,13 +70,13 @@ def prepare(sample, output, verify_only):
             staged = Path(temp) / name
             command = [
                 "curl", "--fail", "--silent", "--show-error", "--location",
-                "--proto", "=https", "--proto-redir", "=https", "--retry", "1",
-                "--retry-max-time", "35", "--connect-timeout", "8", "--max-time", "25",
+                "--proto", "=https", "--proto-redir", "=https", "--retry", "2",
+                "--retry-max-time", "60", "--connect-timeout", "8", "--max-time", "25",
                 "--max-filesize", "33554432", "--output", str(staged),
             ]
             if referer:
                 command.extend(["--referer", referer])
-            result = subprocess.run(command + ["--", url], capture_output=True, text=True)
+            result = download(command, url)
             if result.returncode:
                 return name, f"download failed ({result.stderr.strip() or result.returncode})"
             if not matches(staged, expected):
