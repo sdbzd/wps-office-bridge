@@ -54,16 +54,10 @@ impl Sprm {
                 let half = u16::from_le_bytes([self.operand.first().copied().unwrap_or(0), self.operand.get(1).copied().unwrap_or(0)]);
                 Some(CharAttr::FontSize(half as f32 / 2.0))
             }
-            SPRM_CF_CV => {
-                const PALETTE: [u32; 16] = [
-                    0x000000, 0xff0000, 0xffff00, 0x00ff00,
-                    0xff00ff, 0x0000ff, 0x00ffff, 0xffffff,
-                    0x800000, 0x808000, 0x008000, 0x800080,
-                    0x000080, 0x008080, 0x808080, 0xc0c0c0,
-                ];
-                let index = self.operand.first()?.checked_sub(1)? as usize;
-                win32::Color::from_win32(*PALETTE.get(index)?).map(CharAttr::Color)
-            }
+            SPRM_CF_CV => indexed_color(*self.operand.first()?).map(CharAttr::Color),
+            crate::binary_highlight::HIGHLIGHT => crate::binary_highlight::decode_highlight(&self.operand)
+                .ok()
+                .map(CharAttr::Highlight),
             SPRM_CCV => {
                 let bytes = self.operand.first_chunk::<4>()?;
                 win32::Color::from_win32(u32::from_le_bytes(*bytes)).map(CharAttr::Color)
@@ -520,6 +514,8 @@ pub enum CharAttr {
     FontSize(f32),
     /// Colour, RGB.
     Color(win32::Color),
+    /// Stored highlight color or explicit clearing of highlighting.
+    Highlight(crate::BinaryHighlight),
     /// Superscript or subscript.
     VertAlign(VertAlign),
     /// All capitals.
@@ -785,6 +781,17 @@ pub struct TableBorder {
 }
 
 /// Turning a Win32 `COLORREF` into RGB.
+// [MS-DOC] Ico palette, in COLORREF byte order. Zero denotes automatic,
+// not indexed black; the owning modifier decides what zero means.
+pub(crate) fn indexed_color(index: u8) -> Option<win32::Color> {
+    const PALETTE: [u32; 16] = [
+        0x000000, 0xff0000, 0xffff00, 0x00ff00, 0xff00ff, 0x0000ff, 0x00ffff, 0xffffff,
+        0x800000, 0x808000, 0x008000, 0x800080, 0x000080, 0x008080, 0x808080, 0xc0c0c0,
+    ];
+    let index = usize::from(index.checked_sub(1)?);
+    win32::Color::from_win32(*PALETTE.get(index)?)
+}
+
 pub mod win32 {
     /// An RGB colour, 0–255 per channel.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

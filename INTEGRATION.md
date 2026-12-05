@@ -265,6 +265,10 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   按格式层顺序应用制表位增删。默认等距制表间隔仍由文档 DOP 提供；该函数不绘制制表位。
   [段落制表位增删](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/6ff24fa9-40d8-4b54-93ab-d66a88e9ba5b)
 
+- 用 `BinaryFormatting::character_highlight` 读取字符高亮。区分调色板颜色、明确取消和无记录，
+  不把字体颜色或字符底纹混作高亮。
+  [字符属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/7022285b-9621-42e9-ad4d-4e02c115ef18)
+
 - 用 `SectionLayout::document_grid` 读取文档网格模式、行距和字符间距。已有二进制网格操作数
   可通过 `BinaryWriter::set_section_grid_mode`、`set_section_grid_line_pitch` 和
   `set_section_grid_character_pitch_delta` 定长写回。Wordcraft 把已有测量结果和生效的

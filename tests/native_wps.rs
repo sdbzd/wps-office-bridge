@@ -971,6 +971,33 @@ fn check_measured_pagination(table: &wpsio::BinaryTable, source: &wpsio::page_la
 
 
 #[test]
+#[ignore = "requires futian-01.wps and hbut-01.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_character_highlight_distinguishes_yellow_clear_and_absence() {
+    use wpsio::{BinaryHighlight, CharAttr, sprm::win32::Color};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let yellow = Color { r: 255, g: 255, b: 0 };
+    for (name, cp, expected) in [
+        ("futian-01.wps", 635, Some(BinaryHighlight::Color(yellow))),
+        ("futian-01.wps", 0, Some(BinaryHighlight::Cleared)),
+        ("hbut-01.wps", 2965, None),
+    ] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let format = writer.document().resolve_formatting_at(cp).unwrap();
+        assert_eq!(format.character_highlight().unwrap(), expected, "{name}: CP {cp}");
+        let raw = format.character.iter().rev().find_map(|op| match op.attribute() {
+            Some(CharAttr::Highlight(value)) => Some(value),
+            _ => None,
+        });
+        assert_eq!(raw, expected, "{name}: character opcode");
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}
+
+#[test]
 #[ignore = "requires hbut-01.wps and hbut-02.wps in WPSIO_NATIVE_SAMPLES"]
 fn native_number_in_dash_matches_wps_cached_page_labels() {
     let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
