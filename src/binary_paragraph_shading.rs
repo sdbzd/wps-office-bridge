@@ -1,6 +1,6 @@
 //! Stored shading properties from binary Writer paragraphs.
 
-use crate::{BinaryColorRef, BinaryFormatting, Sprm, WpsError, WpsFormatError};
+use crate::{BinaryFormatting, BinaryShading, Sprm, WpsError, WpsFormatError};
 
 pub(crate) const LEGACY_SHADING: u16 = 0x442d;
 pub(crate) const MODERN_SHADING: u16 = 0xc64d;
@@ -12,17 +12,6 @@ pub enum BinaryParagraphShading {
     Legacy(u16),
     /// Full RGB/automatic colors and a sixteen-bit pattern.
     Modern(BinaryShading),
-}
-
-/// The modern Shd operand as stored, before resolving automatic colors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BinaryShading {
-    /// Foreground color used by the pattern.
-    pub foreground: BinaryColorRef,
-    /// Background color.
-    pub background: BinaryColorRef,
-    /// Original pattern index: 0 is clear; 0xffff is nil.
-    pub pattern: u16,
 }
 
 impl BinaryFormatting {
@@ -44,18 +33,17 @@ impl BinaryFormatting {
 }
 
 pub(crate) fn decode_shading(op: &Sprm) -> Result<BinaryParagraphShading, WpsError> {
-    Ok(match (op.opcode, op.operand.as_slice()) {
-        (LEGACY_SHADING, [lo, hi]) => BinaryParagraphShading::Legacy(u16::from_le_bytes([*lo, *hi])),
-        // [MS-DOC] SHDOperand has a one-byte length followed by a 10-byte Shd.
-        (MODERN_SHADING, [10, r1, g1, b1, auto1, r2, g2, b2, auto2, lo, hi]) => {
-            BinaryParagraphShading::Modern(BinaryShading {
-                foreground: BinaryColorRef::from_bytes([*r1, *g1, *b1, *auto1]),
-                background: BinaryColorRef::from_bytes([*r2, *g2, *b2, *auto2]),
-                pattern: u16::from_le_bytes([*lo, *hi]),
-            })
-        }
-        _ => {
-            return Err(WpsFormatError::Inconsistent("invalid binary paragraph shading".into()).into());
-        }
-    })
+    if op.opcode == MODERN_SHADING {
+        return crate::binary_shading::decode_modern_shading(&op.operand)
+            .map(BinaryParagraphShading::Modern)
+            .ok_or_else(invalid_shading);
+    }
+    match (op.opcode, op.operand.as_slice()) {
+        (LEGACY_SHADING, [lo, hi]) => Ok(BinaryParagraphShading::Legacy(u16::from_le_bytes([*lo, *hi]))),
+        _ => Err(invalid_shading()),
+    }
+}
+
+fn invalid_shading() -> WpsError {
+    WpsFormatError::Inconsistent("invalid binary paragraph shading".into()).into()
 }
