@@ -11,12 +11,8 @@ env:
 
 jobs:
   test:
-    name: test / ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+    name: Windows x64
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -31,14 +27,20 @@ jobs:
       - name: Docs
         run: cargo doc --locked --no-deps
       - name: Record build target and compiler
-        shell: bash
+        shell: pwsh
         run: |
-          test -s target/release/libwpsio.rlib
-          rustc -Vv > target/release/toolchain.txt
+          $hostTriple = (rustc -Vv | Select-String '^host: ').Line
+          if ($hostTriple -ne 'host: x86_64-pc-windows-msvc') {
+            throw "Expected Windows x64 MSVC; got $hostTriple"
+          }
+          if ((Get-Item target/release/libwpsio.rlib).Length -le 0) {
+            throw 'Windows library artifact is empty'
+          }
+          rustc -Vv | Out-File -Encoding utf8 target/release/toolchain.txt
       - name: Upload optimized Rust library
         uses: actions/upload-artifact@v4
         with:
-          name: wpsio-release-${{ runner.os }}-${{ runner.arch }}
+          name: wpsio-release-Windows-X64
           if-no-files-found: error
           path: |
             target/release/libwpsio.rlib
@@ -46,7 +48,7 @@ jobs:
 
   package:
     name: package
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
