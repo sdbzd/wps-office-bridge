@@ -289,6 +289,9 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   不把字体颜色或字符底纹混作高亮。
   [字符属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/7022285b-9621-42e9-ad4d-4e02c115ef18)
 
+- 用 `WpsDocument::read_binary_textboxes` 读取正文与页眉文本框的形状编号和全局 UTF-16 区间。
+  可复用占位记录不会变成文本框；不解析链接链、组内编辑、水印语义或实际绘制。
+  见 [MS-DOC FTXBXS](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/d0a81fe8-f9e8-4130-9233-84732e3d9420)。
 - 用 `WpsDocument::read_binary_comments` 读取批注标记位置和批注正文的 UTF-16 范围。
   标记不是被圈选文字的完整区间。接口不读取作者、批注书签、回复、修订或保护，不提供写回。
   见 [MS-DOC 批注](https://learn.microsoft.com/en-us/openspecs/office_file_formats/MS-DOC/486f5a89-fba5-412f-8ac6-1c551654ddcd)。

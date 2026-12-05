@@ -324,3 +324,19 @@ fn public_legacy_doc_has_comment_reference_and_body() {
     );
     assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
 }
+
+#[test]
+#[ignore = "requires pinned tdf120761_zOrder.dot in WPSIO_COMPLEX_SAMPLES"]
+fn public_legacy_header_textbox_retains_shape_id_and_body() {
+    use wpsio::{BinaryTextbox, BinaryTextboxStory};
+
+    let dir = env::var_os("WPSIO_COMPLEX_SAMPLES").expect("set WPSIO_COMPLEX_SAMPLES");
+    let bytes = fs::read(Path::new(&dir).join("tdf120761_zOrder.dot")).unwrap();
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("expected binary DOT");
+    };
+    assert_eq!(source.document().read_binary_textboxes().unwrap(), [
+        BinaryTextbox { story: BinaryTextboxStory::Header, shape_id: 2051, body: 32..48 }
+    ]);
+    assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+}
