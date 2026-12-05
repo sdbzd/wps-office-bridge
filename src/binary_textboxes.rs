@@ -92,7 +92,7 @@ fn read_plc(
     let mut boxes = Vec::new();
     // The last FTXBXS is reusable regardless of fReusable. Neither its
     // (often out-of-story) ending CP nor its shape field describes an object.
-    for (record, pair) in records.chunks_exact(FTXBXS_SIZE).take(count - 1).zip(cps.windows(2)) {
+    for (record, pair) in records.as_chunks::<FTXBXS_SIZE>().0.iter().take(count - 1).zip(cps.windows(2)) {
         let [a, b] = [pair[0], pair[1]];
         let span = b.checked_sub(a).filter(|span| *span > 0 && b <= len)
             .ok_or_else(|| invalid("invalid textbox boundaries"))?;
