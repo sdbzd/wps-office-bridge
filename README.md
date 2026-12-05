@@ -53,6 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 [默认 GitHub CI](https://github.com/sdbzd/wps-office-bridge/actions/workflows/ci.yml) 只在 Windows x64 上执行回归、文档示例和 Clippy，不生成或上传版本包。
 
 [WPS 样式与版式回归清单](STYLE_MATRIX.md) 按编号记录读、写、布局、WPS 桌面验收和防回退测试。
+[WPS 桌面保真验收规程](WPS_DESKTOP_ACCEPTANCE.md) 另行验证表格写回和页脚，不以自动回归替代。
 
 ```bash
 cargo test --locked --all-targets
