@@ -8,7 +8,7 @@ use crate::format::xml_text;
 use crate::word_xml::WORD_NAMESPACES;
 use crate::{OoxmlWriter, WpsError, WpsFormatError};
 
-const DRAWING: [&str; 2] = [
+pub(crate) const DRAWING: [&str; 2] = [
     "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
     "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing",
 ];
@@ -205,7 +205,7 @@ fn drawing_anchor(node: Node<'_, '_>) -> bool {
     DRAWING.iter().any(|ns| node.has_tag_name((*ns, "anchor")))
 }
 
-fn selected_branch(node: Node<'_, '_>) -> bool {
+pub(crate) fn selected_branch(node: Node<'_, '_>) -> bool {
     node.ancestors()
         .filter(|node| node.has_tag_name((MC, "Choice")) || node.has_tag_name((MC, "Fallback")))
         .all(|branch| {

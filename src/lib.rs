@@ -73,6 +73,8 @@ pub mod formatting;
 pub mod ooxml;
 pub mod ooxml_table;
 mod ooxml_wordart;
+mod ooxml_shape_outline;
+pub use ooxml_shape_outline::{DrawingLinePaint, DrawingShapeOutline};
 mod ooxml_columns;
 mod word_xml;
 pub mod ooxml_styles;

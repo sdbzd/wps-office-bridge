@@ -389,3 +389,45 @@ fn public_docx_resolves_all_five_emphasis_values() {
     assert_eq!(marks, [Cleared, Dot, Comma, Circle, UnderDot]);
     assert_eq!(writer.to_bytes().unwrap(), bytes);
 }
+
+#[test]
+#[ignore = "requires the two pinned WPS-authored CZIE templates"]
+fn public_wps_templates_keep_red_rule_group_strokes_and_footer_selection() {
+    use wpsio::DrawingLinePaint::{Srgb, System};
+
+    let dir = env::var_os("WPSIO_COMPLEX_SAMPLES").expect("set WPSIO_COMPLEX_SAMPLES");
+    for (name, red_id, group_id, even_footer) in [
+        ("czie-administrative-template.docx", 5, 3, "word/footer2.xml"),
+        ("czie-committee-template.docx", 28, 32, "word/footer1.xml"),
+    ] {
+        let bytes = fs::read(Path::new(&dir).join(name)).unwrap();
+        let writer = OoxmlWriter::from_bytes(&bytes).unwrap();
+        let anchors = writer.read_floating_anchors(MAIN).unwrap();
+        let outlines = writer.read_drawing_shape_outlines(MAIN).unwrap();
+        assert_eq!(anchors.len(), 2, "{name}");
+        assert_eq!(outlines.len(), 3, "{name}");
+        let red = &outlines[0];
+        assert_eq!(red.drawing_id, Some(red_id), "{name}");
+        assert_eq!(red.drawing_range, anchors[0].xml_range, "{name}");
+        assert_eq!(red.paint, Some(Srgb([0xff, 0, 0])), "{name}");
+        assert_eq!(red.width_emu, Some(38_100), "{name}");
+        assert_eq!(anchors[0].extent, (5_723_255, 24_765), "{name}");
+        assert_ne!(outlines[1].shape_range, outlines[2].shape_range, "{name}");
+        for outline in &outlines[1..] {
+            assert_eq!(outline.drawing_id, Some(group_id), "{name}");
+            assert_eq!(outline.drawing_range, anchors[1].xml_range, "{name}");
+            assert_eq!(outline.width_emu, Some(19_050), "{name}");
+            assert_eq!(outline.paint, Some(System {
+                name: "windowText".into(),
+                last_rgb: Some([0; 3]),
+            }), "{name}");
+        }
+        let sections = writer.read_section_headers(MAIN).unwrap();
+        assert_eq!(sections.len(), 1);
+        let page = |first, even| sections[0].for_page(first, even).1.map(|f| f.part.as_str());
+        assert_eq!(page(true, false), None, "{name}");
+        assert_eq!(page(false, true), Some(even_footer), "{name}");
+        assert_eq!(page(false, false), Some("word/footer1.xml"), "{name}");
+        assert_eq!(writer.to_bytes().unwrap(), bytes, "{name}");
+    }
+}

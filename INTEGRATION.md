@@ -397,7 +397,7 @@ WPSIO_NATIVE_SAMPLES="$sample_dir" cargo test --locked --test native_wps -- --ig
 
 ### Word 格式兼容回归
 
-测试固定 29 个 LibreOffice、Apache POI 和 Apache Tika 样本的来源提交和 SHA-256。
+测试固定 31 个样本的来源和 SHA-256，包括 LibreOffice、Apache POI、Apache Tika 和学校公开模板。
 样本覆盖 VML 与 DrawingML、二进制正文和页眉浮动对象、多节分栏中的浮动表格、
 双向文字、手动分页、日文注音，以及 WPS Office 保存的 DOC 和 DOCX。无修改导出校验逐字节相等，
 并验证浮动表格定位和二进制注音编辑后可重读。测试不依赖桌面排版应用。
@@ -408,10 +408,7 @@ WPSIO_NATIVE_SAMPLES="$sample_dir" cargo test --locked --test native_wps -- --ig
 
 ```bash
 sample_dir="$(mktemp -d)"
-while IFS=$'\t' read -r name checksum url; do
-  curl -fsSL "$url" -o "$sample_dir/$name" || exit 1
-  printf '%s  %s\n' "$checksum" "$sample_dir/$name" | sha256sum -c - || exit 1
-done < tests/public_layout_samples.tsv
+python scripts/prepare_writer_samples.py tests/public_layout_samples.tsv "$sample_dir" || exit 1
 WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- --ignored
 ```
 
@@ -419,9 +416,16 @@ WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- 
 缺省、显式取消及不识别的值不会互相混淆。二进制使用 [MS-DOC 的 sprmCKcd](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/7022285b-9621-42e9-ad4d-4e02c115ef18)；
 真实 `em.docx` 验证 OOXML 五种值，不替代原生样本。这里不决定字形、位置、编辑或绘制。
 
+### WPS 保存的公文模板（DOCX）
+
+`OoxmlWriter::read_drawing_shape_outlines(story)` 读取 DrawingML 形状显式保存的线宽、基础
+颜色或系统色信息，区分未指定与明确无笔触。组内形状各自保留位置，颜色变换、主题、
+VML 和渲染不在此接口内。[学校公开的两份 WPS DOCX 模板](https://yb.czie.edu.cn/2026_09/09_17/content-139076.html)
+回归检查版头红线、组内线条和奇偶页脚的选择，不代表支持原生 .wps 或 WPS 专用公文模式。
+
 ### 不支持格式的回归
 
-另外固定 3 个 Apache POI 样本，验证错误类型，不计入 29 份可读取的布局样本。
+另外固定 3 个 Apache POI 样本，验证错误类型，不计入 31 份可读取的布局样本。
 OLE2 包装的加密 OOXML 与加密 DOC 返回 `WpsError::Encrypted`；
 早期 Word 6 返回 `WpsError::Unsupported`。这不是解密或早期 WPS 专有格式支持。
 识别依据见 [MS-OFFCRYPTO：EncryptedPackage](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-offcrypto/b60c8b35-2db2-4409-8710-59d88a793f83)。

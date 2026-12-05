@@ -68,7 +68,7 @@ OLE2 二进制 `.wps/.wpt`；单独标注的 OOXML 项不能替原生格式背�
 | PAG-05 | 等宽/异宽分栏、跨栏断行 | 部分 | 缺 | 部分 | 待验 | 异宽可重断行；混合节尾自动平衡和组合待核 | CI `tests/writer.rs::unequal_column_tail_uses_each_widths_line_measurements_and_keep_rules`; CI `tests/writer.rs::source_column_tail_reshapes_from_the_split_cp_and_obeys_widow_control` |
 | PAG-06 | 栏尾平衡及手动栏尾 | 部分 | 部分 | 部分 | 待验 | 有平衡选项及部分节尾布局；混合场景不算全做完 | CI `tests/writer.rs::continuous_column_balancing_respects_widows_and_uses_only_the_section_tail` |
 | PAG-07 | 文档网格、字符与行节距 | 部分 | 部分 | 部分 | 待验 | 已有行距可改并回读；已测行高可按表格兼容位选择是否吸附；WPS 视觉仍待验 | 样本 `tests/native_document_grid.rs::native_grid_pitch_is_updated_in_place`; 样本 `tests/native_document_grid.rs::native_grid_honors_the_table_line_height_compatibility_bit` |
-| PAG-08 | 公文版头、红线、版记及专用公文样式 | 待核 | 缺 | 待核 | 待验 | 需把 WPS 公文保存选项和普通 WPS 文档分开取样 | — |
+| PAG-08 | 公文版头、红线、版记及专用公文样式 | 待核 | 缺 | 待核 | 待验 | 仅 OOXML：两份 WPS 公文模板验证红线笔触、组内线条和页脚分流；原生 WPS、专用模式与桌面版面对照未验 | CI `tests/ooxml.rs::drawing_shape_strokes_keep_explicit_no_fill_and_zero_width`; 样本 `tests/public_layout.rs::public_wps_templates_keep_red_rule_group_strokes_and_footer_selection` |
 | PAG-09 | 页边框、行号和稿纸网格 | 部分 | 缺 | 待核 | 待验 | 已验页边框四边、明确设置为无边框及偏移参考；有线外观仅构造测试，行号、稿纸与视觉待验 | CI `tests/binary_page_borders.rs::page_borders_keep_edge_and_placement_overrides_independent`; 样本 `tests/native_wps.rs::native_page_border_separates_no_line_and_page_edge_placement` |
 | PAG-10 | 首页/奇偶页页眉页脚与继承 | 部分 | 部分 | 部分 | 待验 | 故事选取与等长文字编辑；新增、复制、改长未完成 | CI `tests/writer.rs::binary_section_headers_use_global_story_ranges_and_preserve_guards` |
 | PAG-11 | 页眉页脚里的浮动对象 | 部分 | 缺 | 部分 | 待验 | 按页选择故事/锚点；桌面逐页位置待核 | 样本 `tests/header_floats.rs::native_footer_shape_is_reused_on_each_page_with_its_measured_host` |
