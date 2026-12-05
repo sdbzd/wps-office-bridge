@@ -1,0 +1,50 @@
+name: Real Writer samples
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 3'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/writer-samples.yml'
+      - 'scripts/prepare_writer_samples.py'
+      - 'src/**'
+      - 'tests/**'
+      - 'Cargo.lock'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native WPS corpus
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Download and verify all native samples
+        run: python3 scripts/prepare_writer_samples.py tests/native_wps_samples.tsv "$RUNNER_TEMP/wps-native"
+      - name: Round trips and native formatting regressions
+        shell: bash
+        run: |
+          export WPSIO_NATIVE_SAMPLES="$RUNNER_TEMP/wps-native"
+          cargo test --locked --test native_wps --test native_document_grid \
+            --test header_floats --test native_note_numbering \
+            --test native_table_geometry_edits -- --ignored
+
+  public:
+    name: Complex DOC and DOCX corpus
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Download and verify all layout samples
+        run: python3 scripts/prepare_writer_samples.py tests/public_layout_samples.tsv "$RUNNER_TEMP/wps-public"
+      - name: Round trips and layout regressions
+        shell: bash
+        run: |
+          export WPSIO_COMPLEX_SAMPLES="$RUNNER_TEMP/wps-public"
+          cargo test --locked --test public_layout -- --ignored
