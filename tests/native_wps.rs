@@ -1349,3 +1349,35 @@ fn native_character_shading_distinguishes_white_automatic_and_absence() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
     }
 }
+
+#[test]
+#[ignore = "requires yuexiu-02/03.wps, hbut-01.wps and futian-01.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_character_underline_keeps_single_clear_and_automatic_color() {
+    use wpsio::{BinaryCharacterUnderline, BinaryColorRef::Automatic, BinaryUnderlineKind::{Cleared, Single}, CharAttr};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for (name, cp, kind, color) in [
+        ("yuexiu-02.wps", 18, Some(Single), Some(Automatic)),
+        ("yuexiu-03.wps", 14, Some(Single), Some(Automatic)),
+        ("hbut-01.wps", 2965, Some(Single), None),
+        ("futian-01.wps", 4, Some(Cleared), None),
+        ("futian-01.wps", 0, None, None),
+    ] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let format = writer.document().resolve_formatting_at(cp).unwrap();
+        assert_eq!(
+            format.character_underline().unwrap(),
+            BinaryCharacterUnderline { kind, color },
+            "{name}: CP {cp}",
+        );
+        let raw = format.character.iter().rev().find_map(|op| match op.attribute() {
+            Some(CharAttr::UnderlineColor(value)) => Some(value),
+            _ => None,
+        });
+        assert_eq!(raw, color, "{name}: stored underline COLORREF at CP {cp}");
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}
