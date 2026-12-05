@@ -46,7 +46,7 @@ OLE2 二进制 `.wps/.wpt`；单独标注的 OOXML 项不能替原生格式背�
 | 编号 | 能力 | 读 | 写 | 排 | WPS 桌面 | 当前边界 | 回归证据 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | PAR-01 | 命名段落/字符样式、基样式和直接格式 | 部分 | 部分 | 部分 | 待验 | 支持继承链和部分级联；样式表只能同尺寸替换 | CI `tests/writer.rs::style_chain_preserves_base_order_and_rejects_cycles`; CI `tests/writer.rs::binary_style_and_section_edits_keep_their_physical_records` |
-| PAR-02 | 命名样式后续、链接、快速样式与默认值 | 部分 | 缺 | 待核 | 待验 | 标准样式可保留或部分读取；WPS 扩展优先级未核 | — |
+| PAR-02 | 命名样式后续、链接、快速样式与默认值 | 部分 | 缺 | 待核 | 待验 | 实测计数样式表的后续样式、双向链接与快捷标记；默认值和早期专有样式扩展仍待核 | CI `tests/binary_named_style.rs::standard_metadata_keeps_zero_next_and_optional_link_distinct`; 样本 `tests/native_wps.rs::native_named_styles_keep_next_link_and_quick_flags` |
 | PAR-03 | 对齐、首行/悬挂缩进和段前段后 | 部分 | 缺 | 部分 | 待验 | 已验真实悬挂缩进和分散对齐；保留行单位段距符号及逻辑/物理对齐区别；未做排版对照 | CI `tests/paragraph_operands.rs::character_indents_and_line_based_spacing_use_signed_two_byte_operands`; 样本 `tests/native_wps.rs::native_character_hanging_indents_remain_negative`; CI `tests/binary_paragraph_alignment.rs::paragraph_alignment_keeps_physical_and_logical_values_distinct`; 样本 `tests/native_wps.rs::native_distributed_alignment_overrides_legacy_compression` |
 | PAR-04 | 制表位、前导符 | 部分 | 缺 | 待核 | 待验 | 解析逐层增删、有符号位置、对齐与前导符；未对照 WPS 绘制 | CI `tests/binary_tabs.rs::tab_layers_apply_signed_positions_tolerance_and_leaders`; 样本 `tests/native_wps.rs::native_custom_tab_stops_preserve_paragraph_and_footer_alignment` |
 | PAR-05 | 固定/最小/倍数行距 | 有 | 缺 | 部分 | 待验 | 读取有效的固定值、最小值和精确倍率；尚未验证字体度量、网格或分页是否与 WPS 一致 | CI `tests/binary_line_spacing.rs::line_spacing_resolves_latest_stored_rule_without_inventing_defaults`; 样本 `tests/native_wps.rs::native_line_spacing_preserves_exact_minimum_and_fractional_rules` |

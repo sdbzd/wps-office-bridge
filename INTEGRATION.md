@@ -289,6 +289,10 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   不把字体颜色或字符底纹混作高亮。
   [字符属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/7022285b-9621-42e9-ad4d-4e02c115ef18)
 
+- 用 `WpsDocument::binary_named_style_metadata` 读取计数样式表中的后续段落样式、链接和快捷标记。
+  后续样式编号 0 有效，而链接字段 0 表示没有链接；旧标准记录缺少链接字段时单独返回 `NotStored`。
+  不推断默认样式，也不把标准记录的偏移用于早期专有 WPS 样式表。
+  见 [MS-DOC StdfBase](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/df0f4654-071d-442f-8563-752d7e0285ef)。
 - 用 `SectionLayout::page_borders` 读取物理四边及边框作用页面、前后层级和量距参考。
   存在位置属性不等于有边框，明确设置为无边框也不同于缺少记录；不包含写回、绘制及行号。
   见 [MS-DOC 页边框属性](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/0c78e922-0e27-4e1e-8122-25bb05b4c290)。

@@ -1455,3 +1455,38 @@ fn native_page_border_separates_no_line_and_page_edge_placement() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
     }
 }
+
+#[test]
+#[ignore = "requires ujs-paper.wps and futian-01.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_named_styles_keep_next_link_and_quick_flags() {
+    use wpsio::stsh::{BinaryStyleKind, BinaryStyleLink};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for name in ["ujs-paper.wps", "futian-01.wps"] {
+        let input = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(writer) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let styles = writer.document().binary_named_style_metadata().unwrap().unwrap();
+        let style = |id| styles.iter().find(|style| style.istd == id).unwrap();
+        if name == "ujs-paper.wps" {
+            let heading = style(2);
+            let linked = style(15);
+            assert_eq!(heading.name, "标题 2");
+            assert_eq!(heading.kind, BinaryStyleKind::Paragraph);
+            assert_eq!(heading.next_paragraph_style, Some(0));
+            assert_eq!(heading.linked_style, BinaryStyleLink::Linked(15));
+            assert!(heading.quick_style);
+            assert_eq!(linked.kind, BinaryStyleKind::Character);
+            assert_eq!(linked.next_paragraph_style, None);
+            assert_eq!(linked.linked_style, BinaryStyleLink::Linked(2));
+            assert!(!linked.quick_style);
+        } else {
+            assert_eq!(style(0).next_paragraph_style, Some(1));
+            assert_eq!(style(1).next_paragraph_style, Some(0));
+            assert_eq!(style(1).linked_style, BinaryStyleLink::Unlinked);
+            assert!(style(1).quick_style);
+        }
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
+    }
+}

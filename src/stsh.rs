@@ -71,6 +71,11 @@
 use crate::errors::{WpsError, WpsFormatError};
 use crate::sprm::{self, Sprm};
 
+mod metadata;
+pub use metadata::{
+    BinaryNamedStyleMetadata, BinaryStyleKind, BinaryStyleLink, standard_style_metadata,
+};
+
 /// Length of the fixed `STSHI` header.
 pub const STSHI_SIZE: usize = 0x12;
 
@@ -172,12 +177,7 @@ pub fn parse(bytes: &[u8]) -> Result<StyleSheet, WpsError> {
     if bytes.len() < STSHI_SIZE {
         return Err(WpsFormatError::Truncated("STSH".into()).into());
     }
-    // Standard Word starts with cbStshi, followed by an STSHI whose cstd
-    // counts slots. The measured WPS layout starts directly with cstd.
-    let header_size = read_u16(bytes, 0, "cbStshi or WPS cstd")? as usize;
-    if (18..STD_START - 2).contains(&header_size)
-        && matches!(read_u16_opt(bytes, 4, "cbSTDBaseInFile"), Some(10 | 18))
-    {
+    if let Some(header_size) = standard_header_size(bytes) {
         return parse_word_sheet(bytes, header_size, false);
     }
     let cstd = read_u16(bytes, 0x00, "cstd")?;
@@ -235,6 +235,15 @@ pub fn parse(bytes: &[u8]) -> Result<StyleSheet, WpsError> {
         cb_std_base_in_file,
         styles,
     })
+}
+
+// The standard layout starts with cbStshi; the proprietary WPS layout
+// starts directly with cstd. Native WPS files can also carry a standard STSH.
+fn standard_header_size(bytes: &[u8]) -> Option<usize> {
+    let header_size = usize::from(read_u16_opt(bytes, 0, "cbStshi or WPS cstd")?);
+    ((18..STD_START - 2).contains(&header_size)
+        && matches!(read_u16_opt(bytes, 4, "cbSTDBaseInFile"), Some(10 | 18)))
+        .then_some(header_size)
 }
 
 pub(crate) fn parse_table_styles(bytes: &[u8]) -> Result<StyleSheet, WpsError> {
