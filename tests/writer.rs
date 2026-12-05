@@ -3267,3 +3267,22 @@ fn binary_drop_cap_changes_only_existing_inline_or_external_operands() {
     assert!(writer.set_drop_cap(4, updated).is_err());
     assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
 }
+
+#[test]
+fn binary_field_positions_follow_utf16_before_and_inside_nested_fields() {
+    use wpsio::fld::{FIELD_BEGIN, extract_fields};
+
+    let text = "😀\u{13} OUTER 🀄\u{13} PAGE \u{14}7\u{15}\u{14}显示\u{15}";
+    let starts: Vec<_> = text
+        .encode_utf16()
+        .enumerate()
+        .filter_map(|(cp, unit)| (unit == FIELD_BEGIN as u16).then_some(cp))
+        .collect();
+    assert_eq!(starts, [2, 12]);
+    let fields = extract_fields(text);
+    assert_eq!(fields.iter().map(|field| field.cp).collect::<Vec<_>>(), starts);
+    assert_eq!(fields[0].instruction, " OUTER 🀄");
+    assert_eq!(fields[0].result, "显示");
+    assert_eq!(fields[1].instruction, " PAGE ");
+    assert_eq!(fields[1].result, "7");
+}
