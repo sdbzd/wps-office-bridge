@@ -257,6 +257,10 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   并区分缺少覆盖和明确取消。两接口不处理旧式边框、样式优先级或共享边界的冲突。
   [现代行边框结构](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/203adfdf-332c-4f4e-b3d9-3a809d4b275b)
 
+- 用 `BinaryFormatting::custom_tab_stops` 读取有符号位置、自定义对齐和前导符，
+  按格式层顺序应用制表位增删。默认等距制表间隔仍由文档 DOP 提供；该函数不绘制制表位。
+  [段落制表位增删](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/6ff24fa9-40d8-4b54-93ab-d66a88e9ba5b)
+
 - 用 `SectionLayout::document_grid` 读取文档网格模式、行距和字符间距。已有二进制网格操作数
   可通过 `BinaryWriter::set_section_grid_mode`、`set_section_grid_line_pitch` 和
   `set_section_grid_character_pitch_delta` 定长写回。Wordcraft 把已有测量结果和生效的
