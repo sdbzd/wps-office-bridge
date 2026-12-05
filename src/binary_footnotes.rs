@@ -16,6 +16,15 @@ pub struct BinaryFootnote {
     pub body: Range<u32>,
 }
 
+/// The owner of a table in a footnote body, in the input table order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BinaryFootnoteTableBinding {
+    /// Main-story footnote reference position, not the start of the table.
+    pub reference_cp: u32,
+    /// Index into the unfiltered table slice supplied by the caller.
+    pub table_index: usize,
+}
+
 /// A binary endnote and its body range in the document piece table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryEndnote {
@@ -99,6 +108,40 @@ impl WpsDocument {
             }
         }
         Ok(stories)
+    }
+
+    /// Map stored tables to the footnote bodies that contain them.
+    ///
+    /// Pass the unfiltered tables from `self.table_structure()` so the returned
+    /// indices and nested-table parent references use the same numbering.
+    /// A main-story table that contains a footnote reference is not itself
+    /// attached to that note. This does not change any document data or paginate
+    /// content.
+    ///
+    /// # Errors
+    /// Returns an error for invalid footnote metadata or a table crossing a
+    /// footnote-body boundary.
+    pub fn bind_binary_footnote_tables(
+        &self,
+        tables: &[crate::BinaryTable],
+    ) -> Result<Vec<BinaryFootnoteTableBinding>, WpsError> {
+        let notes = self.read_binary_footnotes()?;
+        let mut bindings = Vec::new();
+        for (table_index, table) in tables.iter().enumerate() {
+            let index = notes.partition_point(|note| note.body.end <= table.cp.start);
+            let Some(note) = notes.get(index).filter(|note| note.body.start < table.cp.end)
+            else {
+                continue;
+            };
+            if table.cp.start < note.body.start || table.cp.end > note.body.end {
+                return Err(invalid("table crosses a footnote body boundary"));
+            }
+            bindings.push(BinaryFootnoteTableBinding {
+                reference_cp: note.reference_cp,
+                table_index,
+            });
+        }
+        Ok(bindings)
     }
 
     /// Read footnote references and body ranges in main-story order.

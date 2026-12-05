@@ -445,3 +445,63 @@ fn ordinary_object_pool_entries_are_not_equations() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), bytes, "{name}");
     }
 }
+
+#[test]
+#[ignore = "requires two pinned Word binary documents with footnotes and tables"]
+fn public_binary_footnote_tables_bind_only_to_their_containing_story() {
+    use wpsio::BinaryFootnoteTableBinding;
+
+    let dir = env::var_os("WPSIO_COMPLEX_SAMPLES").expect("set WPSIO_COMPLEX_SAMPLES");
+    let read = |name| fs::read(Path::new(&dir).join(name)).unwrap();
+    let float_bytes = read("floattable-footnote.doc");
+    let WriterSource::Binary(mut float) = WriterSource::from_bytes(&float_bytes).unwrap() else {
+        panic!("not a binary document");
+    };
+    let main_tables = float.document().table_structure().unwrap();
+    let notes = float.document().read_binary_footnotes().unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!((notes[0].reference_cp, notes[0].body.clone()), (13, 41..56));
+    assert_eq!(main_tables[0].cp, 13..16);
+    assert_eq!(main_tables[0].cell_at(13), Some((0, 0)));
+    assert!(main_tables[0].rows[0].properties.floating_position().is_some());
+    assert!(float.document().bind_binary_footnote_tables(&main_tables).unwrap().is_empty());
+
+    // A real equal-length footnote edit must leave the marker and the floating
+    // table in the main story unchanged. The leading special note marker is protected.
+    assert!(float.replace_footnote_text(13, 0..1, "X").is_err());
+    assert_eq!(float.to_bytes().unwrap().as_ref(), float_bytes);
+    float.replace_footnote_text(13, 1..2, "F").unwrap();
+    let edited = float.to_bytes().unwrap().into_owned();
+    assert_eq!(edited.len(), float_bytes.len());
+    assert_eq!(edited.iter().zip(&float_bytes).filter(|(a,b)| a!=b).count(), 1);
+    let WriterSource::Binary(mut reopened) = WriterSource::from_bytes(&edited).unwrap() else {
+        panic!("edited input is not binary");
+    };
+    let changed_cp = reopened.document().text.encode_utf16().nth(42).unwrap();
+    assert_eq!(changed_cp, u16::from(b'F'));
+    assert_eq!(reopened.document().read_binary_footnotes().unwrap(), notes);
+    assert_eq!(reopened.document().table_structure().unwrap(), main_tables);
+    reopened.replace_footnote_text(13, 1..2, "f").unwrap();
+    assert_eq!(reopened.to_bytes().unwrap().as_ref(), float_bytes);
+
+    let embedded = read("tdf71749_with_footnote.doc");
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&embedded).unwrap() else {
+        panic!("not a binary document");
+    };
+    let document = source.document();
+    let notes = document.read_binary_footnotes().unwrap();
+    assert_eq!(
+        notes.iter().map(|n| (n.reference_cp, n.body.clone())).collect::<Vec<_>>(),
+        [(472, 493..502), (485, 502..550)]
+    );
+    let mut tables = document.table_structure().unwrap();
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].cp, 524..549);
+    assert_eq!(
+        document.bind_binary_footnote_tables(&tables).unwrap(),
+        [BinaryFootnoteTableBinding { reference_cp: 485, table_index: 0 }]
+    );
+    tables[0].cp.end = 551;
+    assert!(document.bind_binary_footnote_tables(&tables).is_err());
+    assert_eq!(source.to_bytes().unwrap().as_ref(), embedded);
+}
