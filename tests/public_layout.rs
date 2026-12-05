@@ -308,3 +308,19 @@ fn public_legacy_doc_decodes_double_strike() {
     assert_eq!(format.character_strike().unwrap().double, Some(true));
     assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
 }
+
+#[test]
+#[ignore = "requires pinned FloatingPictures.doc in WPSIO_COMPLEX_SAMPLES"]
+fn public_legacy_doc_has_comment_reference_and_body() {
+    let dir = env::var_os("WPSIO_COMPLEX_SAMPLES").expect("set WPSIO_COMPLEX_SAMPLES");
+    let bytes = fs::read(Path::new(&dir).join("FloatingPictures.doc")).unwrap();
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("expected binary DOC");
+    };
+    let doc = source.document();
+    assert_eq!(
+        doc.read_binary_comments().unwrap(),
+        [wpsio::BinaryComment { reference_cp: 8392, body: 8893..8913 }],
+    );
+    assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+}

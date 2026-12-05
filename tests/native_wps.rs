@@ -1490,3 +1490,16 @@ fn native_named_styles_keep_next_link_and_quick_flags() {
         assert_eq!(writer.to_bytes().unwrap().as_ref(), input);
     }
 }
+
+#[test]
+#[ignore = "requires ujs-paper.wps in WPSIO_NATIVE_SAMPLES"]
+fn native_wps_without_comments_has_no_phantom_markers() {
+    let dir = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let bytes = fs::read(Path::new(&dir).join("ujs-paper.wps")).unwrap();
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("expected native WPS");
+    };
+    // This native document contains named comment styles, but no comments.
+    assert!(source.document().read_binary_comments().unwrap().is_empty());
+    assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+}

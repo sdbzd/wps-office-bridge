@@ -98,6 +98,8 @@ mod piece_format;
 mod header_footer;
 mod ooxml_headers;
 mod binary_headers;
+mod binary_comments;
+pub use binary_comments::BinaryComment;
 mod binary_footnotes;
 mod binary_drop_cap;
 mod binary_notes_settings;
