@@ -72,6 +72,7 @@ pub mod format;
 pub mod formatting;
 pub mod ooxml;
 pub mod ooxml_table;
+mod ooxml_wordart;
 mod ooxml_columns;
 mod word_xml;
 pub mod ooxml_styles;
@@ -127,6 +128,7 @@ pub use binary_notes_settings::{
 };
 pub use formatting::{FormatRun, Formatting};
 pub use ooxml::OoxmlWriter;
+pub use ooxml_wordart::VmlTextPath;
 pub use ooxml_table::{OoxmlCell, OoxmlFloatingTable, OoxmlRow, OoxmlTable, TableCellAddress};
 pub use ooxml_styles::{OoxmlStyle, OoxmlStyleSheet};
 pub use list_label::ListSuffix;

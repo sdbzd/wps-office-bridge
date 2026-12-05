@@ -1821,3 +1821,35 @@ fn floating_table_offsets_and_alignment_feed_the_line_exclusion() {
         [0..380 * T, 630 * T..1000 * T]
     );
 }
+
+#[test]
+fn vml_text_paths_keep_direct_values_and_skip_templates_and_spoofs() {
+    let input = package(styles().into_bytes(), false);
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    let xml = format!(
+        r##"<w:document xmlns:w="{W}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:not-vml">
+          <w:body><w:p><w:r><w:pict>
+            <v:shapetype id="template"><v:textpath string="not a shape" on="t"/></v:shapetype>
+            <v:group><v:shape x:id="spoof" id="real" type="#template">
+              <v:textpath x:string="spoof" string="艺术字 &amp; Ω" x:on="t" on="f" fitshape="t" style="font-family:'明朝'"/>
+              <x:textpath string="namespace spoof"/>
+            </v:shape></v:group>
+            <v:shape><v:textpath string=""/></v:shape>
+            <v:shape><v:textpath x:string="namespaced attribute"/></v:shape>
+          </w:pict><x:pict><v:shape><v:textpath string="spoof pict"/></v:shape></x:pict>
+          </w:r></w:p></w:body>
+        </w:document>"##
+    );
+    writer.replace_part(DOCUMENT, xml.into_bytes()).unwrap();
+    let paths = writer.read_vml_text_paths(DOCUMENT).unwrap();
+    assert_eq!(paths.len(), 2);
+    assert_eq!(paths[0].text, "艺术字 & Ω");
+    assert_eq!(paths[0].shape_id.as_deref(), Some("real"));
+    assert_eq!(paths[0].shape_type.as_deref(), Some("#template"));
+    assert_eq!(paths[0].on.as_deref(), Some("f"));
+    assert_eq!(paths[0].fit_shape.as_deref(), Some("t"));
+    assert_eq!(paths[0].style.as_deref(), Some("font-family:'明朝'"));
+    assert_eq!(paths[1].text, "");
+    assert_eq!(paths[1].on, None);
+    assert!(writer.read_vml_text_paths("word/missing.xml").is_err());
+}
