@@ -122,7 +122,52 @@ impl WpsDocument {
     }
 }
 
+/// Stored East Asian paragraph preferences in the composed binary formatting layers.
+///
+/// None denotes absence of a stored preference, not an explicit false value.
+/// This does not apply defaults, a DOP language override, or any shaping/line fitting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BinaryParagraphTypography {
+    pub kinsoku: Option<bool>,
+    /// When true, prefer moving an overflowing word intact rather than splitting it.
+    pub word_wrap: Option<bool>,
+    /// Allow punctuation to hang beyond the line end.
+    pub overflow_punctuation: Option<bool>,
+    /// Prefer tighter positioning of punctuation at the beginning of a line.
+    pub compact_line_start_punctuation: Option<bool>,
+    pub auto_space_latin: Option<bool>,
+    pub auto_space_numbers: Option<bool>,
+}
+
 impl BinaryFormatting {
+    /// Read the six distinct East Asian paragraph Bool8 preferences (MS-DOC §2.6.2).
+    ///
+    /// The last matching entry in the composed paragraph layer wins. Character
+    /// and section properties are unrelated.
+    ///
+    /// # Errors
+    /// Returns an error if an effective preference is not a one-byte 0 or 1.
+    pub fn paragraph_typography(&self) -> Result<BinaryParagraphTypography, WpsError> {
+        let read = |opcode| {
+            match self.paragraph.iter().rev().find(|op| op.opcode == opcode) {
+                None => Ok(None),
+                Some(op) => match op.operand.as_slice() {
+                    [0] => Ok(Some(false)),
+                    [1] => Ok(Some(true)),
+                    _ => Err(invalid(format!("invalid paragraph typography Bool8 0x{opcode:04x}"))),
+                },
+            }
+        };
+        Ok(BinaryParagraphTypography {
+            kinsoku: read(0x2433)?,
+            word_wrap: read(0x2434)?,
+            overflow_punctuation: read(0x2435)?,
+            compact_line_start_punctuation: read(0x2436)?,
+            auto_space_latin: read(0x2437)?,
+            auto_space_numbers: read(0x2438)?,
+        })
+    }
+
     /// Effective paragraph preference for East Asian line rules.
     #[must_use]
     pub fn kinsoku_enabled(&self) -> bool {

@@ -63,7 +63,7 @@ jobs:
         run: |
           $env:WPSIO_NATIVE_SAMPLES = "$env:RUNNER_TEMP/wps-native"
           cargo test --locked --test native_wps --test native_document_grid `
-            --test header_floats --test native_note_numbering `
+            --test native_paragraph_typography --test header_floats --test native_note_numbering `
             --test native_table_geometry_edits -- --ignored
 
   public:
