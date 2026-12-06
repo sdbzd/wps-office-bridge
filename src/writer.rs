@@ -263,11 +263,12 @@ impl BinaryWriter<'_> {
     /// # Errors
     ///
     /// Returns an error if the original stream's physical offsets cannot be
-    /// validated for an exact-length write.
+    /// validated for an exact-length write. The nonstandard Writer DIFAT tail
+    /// supported for reading and unchanged exports cannot be edited in place.
     pub fn to_bytes(&self) -> Result<Cow<'_, [u8]>, WpsError> {
-        use crate::container::{Container, STREAM_DATA, STREAM_WORD_DOCUMENT};
+        use crate::container::{Container, STREAM_DATA, STREAM_WORD_DOCUMENT, open_compound};
 
-        let mut source = cfb::CompoundFile::open(std::io::Cursor::new(self.original))?;
+        let (mut source, compatibility_read) = open_compound(std::io::Cursor::new(self.original))?;
         let mut patch = Container {
             streams: Vec::new(),
         };
@@ -297,6 +298,11 @@ impl BinaryWriter<'_> {
         }
         if patch.streams.is_empty() {
             return Ok(Cow::Borrowed(self.original));
+        }
+        if compatibility_read {
+            return Err(WpsError::Write(
+                "editing a nonstandard Writer CFB DIFAT tail is unsupported".into(),
+            ));
         }
         let mut output = self.original.to_vec();
         patch.apply_in_place(&mut output)?;

@@ -11,6 +11,145 @@ use std::path::Path;
 
 use crate::errors::{WpsError, WpsFormatError};
 
+// WPS Office 10 sometimes writes ENDOFCHAIN just after the active FAT IDs,
+// and FREESECT in the actual link slot. Read a standard view of that one
+// sector; never change the input or build a replacement compound file.
+pub(crate) struct CompoundReader<R> {
+    inner: R,
+    overlay: Option<(u64, [u8; 512])>,
+}
+
+impl<R: Read + Seek> Read for CompoundReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let Some((offset, sector)) = &self.overlay else {
+            return self.inner.read(buffer);
+        };
+        let position = self.inner.stream_position()?;
+        let n = self.inner.read(buffer)?;
+        let start = position.max(*offset);
+        let end = position.saturating_add(n as u64).min(offset + 512);
+        if start < end {
+            buffer[(start - position) as usize..(end - position) as usize]
+                .copy_from_slice(&sector[(start - offset) as usize..(end - offset) as usize]);
+        }
+        Ok(n)
+    }
+}
+
+impl<R: Seek> Seek for CompoundReader<R> {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(position)
+    }
+}
+
+pub(crate) fn open_compound<R: Read + Seek>(
+    mut inner: R,
+) -> std::io::Result<(cfb::CompoundFile<CompoundReader<R>>, bool)> {
+    let overlay = writer_difat_overlay(&mut inner);
+    inner.rewind()?;
+    let compatibility_read = overlay.is_some();
+    let cf = cfb::CompoundFile::open(CompoundReader { inner, overlay })?;
+    if compatibility_read && !cf.is_stream("/WordDocument") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "nonstandard CFB DIFAT tail outside a binary Writer file",
+        ));
+    }
+    Ok((cf, compatibility_read))
+}
+
+fn writer_difat_overlay<R: Read + Seek>(reader: &mut R) -> Option<(u64, [u8; 512])> {
+    const FREE: u32 = 0xffff_ffff;
+    const END: u32 = 0xffff_fffe;
+    const FAT: u32 = 0xffff_fffd;
+    const DIFAT: u32 = 0xffff_fffc;
+
+    reader.rewind().ok()?;
+    let mut header = [0; 512];
+    reader.read_exact(&mut header).ok()?;
+    if sector_size(&header) != Some(512) || header[26..30] != [3, 0, 0xfe, 0xff] {
+        return None;
+    }
+    let fat_count = word(&header, 44)? as usize;
+    let external = fat_count.checked_sub(109)?;
+    let tail_count = external % 127;
+    // The supported variant has a first unused payload slot in the last sector.
+    if tail_count == 0 {
+        return None;
+    }
+    let count = external.div_ceil(127);
+    if count != word(&header, 72)? as usize {
+        return None;
+    }
+    let length = reader.seek(SeekFrom::End(0)).ok()?;
+    if !length.is_multiple_of(512) || length / 512 <= 1 {
+        return None;
+    }
+    let sectors = length / 512 - 1;
+    if fat_count as u64 + count as u64 > sectors || fat_count as u64 * 128 < sectors {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut fat_sectors = Vec::new();
+    let mut difat_sectors = Vec::new();
+    let mut accept = |id: u32| u64::from(id) < sectors && id < DIFAT && seen.insert(id);
+    for at in (76..512).step_by(4) {
+        let id = word(&header, at)?;
+        if !accept(id) {
+            return None;
+        }
+        fat_sectors.push(id);
+    }
+    let mut id = word(&header, 68)?;
+    let offset = |id| (u64::from(id) + 1) * 512;
+    let mut sector = [0; 512];
+    let mut last_offset = 0;
+    for index in 0..count {
+        if !accept(id) {
+            return None;
+        }
+        difat_sectors.push(id);
+        last_offset = offset(id);
+        reader.seek(SeekFrom::Start(last_offset)).ok()?;
+        reader.read_exact(&mut sector).ok()?;
+        let last = index + 1 == count;
+        let entries = if last { tail_count } else { 127 };
+        for i in 0..entries {
+            let id = word(&sector, i * 4)?;
+            if !accept(id) {
+                return None;
+            }
+            fat_sectors.push(id);
+        }
+        id = word(&sector, 508)?;
+        if last
+            && (id != FREE
+                || word(&sector, entries * 4)? != END
+                || !sector[(entries + 1) * 4..508].iter().all(|&b| b == 0xff))
+        {
+            return None;
+        }
+    }
+
+    // Check all FAT and DIFAT identities, not just the shape of the tail.
+    for (ids, expected) in [(&fat_sectors, FAT), (&difat_sectors, DIFAT)] {
+        for &id in ids {
+            let id = id as usize;
+            let location = offset(*fat_sectors.get(id / 128)?) + (id % 128 * 4) as u64;
+            reader.seek(SeekFrom::Start(location)).ok()?;
+            let mut actual = [0; 4];
+            reader.read_exact(&mut actual).ok()?;
+            if u32::from_le_bytes(actual) != expected {
+                return None;
+            }
+        }
+    }
+
+    sector[tail_count * 4..(tail_count + 1) * 4].copy_from_slice(&FREE.to_le_bytes());
+    sector[508..512].copy_from_slice(&END.to_le_bytes());
+    Some((last_offset, sector))
+}
+
 /// Stream names inside a `.wps` container.
 pub const STREAM_WORD_DOCUMENT: &str = "WordDocument";
 pub const STREAM_0_TABLE: &str = "0Table";
@@ -64,8 +203,8 @@ impl Container {
     ///
     /// Returns [`WpsError::Io`] when reading fails, and [`WpsError::Container`]
     /// when the reader does not hold a valid OLE2 compound file.
-    pub fn from_reader<R: Read + Seek>(mut reader: R) -> Result<Self, WpsError> {
-        let mut cf = cfb::CompoundFile::open(&mut reader).map_err(io_error)?;
+    pub fn from_reader<R: Read + Seek>(reader: R) -> Result<Self, WpsError> {
+        let (mut cf, _) = open_compound(reader).map_err(io_error)?;
 
         let paths: Vec<_> = cf
             .walk()
