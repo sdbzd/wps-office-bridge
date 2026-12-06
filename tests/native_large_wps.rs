@@ -19,6 +19,31 @@ fn official_147_page_wps_is_read_and_exported_byte_for_byte() {
     let tables = doc.table_structure().unwrap();
     assert_eq!(tables.len(), 20);
     assert_eq!(tables.iter().map(|table| table.rows.len()).sum::<usize>(), 160);
+    let tocs = doc.read_binary_cached_tocs().unwrap();
+    assert_eq!(tocs.len(), 1);
+    let toc = &tocs[0];
+    let paragraphs: Vec<_> = toc.paragraphs.iter().filter(|p| !p.text.trim().is_empty()).collect();
+    assert_eq!(paragraphs.len(), 84);
+    assert_eq!(paragraphs[0].text, "第一篇  开启全面建设社会主义现代化国家新征程\t1");
+    assert_eq!(paragraphs[83].text.trim(), "第六十五章  完善规划实施机制\t140");
+    assert!(paragraphs.iter().all(|p| {
+        let Some((title, number)) = p.text.trim().rsplit_once('\t') else {
+            return false;
+        };
+        !title.is_empty()
+            && number.parse::<u32>().is_ok()
+            && !title.contains("HYPERLINK")
+            && !title.contains("PAGEREF")
+    }));
+    let utf16: Vec<_> = doc.text.encode_utf16().collect();
+    for p in paragraphs {
+        assert!(p.spans.iter().all(|r| toc.field.start < r.start && r.end < toc.field.end));
+        let decoded = p.spans.iter().flat_map(|r| utf16[r.start as usize..r.end as usize].iter().copied()).collect::<Vec<_>>();
+        assert_eq!(String::from_utf16(&decoded).unwrap(), p.text);
+        if let Some(cp) = p.mark_cp {
+            assert_eq!(utf16[cp as usize], 13);
+        }
+    }
     assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
     assert_eq!(WpsDocument::open(path).unwrap().text, doc.text);
 }

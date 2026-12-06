@@ -423,6 +423,15 @@ WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- 
 表格。返回全表索引和主文档中脚注标记的 CP，不重排表格或脚注。本库实测两个兼容 DOC，
 其中正文浮动表格里的脚注正文可定长改写并逐字节撤回；这些不是原生 .wps 或桌面分页验收。
 
+### 读取原生二进制 WPS 的缓存目录
+
+`WpsDocument::read_binary_cached_tocs()` 读取正文里完整的顶层 TOC 域。
+它逐层区分代码和缓存结果，保留真实段落、制表符、缓存页码和对应的 UTF-16
+原始范围，供导入器按原位置恢复字形及格式；不执行域、不跟随链接、不重算页码。
+官方《十四五》147 页样本验证 84 条目录及 UTF-16 原位对应。
+目前这一步是 Bridge 的读取能力，不代表 WordCraft 已接上这些目录段落，
+也不代表视觉保真；原文件无修改导出仍逐字节一致。
+
 ### 原生正文的内嵌公式定位
 
 `BinaryWriter::read_binary_equation_references()` 从正文 EMBED 字段定位旧式公式，

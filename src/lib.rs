@@ -108,6 +108,7 @@ pub use binary_comments::BinaryComment;
 mod binary_textboxes;
 pub use binary_textboxes::{BinaryTextbox, BinaryTextboxStory};
 mod binary_footnotes;
+mod binary_toc;
 mod binary_drop_cap;
 mod binary_notes_settings;
 mod binary_float;
@@ -123,6 +124,7 @@ pub use binary_float::{
 };
 pub use binary_ruby::BinaryRubyAnnotation;
 pub use binary_drop_cap::{BinaryDropCap, DropCapPosition};
+pub use binary_toc::{BinaryCachedToc, BinaryCachedTocParagraph};
 pub use binary_footnotes::{
     BinaryFootnoteTableBinding,
     BinaryEndnote, BinaryEndnoteStories, BinaryFootnote, BinaryFootnoteStories,
