@@ -115,6 +115,22 @@ fn native_huangshi_page_field_in_an_outside_footer_shape() {
     assert_eq!(textbox.body, 2945..2977);
     let units: Vec<_> = document.text.encode_utf16().collect();
     let text = String::from_utf16(&units[textbox.body.start as usize..textbox.body.end as usize]).unwrap();
+    let spans = wpsio::fld::extract_field_spans(&text);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].field, 0..30);
+    assert_eq!(spans[0].instruction, 1..23);
+    assert_eq!(spans[0].result, Some(24..29));
+    let result_cp = textbox.body.start + u32::try_from(spans[0].result.as_ref().unwrap().start).unwrap();
+    assert_eq!(result_cp, 2969);
+    let formatting = document.formatting().unwrap();
+    for cp in result_cp..result_cp + 5 {
+        let run = formatting.resolve_at(document, cp).unwrap();
+        let size = run.character.iter().rev().find_map(|op| match op.attribute() {
+            Some(wpsio::sprm::CharAttr::FontSize(points)) => Some(points),
+            _ => None,
+        });
+        assert_eq!(size, Some(14.0));
+    }
     let fields = wpsio::fld::extract_fields(&text);
     assert_eq!(fields.len(), 1);
     assert_eq!(fields[0].cp, 0);

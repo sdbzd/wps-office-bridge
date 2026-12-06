@@ -14,6 +14,8 @@
 //!
 //! `FLD` is `ch`(1) + `flags`(1) + `data`(4).
 
+use std::ops::Range;
+
 use crate::errors::{WpsError, WpsFormatError};
 
 /// One field entry.
@@ -107,6 +109,19 @@ pub struct FieldText {
     pub result: String,
 }
 
+/// A complete field and its raw UTF-16 ranges within the supplied text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldSpan {
+    /// Extracted text fragments, excluding any nested field.
+    pub text: FieldText,
+    /// Entire field, including all delimiters.
+    pub field: Range<usize>,
+    /// Raw instruction region, including any nested field in that region.
+    pub instruction: Range<usize>,
+    /// Raw result region including nested fields; `None` means no separator.
+    pub result: Option<Range<usize>>,
+}
+
 /// The field characters, as `[MS-DOC]` writes them.
 pub const FIELD_BEGIN: char = '\u{13}';
 /// The separator between a field's instruction and its result.
@@ -127,13 +142,23 @@ pub const FIELD_END: char = '\u{15}';
 /// partial result.
 #[must_use]
 pub fn extract_fields(text: &str) -> Vec<FieldText> {
-    // One entry per open field: the CP, the instruction, the result, and
-    // whether the separator has been seen.
+    extract_field_spans(text).into_iter().map(|span| span.text).collect()
+}
+
+/// Locate complete field instructions and cached results in a story's text.
+///
+/// Offsets are UTF-16 code units relative to the supplied text. Add the story's
+/// starting CP before resolving formatting. The raw ranges preserve nested
+/// fields; the extracted fragments remain separate. An empty result and a
+/// result without a separator are different. An unclosed field is not reported.
+#[must_use]
+pub fn extract_field_spans(text: &str) -> Vec<FieldSpan> {
+    // One entry per open field, with the CP of its first separator.
     struct Open {
         cp: usize,
         instruction: String,
         result: String,
-        in_result: bool,
+        separator: Option<usize>,
     }
     let mut out = Vec::new();
     let mut stack: Vec<Open> = Vec::new();
@@ -146,19 +171,24 @@ pub fn extract_fields(text: &str) -> Vec<FieldText> {
                 cp,
                 instruction: String::new(),
                 result: String::new(),
-                in_result: false,
+                separator: None,
             }),
             FIELD_SEPARATOR => {
                 if let Some(top) = stack.last_mut() {
-                    top.in_result = true;
+                    top.separator.get_or_insert(cp);
                 }
             }
             FIELD_END => {
                 if let Some(top) = stack.pop() {
-                    out.push(FieldText {
-                        cp: top.cp,
-                        instruction: top.instruction,
-                        result: top.result,
+                    out.push(FieldSpan {
+                        text: FieldText {
+                            cp: top.cp,
+                            instruction: top.instruction,
+                            result: top.result,
+                        },
+                        field: top.cp..offset,
+                        instruction: top.cp + 1..top.separator.unwrap_or(cp),
+                        result: top.separator.map(|separator| separator + 1..cp),
                     });
                 }
             }
@@ -167,7 +197,7 @@ pub fn extract_fields(text: &str) -> Vec<FieldText> {
             // the outer one.
             _ => {
                 if let Some(top) = stack.last_mut() {
-                    if top.in_result {
+                    if top.separator.is_some() {
                         top.result.push(ch);
                     } else {
                         top.instruction.push(ch);
@@ -176,7 +206,7 @@ pub fn extract_fields(text: &str) -> Vec<FieldText> {
             }
         }
     }
-    out.sort_by_key(|f| f.cp);
+    out.sort_by_key(|f| f.field.start);
     out
 }
 
