@@ -15,7 +15,9 @@ use crate::{EffectiveRun, OoxmlWriter, WpsError, WpsFormatError};
 mod asian;
 mod fallback;
 mod inline;
-pub use asian::{BinaryKinsoku, KinsokuRules, line_breaks_with_kinsoku};
+pub use asian::{
+    BinaryKinsoku, BinaryParagraphTypography, KinsokuRules, line_breaks_with_kinsoku,
+};
 pub use fallback::{
     FittedText, FontStack, MeasuredText, ScaledGlyph, ScaledRun, ShapingFont, WrappedTextFragment,
     WrappedTextLine,
