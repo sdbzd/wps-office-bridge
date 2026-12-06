@@ -149,3 +149,20 @@ python scripts/compare_writer_toc_pdf.py ndrc-reference.pdf ndrc-candidate.pdf
 可得到六页，但第 3 页开头和官方不同，页码纵向也不同，不能作为修复。
 官方 PDF 物理第 2 页发布单位应单行，文字坐标约 x=360.0–486.5 pt、
 基线 y=769.1 pt；还要检查页脚没有挤掉应在第 2 页的最后一行正文。
+
+#### 同模板的三页图像版页脚对照
+
+[三页黄石公文](https://www.huangshi.gov.cn/xxxgk/2020_zc/2020_gfxwj/202511/t20251125_1282751.html)
+的官方 PDF 虽然没有可提取文字，仍可检验页脚几何。将附件保存为
+`huangshi.pdf`（SHA-256 `3af56efaaab549e0a29e0a853f8f36c7ea315cb8b9e5f547c35ab255dd2e3ccb`），
+从同页 WPS 附件导出候选 PDF 后在本地运行（需要 Poppler 的 `pdftoppm`）：
+
+```powershell
+python scripts/compare_writer_footer_raster.py huangshi.pdf candidate.pdf
+```
+
+工具逐页检查蓝色页脚横线和其下文字色块的数量、位置及范围，按 144 DPI
+光栅测量，边缘容差 1 pt。退出码 0 为匹配，1 为几何差异，2 为参考哈希、
+PDF 或工具错误。不检查候选总页数、文字内容、字形或 WPS 桌面保真。
+官方自比较三页全过；标准候选及仅切换缩进的诊断候选均未过。后者可使发布
+单位回到单行、横线高度接近官方，但文字色块右缘仍多出约 34.5 pt。
