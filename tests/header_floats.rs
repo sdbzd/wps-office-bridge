@@ -66,3 +66,62 @@ fn native_footer_shape_is_reused_on_each_page_with_its_measured_host() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires the pinned native Huangshi typography sample"]
+fn native_huangshi_page_field_in_an_outside_footer_shape() {
+    use wpsio::{BinaryTextboxStory, WriterSource, float_layout::AnchorOffset};
+
+    let directory = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let bytes = fs::read(Path::new(&directory).join("huangshi-typography.wps")).unwrap();
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+        unreachable!("expected native binary WPS");
+    };
+    let document = source.document();
+    let headers = document.section_headers().unwrap();
+    assert_eq!(headers.len(), 1);
+    assert!(!headers[0].different_even_pages && !headers[0].different_first_page);
+    assert_eq!(headers[0].declared(HeaderFooterSlot::DefaultFooter), Some(&(2921..2943)));
+    assert_eq!(headers[0].declared(HeaderFooterSlot::EvenFooter), None);
+
+    let page_sections = document.read_binary_page_sections().unwrap();
+    let setup = &page_sections[0].setup;
+    assert_eq!(setup.page_number_format.as_deref(), Some("numberInDash"));
+    let planned: Vec<_> = (1..=6)
+        .map(|number| PlannedPage {
+            section: 0,
+            number,
+            width: setup.width,
+            height: setup.height,
+            lines: vec![],
+        })
+        .collect();
+    let floats = document.read_binary_page_header_floats(&planned).unwrap();
+    let page_fields: Vec<_> = floats.iter().filter(|shape| shape.anchor.shape_id == 2051).collect();
+    assert_eq!(page_fields.len(), 6);
+    for (index, shape) in page_fields.iter().enumerate() {
+        assert_eq!(shape.page, index);
+        assert_eq!(shape.slot, HeaderFooterSlot::DefaultFooter);
+        assert_eq!(shape.anchor.cp, 2921);
+        assert_eq!(shape.anchor.horizontal.relative_from, "margin");
+        assert_eq!(shape.anchor.horizontal.offset, AnchorOffset::Align("outside".into()));
+    }
+
+    let boxes = document.read_binary_textboxes().unwrap();
+    assert_eq!(boxes.len(), 1);
+    let textbox = &boxes[0];
+    assert_eq!(textbox.story, BinaryTextboxStory::Header);
+    assert_eq!(textbox.shape_id, 2051);
+    assert_eq!(textbox.body, 2945..2977);
+    let units: Vec<_> = document.text.encode_utf16().collect();
+    let text = String::from_utf16(&units[textbox.body.start as usize..textbox.body.end as usize]).unwrap();
+    let fields = wpsio::fld::extract_fields(&text);
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0].cp, 0);
+    assert!(fields[0].instruction.split_whitespace().eq(["PAGE", r"\*", "MERGEFORMAT"]));
+    assert_eq!(fields[0].result, "- 1 -");
+    let section = &document.layout_sections().unwrap()[0];
+    assert_eq!(section.binary_page_number_label(1).as_deref(), Some(fields[0].result.as_str()));
+    assert_eq!(section.binary_page_number_label(6).as_deref(), Some("- 6 -"));
+    assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+}
