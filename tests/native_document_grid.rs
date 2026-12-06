@@ -131,3 +131,58 @@ fn native_grid_honors_the_table_line_height_compatibility_bit() {
             .is_err()
     );
 }
+
+#[test]
+#[ignore = "requires the pinned native Huangshi WPS sample"]
+fn native_huangshi_line_grid_is_not_an_explicit_paragraph_opt_out() {
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let bytes = fs::read(Path::new(&root).join("huangshi-grid.wps")).unwrap();
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("expected the native binary sample");
+    };
+    let document = source.document();
+    let sections = document.layout_sections().unwrap();
+    assert_eq!(sections.len(), 1);
+    let grid = sections[0].document_grid().unwrap();
+    assert_eq!(grid.mode, BinaryGridMode::LinesOnly);
+    assert_eq!(grid.line_pitch_twips, Some(312));
+    assert_eq!(grid.character_pitch_delta, Some(0));
+    assert_eq!(document.fib.ccp_text, 3713);
+    let formatting = document.formatting().unwrap();
+    for cp in 0..document.fib.ccp_text {
+        let layers = formatting.resolve_at(document, cp).unwrap();
+        assert_eq!(layers.paragraph_grid_override().unwrap(), None, "CP {cp}");
+        assert!(!layers.character.iter().any(|op| op.opcode == 0x0868), "CP {cp}");
+    }
+    // External measurement yields 23.17pt without the grid. Applying the
+    // stored active vertical grid yields two pitches, 31.20pt, not 15.60pt.
+    let measured = 294_259; // 23.17pt * 12,700 EMU/pt
+    assert_eq!(
+        document.snap_binary_grid_line_height_emu(0, measured, true, false).unwrap(),
+        Some(396_240)
+    );
+    assert_eq!(
+        document.snap_binary_grid_line_height_emu(0, measured, false, false).unwrap(),
+        Some(measured)
+    );
+    assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+}
+
+#[test]
+fn binary_paragraph_grid_override_preserves_absence_and_rejects_invalid_bool8() {
+    let mut formatting = wpsio::BinaryFormatting {
+        paragraph_style: 0,
+        character_style: None,
+        paragraph: Vec::new(),
+        character: vec![wpsio::Sprm { opcode: 0x0868, operand: vec![0] }],
+    };
+    assert_eq!(formatting.paragraph_grid_override().unwrap(), None);
+    formatting.paragraph.push(wpsio::Sprm { opcode: 0x2447, operand: vec![1] });
+    assert_eq!(formatting.paragraph_grid_override().unwrap(), Some(true));
+    formatting.paragraph.push(wpsio::Sprm { opcode: 0x2447, operand: vec![0] });
+    assert_eq!(formatting.paragraph_grid_override().unwrap(), Some(false));
+    for value in [vec![0x81], vec![2], vec![], vec![1, 0]] {
+        formatting.paragraph.last_mut().unwrap().operand = value;
+        assert!(formatting.paragraph_grid_override().is_err());
+    }
+}

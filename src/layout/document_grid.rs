@@ -2,7 +2,7 @@
 
 use super::SectionLayout;
 use crate::page_layout::EMU_PER_TWIP;
-use crate::{BinaryWriter, WpsDocument, WpsError, WpsFormatError};
+use crate::{BinaryFormatting, BinaryWriter, WpsDocument, WpsError, WpsFormatError};
 
 const GRID_MODE: u16 = 0x5032;
 const LINE_PITCH: u16 = 0x9031;
@@ -145,6 +145,29 @@ impl BinaryDocumentGrid {
             return Some(measured_height);
         };
         measured_height.checked_add((pitch - measured_height % pitch) % pitch)
+    }
+}
+
+impl BinaryFormatting {
+    /// Read whether this paragraph explicitly follows the section's vertical grid.
+    ///
+    /// `None` means no stored paragraph override; the binary default follows an
+    /// active section grid. This does not resolve the character-level grid flag or
+    /// table compatibility settings, and does not itself measure or snap a line.
+    ///
+    /// # Errors
+    /// Returns an error when the effective stored Bool8 is malformed.
+    pub fn paragraph_grid_override(&self) -> Result<Option<bool>, WpsError> {
+        let Some(prop) = self.paragraph.iter().rev().find(|prop| prop.opcode == 0x2447) else {
+            return Ok(None);
+        };
+        match prop.operand.as_slice() {
+            [0] => Ok(Some(false)),
+            [1] => Ok(Some(true)),
+            _ => Err(WpsFormatError::Inconsistent(
+                "invalid binary paragraph document-grid Bool8".into(),
+            ).into()),
+        }
     }
 }
 
