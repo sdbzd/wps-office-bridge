@@ -125,3 +125,45 @@ fn native_huangshi_page_field_in_an_outside_footer_shape() {
     assert_eq!(section.binary_page_number_label(6).as_deref(), Some("- 6 -"));
     assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
 }
+
+#[test]
+#[ignore = "requires the pinned native Huangshi typography sample"]
+fn native_huangshi_publisher_keeps_both_indent_units_and_literal_spaces() {
+    use wpsio::{BinaryParagraphAlignment, WriterSource, sprm::ParaAttr};
+
+    let directory = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let bytes = fs::read(Path::new(&directory).join("huangshi-typography.wps")).unwrap();
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+        unreachable!("expected native binary WPS");
+    };
+    let document = source.document();
+    let units: Vec<_> = document.text.encode_utf16().collect();
+    assert_eq!(
+        String::from_utf16(&units[2925..2943]).unwrap(),
+        "\u{0008}X黄石市人民政府发布     \r\r",
+    );
+    let formatting = document.formatting().unwrap();
+    assert_eq!(
+        formatting.resolve_paragraph_alignment_at(document, 2927).unwrap(),
+        Some(BinaryParagraphAlignment::End),
+    );
+    let publisher = formatting.resolve_at(document, 2927).unwrap();
+    let records: Vec<_> = publisher
+        .paragraph
+        .iter()
+        .filter(|op| matches!(op.opcode, 0x4456 | 0x4457 | 0x840f | 0x8411 | 0x845e | 0x8460))
+        .map(|op| (op.opcode, op.paragraph_attribute().unwrap()))
+        .collect();
+    assert_eq!(
+        records,
+        [
+            (0x4456, ParaAttr::IndentLeftChars(2280)),
+            (0x840f, ParaAttr::IndentLeft(4788)),
+            (0x845e, ParaAttr::IndentLeft(4788)),
+            (0x4457, ParaAttr::IndentFirstChars(2000)),
+            (0x8411, ParaAttr::IndentFirst(6400)),
+            (0x8460, ParaAttr::IndentFirst(6400)),
+        ],
+    );
+    assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+}
