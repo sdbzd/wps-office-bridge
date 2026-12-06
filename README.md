@@ -66,7 +66,7 @@ cargo clippy --locked --all-targets -- -D warnings
 文件变化会使对应套件失败，不会把缺样本算作通过。工作流不发布样本，不包含 WPS
 桌面回读和首字下沉专项验收。
 
-[公开原生 WPS 样本清单](tests/native_wps_samples.tsv) 记录了 32 份文件的来源和校验值。按清单准备文件后，可运行原样往返、结构解析和专项布局检查。
+[公开原生 WPS 样本清单](tests/native_wps_samples.tsv) 记录了 33 份文件的来源和校验值。按清单准备文件后，可运行原样往返、结构解析和专项布局检查。
 
 ```bash
 WPSIO_NATIVE_SAMPLES=/path/to/native-wps \
