@@ -28,7 +28,7 @@ pub(crate) fn references(
     original: &[u8],
     document: &WpsDocument,
 ) -> Result<Vec<BinaryEquationReference>, WpsError> {
-    let container = cfb::CompoundFile::open(Cursor::new(original))?;
+    let (container, _) = crate::container::open_compound(Cursor::new(original))?;
     if !container.is_storage("/ObjectPool") {
         return Ok(Vec::new());
     }

@@ -131,7 +131,7 @@ pub fn identify(bytes: &[u8]) -> Result<Format, WpsError> {
 
 /// Identify the app from an OLE2 container's main stream.
 fn identify_ole2(bytes: &[u8]) -> Result<Format, WpsError> {
-    let mut container = cfb::CompoundFile::open(Cursor::new(bytes))?;
+    let (mut container, _) = crate::container::open_compound(Cursor::new(bytes))?;
     if container.is_stream("/WordDocument") {
         let mut word = container.open_stream("/WordDocument")?;
         let mut fib_base = [0; 12];

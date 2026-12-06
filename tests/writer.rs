@@ -3383,3 +3383,59 @@ fn binary_section_direction_is_preserved_and_not_paginated_as_horizontal() {
         assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
     }
 }
+
+#[test]
+fn binary_writer_accepts_only_the_wps_difat_tail_and_keeps_original_bytes() {
+    const END: u32 = 0xfffffffe;
+    const FREE: u32 = 0xffffffff;
+    fn read_word(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+    }
+
+    // Add an inert stream to a valid Writer container, large enough for an
+    // external DIFAT (512-byte CFB v3 sectors). No external fixture needed.
+    let bytes = fixture(cfb::Version::V3);
+    let mut compound = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
+    compound.create_stream("InertPadding").unwrap().write_all(&vec![0x53; 8 * 1024 * 1024]).unwrap();
+    compound.flush().unwrap();
+    let mut bytes = compound.into_inner().into_inner();
+    assert_eq!(read_word(&bytes, 72), 1);
+    let difat = (read_word(&bytes, 68) as usize + 1) * 512;
+    let first_unused = difat + (read_word(&bytes, 44) as usize - 109) * 4;
+    assert_eq!(read_word(&bytes, first_unused), FREE);
+    assert_eq!(read_word(&bytes, difat + 508), END);
+    assert!(cfb::CompoundFile::open(Cursor::new(&bytes)).is_ok());
+    u32_at(&mut bytes, first_unused, END);
+    u32_at(&mut bytes, difat + 508, FREE);
+
+    assert!(cfb::CompoundFile::open(Cursor::new(&bytes)).is_err());
+    let WriterSource::Binary(mut source) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("expected binary Writer");
+    };
+    assert_eq!(source.document().text, "€😀好\r");
+    assert!(source.read_binary_equation_references().unwrap().is_empty());
+    assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+    source.replace_text_range(3..4, "字").unwrap();
+    assert!(matches!(source.to_bytes(), Err(wpsio::WpsError::Write(_))));
+    assert_eq!(read_word(&bytes, first_unused), END);
+    assert_eq!(read_word(&bytes, difat + 508), FREE);
+
+    let first_difat = read_word(&bytes, 68);
+    let first_fat = read_word(&bytes, 76);
+    let fat_for_first = read_word(&bytes, 76 + (first_fat as usize / 128) * 4);
+    let first_fat_marker = (fat_for_first as usize + 1) * 512 + first_fat as usize % 128 * 4;
+    for (at, invalid) in [
+        (first_unused - 4, END),      // terminator displaces an active FAT ID
+        (first_unused + 4, 0),        // extra, not padding
+        (difat + 508, first_difat),   // cycle
+        (difat, first_fat),           // duplicate allocation sector
+        (difat, first_difat),         // overlapping FAT / DIFAT
+        (difat, 0x7fff_ffff),         // out of range
+        (first_fat_marker, FREE),     // broken FAT identity
+    ] {
+        let previous = read_word(&bytes, at);
+        u32_at(&mut bytes, at, invalid);
+        assert!(WriterSource::from_bytes(&bytes).is_err(), "accepted mutation at {at}");
+        u32_at(&mut bytes, at, previous);
+    }
+}

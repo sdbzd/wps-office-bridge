@@ -114,7 +114,7 @@ OLE2 二进制 `.wps/.wpt`；单独标注的 OOXML 项不能替原生格式背�
 
 | 编号 | 能力 | 读 | 写 | 排 | WPS 桌面 | 当前边界 | 回归证据 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| FMT-01 | 普通二进制 .wps/.wpt：原样保存 | 有 | 不适用 | 不适用 | 待验 | GitHub 回归校验哈希后验证 32 份原生 .wps 逐字节一致 | CI `tests/writer.rs::binary_writer_preserves_formatting_and_extensions_in_both_cfb_versions`; 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
+| FMT-01 | 普通二进制 .wps/.wpt：原样保存 | 有 | 不适用 | 不适用 | 待验 | 常规 32 份原生 .wps 逐字节一致；另有可选 147 页政府样本验证旧版尾标记的读取与原样导出，不支持原地编辑 | CI `tests/writer.rs::binary_writer_preserves_formatting_and_extensions_in_both_cfb_versions`; 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
 | FMT-02 | .wpsx/.docx 路由与独立 OOXML 路径 | 有 | 部分 | 部分 | 待验 | 按容器识别；OOXML 的读写/布局不计入原生 .wps 支持率 | CI `tests/writer.rs::ooxml_template_routes_by_manifest_and_keeps_original_package`; CI `tests/ooxml.rs::local_edits_cover_named_style_table_and_section` |
 | FMT-03 | 早期专有容器或加密文件 | 缺 | 缺 | 不适用 | 待验 | 只验清楚拒绝：OLE2 包装的加密 OOXML 与加密 DOC 返回加密错误，Word 6 返回不支持；未验证早期 WPS 专有容器，不解密 | CI `tests/format_boundary.rs::encrypted_package_requires_both_root_streams`; 样本 `tests/format_boundary.rs::public_format_boundaries_are_refused` |
 | FMT-04 | 未知流与不支持的变长编辑 | 部分 | 缺 | 不适用 | 待验 | 已知定长编辑保留其他内容；拒绝未支持操作；真实 .wps 正文与外置表格属性编辑可换序并逐项撤回 | 样本 `tests/native_table_geometry_edits.rs::native_text_and_external_table_edits_compose_and_revert_byte_exactly`; CI `tests/writer.rs::binary_writer_preserves_formatting_and_extensions_in_both_cfb_versions`; CI `tests/writer.rs::nested_stream_edits_are_exact_and_failures_leave_the_image_unchanged` |
