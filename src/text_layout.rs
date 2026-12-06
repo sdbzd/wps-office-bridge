@@ -13,10 +13,14 @@ use crate::word_xml::{WORD_NAMESPACES, child, value};
 use crate::{EffectiveRun, OoxmlWriter, WpsError, WpsFormatError};
 
 mod asian;
+mod binary_typography;
 mod fallback;
 mod inline;
 pub use asian::{
     BinaryKinsoku, BinaryParagraphTypography, KinsokuRules, line_breaks_with_kinsoku,
+};
+pub use binary_typography::{
+    BinaryDocumentTypography, BinaryGridPunctuationCompatibility, BinaryPunctuationCompression,
 };
 pub use fallback::{
     FittedText, FontStack, MeasuredText, ScaledGlyph, ScaledRun, ShapingFont, WrappedTextFragment,

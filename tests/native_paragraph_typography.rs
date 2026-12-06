@@ -71,3 +71,38 @@ fn native_huangshi_stores_line_end_and_line_start_preferences_independently() {
     }
     assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
 }
+
+#[test]
+#[ignore = "requires the two pinned native Huangshi WPS samples"]
+fn native_huangshi_document_compression_is_not_punctuation_kerning() {
+    use wpsio::text_layout::{
+        BinaryDocumentTypography, BinaryGridPunctuationCompatibility, BinaryPunctuationCompression,
+    };
+    let dir = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for (name, kern_punctuation, compression, suppress) in [
+        ("huangshi-grid.wps", true, BinaryPunctuationCompression::None, false),
+        (
+            "huangshi-typography.wps", false, BinaryPunctuationCompression::Punctuation, true,
+        ),
+    ] {
+        let bytes = fs::read(Path::new(&dir).join(name)).unwrap();
+        let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+            panic!("expected native binary WPS");
+        };
+        let doc = source.document();
+        assert_eq!(doc.read_binary_kinsoku().unwrap(), None, "{name}");
+        assert_eq!(
+            doc.read_binary_document_typography().unwrap(),
+            Some(BinaryDocumentTypography {
+                kern_punctuation,
+                compression,
+                grid_compatibility: Some(BinaryGridPunctuationCompatibility {
+                    suppress_hanging_punctuation: suppress,
+                    suppress_asian_character_compression: suppress,
+                }),
+            }),
+            "{name}"
+        );
+        assert_eq!(source.to_bytes().unwrap().as_ref(), bytes, "{name}");
+    }
+}
