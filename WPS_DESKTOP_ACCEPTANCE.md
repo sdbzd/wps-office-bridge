@@ -98,3 +98,26 @@ python scripts/compare_writer_toc_pdf.py ndrc-reference.pdf ndrc-candidate.pdf
 正文行距从约 23.17 pt 回到 31.20 pt（两个网格节距），符合官方 PDF 的
 对应测量。但第 2 页开始行断点和部分文字坐标仍不同，不能算整份版式通过。
 不要为了得到相同页数改写原文件或全局增大行距。
+
+### 黄石另一份公文的标点对照
+
+用清单中的 `huangshi-typography.wps` 及[发布页](https://www.huangshi.gov.cn/xxxgk/2020_zc/2020_gfxwj/202604/t20260421_1322212.html)的两个固定版式附件：
+
+- 六页 PDF `W020260421350546227318.pdf`（SHA-256 `6aeefd5ce2039a51b4c6f75f6564bd715ad92d51a4226a1e4a93422557675906`）。
+- 六页 OFD `W020260421350545965621.ofd`（SHA-256 `1034a50dd0981bd1a022f7c63a62962477a6946ce0329e1d0f3271b23fc16227`）。只读其页内容 XML，不需要安装或提取附件字体。
+
+查物理第 1 页：收件单位首行结束于“管委会，”；下一段首行结束于“年）》”，
+续行从“已经市人民政府同意”开始。这两个断点在 PDF 和 OFD 都能核实。OFD
+第二个断点附近的“）”到“》”字位相差约 10.8 pt，不能视为独立应用
+等宽字进后得到的 16 pt，也不能把这个差值写成通用算法。
+
+原件 CP 51/103 段落允许行尾悬挂、关闭行首紧排。文档级 DopTypography
+存储“仅压缩标点”且关闭标点字距调整；另一份 10 页黄石样本没有压缩，却
+明确开启标点字距调整。六页原件的两个网格相关兼容位均置位，固定版式仍显示
+上述断点，不能单凭位值断言 WPS 在仅行网格下如何处理。参见
+[MS-DOC DopTypography](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/d6676a31-1afb-40c8-a5c1-745f4e632c87)
+和 [Copts](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/93788691-b8f0-44a8-8fee-a8d6491dc0c4)。
+
+在同一套字体、页面尺寸和网格下，分别比较原版、仅悬挂、仅压缩、两者均启用，
+保留明确禁用和普通汉字的对照。已有隔离结果仅恢复收件单位首行；下一段仍多
+一行，候选仍七页。上述读回测试和坐标对照不是桌面验收。
