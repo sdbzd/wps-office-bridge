@@ -100,3 +100,42 @@ fn official_indicator_table_preserves_external_rows_and_cell_padding() {
     assert_eq!((default.left, default.right), (108, 108));
     assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
 }
+
+#[test]
+#[ignore = "requires the verified public NDRC sample in WPSIO_LARGE_NATIVE_WPS"]
+fn official_indicator_table_resolves_single_spacing_over_fixed_style() {
+    use wpsio::BinaryLineSpacing;
+
+    let path = std::env::var_os("WPSIO_LARGE_NATIVE_WPS").expect("set WPSIO_LARGE_NATIVE_WPS");
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(bytes.len(), 47_132_160);
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("expected a binary Writer source");
+    };
+    let doc = source.document();
+    let tables = doc.table_structure().unwrap();
+    let table = tables.iter().find(|table| table.cp == (11_780..12_598)).unwrap();
+    let formatting = doc.formatting().unwrap();
+    let text: Vec<_> = doc.text.encode_utf16().collect();
+    // These labels contain two native paragraphs, unlike the wrapped body cells.
+    for (row, cell, paragraphs) in [(2, 0, 2), (5, 0, 2), (8, 0, 2), (15, 0, 2), (20, 0, 2),
+                                    (2, 4, 1), (3, 4, 1), (5, 4, 1), (8, 4, 1)] {
+        let cp = &table.rows[row].cells[cell].text;
+        let units = &text[cp.start as usize..cp.end as usize];
+        assert_eq!(units.iter().filter(|&&unit| unit == 13).count() + 1, paragraphs);
+        assert!(units.iter().all(|&unit| unit != 11), "row {row}, cell {cell}");
+        let spans: Vec<_> = formatting.paragraphs.iter()
+            .filter(|entry| entry.cp.end > cp.start && entry.cp.start < cp.end).collect();
+        assert_eq!(spans.len(), paragraphs, "row {row}, cell {cell}");
+        for span in spans {
+            let effective = formatting.resolve_at(doc, span.cp.start.max(cp.start)).unwrap();
+            let operands: Vec<_> = effective.paragraph.iter().filter(|op| op.opcode == 0x6412)
+                .map(|op| op.operand.as_slice()).collect();
+            // Inherited fixed 588 twips is overridden by direct single spacing.
+            assert_eq!(operands, [&[0xb4, 0xfd, 0, 0][..], &[0xf0, 0, 1, 0][..]]);
+            assert_eq!(effective.line_spacing().unwrap(), Some(BinaryLineSpacing::Multiple(240)));
+            assert_eq!(effective.paragraph_grid_override().unwrap(), Some(false));
+        }
+    }
+    assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+}
