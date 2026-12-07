@@ -1567,3 +1567,67 @@ fn native_ujs_locates_eight_embedded_equations_without_opening_them() {
     );
     assert_eq!(writer.to_bytes().unwrap().as_ref(), bytes);
 }
+
+#[test]
+#[ignore = "requires wuhan-long-table.wps from tests/native_wps_samples.tsv"]
+fn native_wuhan_long_table_preserves_mixed_grid_and_vertical_merge() {
+    let dir = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    let bytes = fs::read(Path::new(&dir).join("wuhan-long-table.wps")).unwrap();
+    let WriterSource::Binary(source) = WriterSource::from_bytes(&bytes).unwrap() else {
+        panic!("expected native binary WPS");
+    };
+    let doc = source.document();
+    let ts = doc.table_structure().unwrap();
+    let mut matches = ts
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.depth == 1 && t.cp == (1489..149408));
+    let (table_index, table) = matches.next().unwrap();
+    assert!(matches.next().is_none());
+    assert_eq!(table.grid_edges, [-15, 540, 587, 8054, 9494]);
+    assert_eq!(table.rows.len(), 3224);
+    let cells = |row: usize| {
+        table.rows[row]
+            .cells
+            .iter()
+            .map(|c| (c.columns.clone().unwrap(), c.edges.unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cells(0), [(0..4, (-15, 9494))]);
+    assert_eq!(
+        cells(130),
+        [(0..1, (-15, 540)), (1..3, (540, 8054)), (3..4, (8054, 9494))]
+    );
+    assert_eq!(
+        cells(3223),
+        [(0..2, (-15, 587)), (2..3, (587, 8054)), (3..4, (8054, 9494))]
+    );
+    assert_eq!(table.rows[133].cp, 5040..5062);
+    assert_eq!(table.rows[134].cp, 5062..5085);
+    assert_eq!(table.rows[105].properties.repeat_header, None);
+    assert_eq!(table.rows[140].properties.repeat_header, None);
+    let units = doc.text.encode_utf16().collect::<Vec<_>>();
+    for i in [105, 140] {
+        let range = &table.rows[i].cells[0].text;
+        assert_eq!(
+            String::from_utf16_lossy(&units[range.start as usize..range.end as usize]),
+            "序号"
+        );
+    }
+    let root = &table.rows[2443].cells[0];
+    let tail = &table.rows[2444].cells[0];
+    assert_eq!(root.row_span, 2);
+    assert_eq!(root.merged_into, None);
+    assert_eq!(
+        tail.merged_into,
+        Some(wpsio::TableCellAddress {
+            table: table_index,
+            row: 2443,
+            cell: 0,
+        })
+    );
+    assert_eq!(root.columns, tail.columns);
+    assert_eq!(root.flags.map(|flags| (flags >> 5) & 3), Some(3));
+    assert_eq!(tail.flags.map(|flags| (flags >> 5) & 3), Some(1));
+    assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
+}
