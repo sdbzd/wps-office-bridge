@@ -77,7 +77,7 @@ OLE2 二进制 `.wps/.wpt`；单独标注的 OOXML 项不能替原生格式背�
 
 | 编号 | 能力 | 读 | 写 | 排 | WPS 桌面 | 当前边界 | 回归证据 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| TBL-01 | 行列网格、嵌套、合并结构读取 | 部分 | 缺 | 部分 | 待验 | 能解析行列和合并关系；真实长表覆盖两套列界和内嵌纵向合并；不保证消费端保留布局，未实现原生结构写回 | 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip`；样本 `tests/native_wps.rs::native_wuhan_long_table_preserves_mixed_grid_and_vertical_merge` |
+| TBL-01 | 行列网格、嵌套、合并结构读取 | 部分 | 缺 | 部分 | 待验 | 能解析行列和合并关系；真实长表覆盖两套列界和内嵌纵向合并；不保证消费端保留布局，未实现原生结构写回 | 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip`; 样本 `tests/native_wps.rs::native_wuhan_long_table_preserves_mixed_grid_and_vertical_merge` |
 | TBL-02 | 首选表宽/单元格宽、单位与自动列宽 | 部分 | 部分 | 部分 | 待验 | 已有宽度可作定长修改；可区分直接自动调宽、显式关闭、缺省和保留值，尚不决策整表布局、不写此标志 | CI `tests/writer.rs::binary_table_row_exposes_direct_geometry_and_repeat_header`; CI `tests/binary_table_autofit.rs::direct_settings_are_distinct_and_last_operand_wins`; 样本 `tests/binary_table_autofit.rs::genuine_native_rows_distinguish_explicit_auto_fit_from_width`; 样本 `tests/native_table_geometry_edits.rs::native_direct_table_geometry_edits_touch_only_target_bytes` |
 | TBL-03 | 单元格内边距和逐格覆盖 | 部分 | 部分 | 部分 | 待验 | 真实样本验证已有直接值修改；不代表可任意创建操作数 | 样本 `tests/native_table_geometry_edits.rs::native_direct_table_geometry_edits_touch_only_target_bytes` |
 | TBL-04 | 行高、跨页断行和重复表头 | 部分 | 部分 | 部分 | 待验 | 已有行属性可定长修改；重复带脚注表头有布局回归 | CI `tests/writer.rs::binary_table_row_exposes_direct_geometry_and_repeat_header`; CI `tests/writer.rs::binary_tables_repeat_leading_headers_between_columns_and_pages`; 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
