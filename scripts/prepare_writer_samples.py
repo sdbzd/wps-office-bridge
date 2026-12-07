@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 
@@ -46,6 +47,14 @@ def matches(path, expected):
         return file_digest(file, "sha256").hexdigest() == expected
 
 
+def retryable_transport(result):
+    # Inspect the last backend's failure, not an earlier error included for diagnostics.
+    details = result.stderr.rsplit("; alternate: ", 1)[-1].lower()
+    return result.returncode in (7, 28, 56) or (
+        result.returncode == 35 and ("connection reset" in details or "bad ecpoint" in details)
+    )
+
+
 def download(command, url, fallback_curl=None, runner=subprocess.run):
     # Some origins reject the default OpenSSL group. Keep verification on.
     variants = ([], ["--curves", "P-256:X25519:P-384"],
@@ -55,14 +64,9 @@ def download(command, url, fallback_curl=None, runner=subprocess.run):
         if result.returncode != 35 or "bad ecpoint" not in result.stderr.lower():
             break
 
-    # Try a different Windows TLS backend and HTTP/1.1 only for a timeout,
-    # connection reset, or the specific EC negotiation error. Never switch on
-    # certificate, HTTP status, or checksum errors.
-    details = result.stderr.lower()
-    transient = result.returncode in (28, 56) or (
-        result.returncode == 35 and ("connection reset" in details or "bad ecpoint" in details)
-    )
-    if transient and fallback_curl and command[0] != fallback_curl:
+    # Try an alternate TLS backend only for recoverable connection failures.
+    # Certificate, HTTP status and checksum errors stay hard failures.
+    if retryable_transport(result) and fallback_curl and command[0] != fallback_curl:
         alternate = [fallback_curl, *command[1:], "--http1.1", "--", url]
         retry = runner(alternate, capture_output=True, text=True)
         if retry.returncode:
@@ -91,6 +95,12 @@ def prepare(sample, output, verify_only, curl, fallback_curl=None):
             if referer:
                 command.extend(["--referer", referer])
             result = download(command, url, fallback_curl)
+            if retryable_transport(result):
+                # Reattempt this one sample after both backends report a transient failure.
+                # Other downloaded samples remain hash-verified; discard partial bytes.
+                staged.unlink(missing_ok=True)
+                time.sleep(2)
+                result = download(command, url, fallback_curl)
             if result.returncode:
                 return name, f"download failed ({result.stderr.strip() or result.returncode})"
             if not matches(staged, expected):

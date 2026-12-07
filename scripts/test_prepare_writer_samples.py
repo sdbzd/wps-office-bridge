@@ -57,3 +57,60 @@ class DownloadFallback(TestCase):
                 (sample[0], "downloaded SHA-256 did not match the manifest"),
             )
             self.assertFalse((root / sample[0]).exists())
+
+    def test_connect_failure_uses_alternate_with_verification(self):
+        with patch("builtins.print"), patch.object(
+            samples.subprocess, "run", side_effect=[self.response(7, "connect failed"), self.response(0)]
+        ) as runner:
+            self.assertEqual(samples.download(self.command, self.url, "second-curl", runner).returncode, 0)
+        self.assertEqual(runner.call_count, 2)
+        for call in runner.call_args_list:
+            self.assertNotIn("--insecure", call.args[0])
+            self.assertIn("=https", call.args[0])
+
+    def test_transient_failure_retries_only_affected_sample(self):
+        sample = ("fundamentals.wps", sha256(b"pinned").hexdigest(), self.url, None)
+        calls = []
+
+        def fetch(command, url, fallback):
+            staged = Path(command[command.index("--output") + 1])
+            self.assertFalse(staged.exists())
+            calls.append(staged)
+            if len(calls) == 1:
+                staged.write_bytes(b"partial")
+                return self.response(35, "primary: connection reset; alternate: connection reset")
+            staged.write_bytes(b"pinned")
+            return self.response(0)
+
+        with TemporaryDirectory() as directory, patch.object(
+            samples, "download", side_effect=fetch
+        ), patch.object(samples.time, "sleep") as sleeper:
+            root = Path(directory)
+            self.assertEqual(samples.prepare(sample, root, False, "first-curl", "second-curl"), (sample[0], None))
+            self.assertEqual((root / sample[0]).read_bytes(), b"pinned")
+            self.assertEqual(samples.prepare(sample, root, False, "first-curl", "second-curl"), (sample[0], None))
+            sleeper.assert_called_once_with(2)
+        self.assertEqual(len(calls), 2)
+
+    def test_later_certificate_error_does_not_retry_previous_tls_reset(self):
+        sample = ("fundamentals.wps", sha256(b"pinned").hexdigest(), self.url, None)
+        with TemporaryDirectory() as directory, patch.object(
+            samples, "download", return_value=self.response(60, "primary: connection reset; alternate: certificate error")
+        ) as runner, patch.object(samples.time, "sleep") as sleeper:
+            root = Path(directory)
+            self.assertIn("certificate error", samples.prepare(sample, root, False, "first-curl", "second-curl")[1])
+            self.assertFalse((root / sample[0]).exists())
+            sleeper.assert_not_called()
+        runner.assert_called_once()
+
+    def test_second_transfer_failure_stays_failed(self):
+        sample = ("fundamentals.wps", sha256(b"pinned").hexdigest(), self.url, None)
+        response = self.response(35, "connection reset")
+        with TemporaryDirectory() as directory, patch.object(
+            samples, "download", return_value=response
+        ) as runner, patch.object(samples.time, "sleep") as sleeper:
+            root = Path(directory)
+            self.assertIn("download failed", samples.prepare(sample, root, False, "first-curl", "second-curl")[1])
+            self.assertFalse((root / sample[0]).exists())
+            sleeper.assert_called_once_with(2)
+        self.assertEqual(runner.call_count, 2)
