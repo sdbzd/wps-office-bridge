@@ -1631,3 +1631,110 @@ fn native_wuhan_long_table_preserves_mixed_grid_and_vertical_merge() {
     assert_eq!(tail.flags.map(|flags| (flags >> 5) & 3), Some(1));
     assert_eq!(source.to_bytes().unwrap().as_ref(), bytes);
 }
+
+#[test]
+#[ignore = "requires the native WPS corpus in WPSIO_NATIVE_SAMPLES"]
+fn native_direct_line_spacing_edit_preserves_other_binary_content() {
+    use wpsio::BinaryLineSpacing::{AtLeast, Exact, Multiple};
+
+    let root = env::var_os("WPSIO_NATIVE_SAMPLES").expect("set WPSIO_NATIVE_SAMPLES");
+    for (name, start, mark, before, after) in [
+        ("futian-01.wps", 0, 3, Exact(580), Exact(579)),
+        ("fujian-01.wps", 0, 0, Multiple(240), Multiple(241)),
+        ("futian-02.wps", 176, 176, Multiple(360), Multiple(361)),
+        ("ujs-paper.wps", 5178, 5195, AtLeast(223), AtLeast(224)),
+        ("yuexiu-02.wps", 4, 9, Multiple(248), Multiple(249)),
+    ] {
+        let original = fs::read(Path::new(&root).join(name)).unwrap();
+        let WriterSource::Binary(mut w) = WriterSource::from_bytes(&original).unwrap() else {
+            panic!("{name}: expected native WPS");
+        };
+        let baseline = w.document().clone();
+        assert!(baseline.container.get("WpsCustomData").is_some(), "{name}");
+        let formatting = baseline.formatting().unwrap();
+        for cp in [start, mark] {
+            assert_eq!(
+                formatting
+                    .resolve_at(&baseline, cp)
+                    .unwrap()
+                    .line_spacing()
+                    .unwrap(),
+                Some(before),
+                "{name} at {cp}"
+            );
+        }
+        w.set_paragraph_line_spacing(mark, before)
+            .unwrap_or_else(|e| panic!("{name}:{mark} of {} {e}", baseline.fib.ccp_text));
+        assert_eq!(w.to_bytes().unwrap().as_ref(), original);
+        w.set_paragraph_line_spacing(mark, after).unwrap();
+        let changed = w.to_bytes().unwrap();
+        assert_eq!(changed.len(), original.len());
+        assert_eq!(
+            changed
+                .iter()
+                .zip(&original)
+                .filter(|(a, b)| a != b)
+                .count(),
+            1,
+            "{name} at {mark}"
+        );
+        let WriterSource::Binary(mut reopened) = WriterSource::from_bytes(&changed).unwrap() else {
+            panic!("{name}: expected binary result");
+        };
+        let doc = reopened.document();
+        let output = doc.formatting().unwrap();
+        assert_eq!(doc.text, baseline.text);
+        assert_eq!(output.characters, formatting.characters);
+        for cp in [start, mark] {
+            assert_eq!(
+                output.resolve_at(doc, cp).unwrap().line_spacing().unwrap(),
+                Some(after),
+                "{name} at {cp}"
+            );
+        }
+        for p in &formatting.paragraphs {
+            let cp = p.cp.start;
+            let mut was = formatting.resolve_at(&baseline, cp).unwrap();
+            let mut now = output.resolve_at(doc, cp).unwrap();
+            if p.cp.contains(&mark) {
+                assert_eq!(now.line_spacing().unwrap(), Some(after));
+                was.paragraph.retain(|op| op.opcode != 0x6412);
+                now.paragraph.retain(|op| op.opcode != 0x6412);
+            }
+            assert_eq!(was, now, "{name} other formatting at {cp}");
+        }
+        reopened.set_paragraph_line_spacing(mark, before).unwrap();
+        assert_eq!(reopened.to_bytes().unwrap().as_ref(), original, "{name}");
+    }
+
+    let original = fs::read(Path::new(&root).join("ujs-paper.wps")).unwrap();
+    let WriterSource::Binary(mut w) = WriterSource::from_bytes(&original).unwrap() else {
+        panic!("expected native WPS");
+    };
+    assert_eq!(
+        w.document()
+            .resolve_formatting_at(9958)
+            .unwrap()
+            .line_spacing()
+            .unwrap(),
+        Some(AtLeast(0))
+    );
+    assert!(
+        w.set_paragraph_line_spacing(9958, AtLeast(1)).is_err(),
+        "inherited minimum"
+    );
+    assert!(26898 >= w.document().fib.ccp_text);
+    assert_eq!(
+        w.document()
+            .resolve_formatting_at(26898)
+            .unwrap()
+            .line_spacing()
+            .unwrap(),
+        Some(Multiple(281))
+    );
+    assert!(
+        w.set_paragraph_line_spacing(26898, Multiple(282)).is_err(),
+        "non-main story"
+    );
+    assert_eq!(w.to_bytes().unwrap().as_ref(), original);
+}

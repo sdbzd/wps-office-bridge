@@ -96,6 +96,23 @@ impl BinaryWriter<'_> {
         self.document.replace_drop_cap(paragraph_mark_cp, cap)
     }
 
+    /// Replace one existing, directly stored binary paragraph line-spacing rule.
+    ///
+    /// Select a normal paragraph mark in the main story by UTF-16 position.
+    /// This preserves the surrounding paragraph, named styles and binary
+    /// structure; it does not insert a missing property or change the layout engine.
+    ///
+    /// # Errors
+    /// Returns an error for invalid values, non-paragraph or out-of-story marks,
+    /// inherited or ambiguous spacing, piece overrides, or a shared PAPX edit.
+    pub fn set_paragraph_line_spacing(
+        &mut self,
+        paragraph_mark_cp: u32,
+        spacing: crate::BinaryLineSpacing,
+    ) -> Result<(), WpsError> {
+        self.document.replace_line_spacing(paragraph_mark_cp, spacing)
+    }
+
     /// Set continuous-section column balancing in the binary DOP in place.
     ///
     /// # Errors
