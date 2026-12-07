@@ -3439,3 +3439,135 @@ fn binary_writer_accepts_only_the_wps_difat_tail_and_keeps_original_bytes() {
         u32_at(&mut bytes, at, previous);
     }
 }
+
+#[test]
+fn binary_line_spacing_writer_validates_scope_and_keeps_the_exact_flag() {
+    use wpsio::BinaryLineSpacing::{AtLeast, Exact, Multiple};
+
+    fn line_fixture(
+        body_len: u32,
+        prior_mark: Option<u16>,
+        repeated: bool,
+        bad_flag: bool,
+        piece_override: bool,
+        external: bool,
+    ) -> Vec<u8> {
+        let data = [0x12, 0x64, 0x98, 0xfe, 1, 0]; // Exact 360, flag 1.
+        let input = if piece_override {
+            fixture_with_prms(
+                cfb::Version::V3,
+                vec![vec![0x12, 0x64, 120, 0, 0, 0]],
+                [0, 0, 1],
+            )
+        } else {
+            fixture(cfb::Version::V3)
+        };
+        let mut container = Container::from_bytes(&input).unwrap();
+        let mut word = container.require("WordDocument").unwrap().to_vec();
+        u32_at(&mut word, 0x4c, body_len);
+        if let Some(mark) = prior_mark {
+            u16_at(&mut word, 0x822, mark);
+        }
+        let mut direct = data.to_vec();
+        if repeated {
+            direct.extend(data);
+        }
+        if bad_flag {
+            direct[4] = 2;
+        }
+        let mut stored = direct.clone();
+        if external {
+            let mut stream = (direct.len() as u16).to_le_bytes().to_vec();
+            stream.extend(direct);
+            container.set("Data", stream);
+            stored = vec![0x46, 0x66, 0, 0, 0, 0];
+        }
+        let page = &mut word[9 * 512..10 * 512];
+        u32_at(page, 4, 0x826); // CP 4 ends at this physical offset.
+        page[8] = 240;
+        page[480..511].fill(0);
+        page[481] = ((stored.len() + 2) / 2) as u8;
+        u16_at(page, 482, 1);
+        page[484..484 + stored.len()].copy_from_slice(&stored);
+        container.set("WordDocument", word);
+        container.to_bytes().unwrap()
+    }
+
+    for external in [false, true] {
+        let input = line_fixture(5, None, false, false, false, external);
+        let WriterSource::Binary(mut w) = WriterSource::from_bytes(&input).unwrap() else {
+            panic!("expected binary Writer");
+        };
+        assert_eq!(
+            w.document()
+                .resolve_formatting_at(4)
+                .unwrap()
+                .line_spacing()
+                .unwrap(),
+            Some(Exact(360))
+        );
+        for (cp, rule) in [
+            (3, AtLeast(400)),
+            (u32::MAX, Multiple(240)),
+            (4, Exact(0)),
+            (4, Exact(31681)),
+            (4, AtLeast(u16::MAX)),
+            (4, Multiple(31681)),
+        ] {
+            assert!(w.set_paragraph_line_spacing(cp, rule).is_err());
+            assert_eq!(w.to_bytes().unwrap().as_ref(), input);
+        }
+        w.set_paragraph_line_spacing(4, Exact(359)).unwrap();
+        let changed = w.to_bytes().unwrap();
+        assert_eq!(input.len(), changed.len());
+        assert_eq!(
+            input
+                .iter()
+                .zip(changed.iter())
+                .filter(|(x, y)| x != y)
+                .count(),
+            1,
+            "exact spacing retains its legal stored flag"
+        );
+        let WriterSource::Binary(mut w) = WriterSource::from_bytes(&changed).unwrap() else {
+            panic!("expected binary Writer");
+        };
+        for rule in [
+            Exact(359),
+            AtLeast(0),
+            AtLeast(31680),
+            Multiple(31680),
+            Multiple(0),
+        ] {
+            w.set_paragraph_line_spacing(4, rule).unwrap();
+            assert_eq!(
+                w.document()
+                    .resolve_formatting_at(4)
+                    .unwrap()
+                    .line_spacing()
+                    .unwrap(),
+                Some(rule)
+            );
+        }
+        // Last transition to max and back intentionally leaves the flag 1, as in the input.
+        w.set_paragraph_line_spacing(4, Exact(31680)).unwrap();
+        w.set_paragraph_line_spacing(4, Exact(360)).unwrap();
+        assert_eq!(w.to_bytes().unwrap().as_ref(), input);
+    }
+
+    for original in [
+        fixture(cfb::Version::V3),
+        line_fixture(4, None, false, false, false, false),
+        line_fixture(5, Some(13), false, false, false, false),
+        line_fixture(5, Some(7), false, false, false, false),
+        line_fixture(5, None, true, false, false, false),
+        line_fixture(5, None, false, true, false, false),
+        line_fixture(5, None, false, false, true, false),
+    ] {
+        let WriterSource::Binary(mut w) = WriterSource::from_bytes(&original).unwrap() else {
+            panic!("expected binary Writer");
+        };
+        assert!(w.set_paragraph_line_spacing(4, Multiple(362)).is_err());
+        assert_eq!(w.to_bytes().unwrap().as_ref(), original);
+    }
+}
