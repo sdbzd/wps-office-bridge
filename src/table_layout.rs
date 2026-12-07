@@ -11,6 +11,20 @@ const CELL_RANGE_VERTICAL_ALIGN: u16 = 0xd62c;
 const CELL_VERTICAL_ALIGN_SHIFT: u32 = 7;
 const CELL_VERTICAL_ALIGN_MASK: u16 = 0b11 << CELL_VERTICAL_ALIGN_SHIFT;
 
+/// Direct binary `sprmTFAutofit` as stored on a table row.
+/// This does not resolve a table style or make a whole-table layout decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryTableAutoFit {
+    /// No direct setting was stored on this row.
+    Unspecified,
+    /// The row explicitly disables automatic column resizing.
+    Fixed,
+    /// The row explicitly enables automatic column resizing.
+    FitContents,
+    /// The last stored operand is not a valid Bool8 value.
+    Invalid,
+}
+
 /// Stored row height constraint, in twips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowHeight {
@@ -347,6 +361,28 @@ pub struct TableRowProperties {
 }
 
 impl TableRowProperties {
+    /// Read the last direct auto-fit modifier (MS-DOC §2.6.3).
+    ///
+    /// A missing setting is not the same as an explicit fixed layout: a
+    /// caller must also consider any inherited style and the other rows
+    /// before selecting the layout of the entire table. The preferred width
+    /// and stored column boundaries are independent of this flag.
+    #[must_use]
+    pub fn direct_auto_fit(&self) -> BinaryTableAutoFit {
+        match self
+            .modifiers
+            .iter()
+            .rev()
+            .find(|entry| entry.opcode == 0x3615)
+            .map(|entry| entry.operand.as_slice())
+        {
+            None => BinaryTableAutoFit::Unspecified,
+            Some([0]) => BinaryTableAutoFit::Fixed,
+            Some([1]) => BinaryTableAutoFit::FitContents,
+            Some(_) => BinaryTableAutoFit::Invalid,
+        }
+    }
+
     /// Resolve the row's direct floating-table positioning modifiers.
     /// Use the first row of a binary table when placing the whole table.
     #[must_use]
