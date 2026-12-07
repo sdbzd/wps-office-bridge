@@ -1,0 +1,35 @@
+name: NDRC large WPS Windows candidate validation
+on:
+  push:
+    branches: ['test/ndrc-opt-in-windows-53']
+permissions:
+  contents: read
+jobs:
+  exact-candidate:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '150d8afb4b08c2ad99ce1f28540e2593bd238f22'
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run the opt-in public fixture tests on the exact source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne '150d8afb4b08c2ad99ce1f28540e2593bd238f22') { throw 'Wrong candidate SHA' }
+          if ((git rev-parse 'HEAD^{tree}').Trim() -ne '48305cd8fc2303fc7e2c1f67ead7bcf75bee818c') { throw 'Wrong source tree' }
+          $fixture = Join-Path $env:RUNNER_TEMP 'ndrc-plan.wps'
+          $url = 'https://www.ndrc.gov.cn/xxgk/zcfb/ghwb/202103/P020210323716228657730.wps'
+          $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+          & $curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 90 --retry 2 --retry-max-time 120 --max-filesize 50331648 --output $fixture -- $url
+          if ($LASTEXITCODE -ne 0) { throw 'Verified public source could not be fetched' }
+          if ((Get-Item -LiteralPath $fixture).Length -ne 47132160) { throw 'Unexpected fixture length' }
+          $hash = (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne 'af4399fe7afdd0bb81a85e13a745fa67e3026618327cb3b5c2b5f193a302cfd4') { throw 'Unexpected fixture SHA-256' }
+          Write-Host "Fixture SHA-256 $hash"
+          $env:WPSIO_LARGE_NATIVE_WPS = $fixture
+          cargo test --locked --test native_large_wps --test style_matrix
+          if ($LASTEXITCODE -ne 0) { throw 'Default candidate validation failed' }
+          cargo test --locked --test native_large_wps -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'Opt-in large fixture test failed' }
