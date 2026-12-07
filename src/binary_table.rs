@@ -1,6 +1,6 @@
 //! Reconstruct stored MS-DOC table rows and cell ranges from paragraph marks.
 
-use crate::{TableCellAddress, TableRowProperties, WpsDocument, WpsError, sprm};
+use crate::{BinaryRowPlacement, TableCellAddress, TableRowProperties, WpsDocument, WpsError, sprm};
 use std::{collections::BTreeMap, ops::Range};
 
 /// An MS-DOC cell reconstructed from its text markers.
@@ -41,7 +41,34 @@ pub struct BinaryTable {
     pub rows: Vec<BinaryRow>,
 }
 
+/// Equal directly stored placement evidence over consecutive source rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryRowPlacementRun {
+    /// Half-open indices in the original table's `rows`.
+    pub rows: Range<usize>,
+    pub placement: BinaryRowPlacement,
+}
+
 impl BinaryTable {
+    /// Group consecutive rows with the same direct placement evidence.
+    ///
+    /// Differences are observations, not a direction to split the table.
+    /// An unresolved or unspecified row can inherit placement. These ranges
+    /// preserve row order, the original grid, and all row/cell addresses.
+    #[must_use]
+    pub fn direct_placement_runs(&self) -> Vec<BinaryRowPlacementRun> {
+        let mut runs: Vec<BinaryRowPlacementRun> = Vec::new();
+        for (index, row) in self.rows.iter().enumerate() {
+            let placement = row.properties.direct_placement();
+            if let Some(previous) = runs.last_mut().filter(|p| p.placement == placement) {
+                previous.rows.end = index + 1;
+            } else {
+                runs.push(BinaryRowPlacementRun { rows: index..index + 1, placement });
+            }
+        }
+        runs
+    }
+
     /// Locate a global UTF-16 character position within a source row and cell.
     /// The final cell mark is outside the cell's text range.
     #[must_use]

@@ -87,6 +87,7 @@ fn public_native_wps_layout_and_round_trip() {
         files_with_modern_borders += usize::from(has_modern_borders);
 
         match name {
+            "wuhan-publisher-float.wps" => assert!(has_modern_borders),
             "hbut-01.wps" => {
                 assert_eq!(tables.len(), 6);
                 assert_eq!(breaks.len(), 6);
@@ -229,7 +230,7 @@ fn public_native_wps_layout_and_round_trip() {
             _ => {}
         }
     }
-    assert_eq!(files_with_modern_borders, 20, "pinned modern border coverage");
+    assert_eq!(files_with_modern_borders, 21, "pinned modern border coverage");
     assert!(field_count > 0, "the corpus must exercise native stored fields");
 }
 
