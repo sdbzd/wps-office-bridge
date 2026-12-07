@@ -67,6 +67,7 @@ jobs:
           cargo test --locked --test native_wps --test native_document_grid `
             --test native_paragraph_typography --test header_floats --test native_note_numbering `
             --test native_table_geometry_edits --test binary_table_autofit -- --ignored
+          cargo test --locked --test binary_table_placement native_wuhan_publisher_float -- --ignored
 
   public:
     name: Complex DOC and DOCX corpus
@@ -104,3 +105,4 @@ jobs:
           $env:WPSIO_COMPLEX_SAMPLES = "$env:RUNNER_TEMP/wps-public"
           $env:WPSIO_FORMAT_BOUNDARY_SAMPLES = "$env:RUNNER_TEMP/wps-boundary"
           cargo test --locked --test public_layout --test format_boundary -- --ignored
+          cargo test --locked --test binary_table_placement compatible_floating_tables -- --ignored

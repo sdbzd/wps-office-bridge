@@ -147,7 +147,7 @@ pub use theme_colors::{ThemeColors, ThemeSwatch, WordColor};
 pub use theme_fonts::{FontFamilies, ThemeFontLanguages, ThemeFontSet, ThemeFonts};
 pub use opc::{Relationship, RelationshipTarget};
 pub use layout::SectionLayout;
-pub use table_layout::{BinaryCellGeometry, BinaryCellVerticalAlignment, BinaryRowGeometry, BinaryTableAutoFit, CellMargins, FloatingTablePosition, PreferredWidth, RowHeight, TableRowProperties};
+pub use table_layout::{BinaryCellGeometry, BinaryCellVerticalAlignment, BinaryRowGeometry, BinaryRowPlacement, BinaryTableAutoFit, CellMargins, FloatingTablePosition, PreferredWidth, RowHeight, TableRowProperties};
 pub use binary_table_styles::{BinaryCellStyle, BinaryTableStyleSheet};
 mod binary_character_color;
 mod binary_character_position;
@@ -159,7 +159,7 @@ pub use binary_color_ref::{BinaryBorderColor, BinaryColorRef};
 pub use binary_table_borders::{
     BinaryCellBorderOverrides, BinaryRowBorders, BinaryTableBorder,
 };
-pub use binary_table::{BinaryCell, BinaryRow, BinaryTable};
+pub use binary_table::{BinaryCell, BinaryRow, BinaryRowPlacementRun, BinaryTable};
 pub use binary_cascade::BinaryFormatting;
 mod binary_paragraph_borders;
 pub use binary_paragraph_borders::{BinaryParagraphBorder, BinaryParagraphBorders, BinaryParagraphBorderSide};

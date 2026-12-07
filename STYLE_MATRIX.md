@@ -83,7 +83,7 @@ OLE2 二进制 `.wps/.wpt`；单独标注的 OOXML 项不能替原生格式背�
 | TBL-04 | 行高、跨页断行和重复表头 | 部分 | 部分 | 部分 | 待验 | 已有行属性可定长修改；重复带脚注表头有布局回归 | CI `tests/writer.rs::binary_table_row_exposes_direct_geometry_and_repeat_header`; CI `tests/writer.rs::binary_tables_repeat_leading_headers_between_columns_and_pages`; 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
 | TBL-05 | 条件表格样式、条带、角单元格 | 部分 | 缺 | 部分 | 待验 | 标准 MS-DOC 条件级联可解析；WPS 专有样式表仍有缺口 | CI `tests/writer.rs::binary_table_styles_apply_base_band_corner_and_direct_row_layers` |
 | TBL-06 | 单元格边框、底纹、对齐和文字方向 | 部分 | 部分 | 待核 | 待验 | 已有垂直对齐可局部读写；可读现代直接边框和取消边框，未核冲突叠加、跨页绘制、底纹和方向 | 样本 `tests/native_table_geometry_edits.rs::native_cell_vertical_alignment_is_read_and_reversible`; 样本 `tests/native_table_geometry_edits.rs::native_cell_range_alignment_overrides_only_selected_cells`; 样本 `tests/native_table_geometry_edits.rs::native_modern_table_borders_distinguish_color_and_explicit_no_border` |
-| TBL-07 | 浮动表格位置、跨页重锚和环绕 | 部分 | 缺 | 部分 | 待验 | 按测量可重排，非通用定位属性编辑 | CI `tests/writer.rs::floating_table_reflow_reanchors_continuations_and_respects_fixed_objects`; 样本 `tests/native_wps.rs::public_native_wps_layout_and_round_trip` |
+| TBL-07 | 浮动表格位置、跨页重锚和环绕 | 部分 | 缺 | 部分 | 待验 | 按测量可重排；可读原生相邻行的直接位置证据，不自动拆表、不修改环绕或写回 | CI `tests/writer.rs::floating_table_reflow_reanchors_continuations_and_respects_fixed_objects`; 样本 `tests/binary_table_placement.rs::native_wuhan_publisher_float_is_visible_without_changing_table_addresses`; 样本 `tests/binary_table_placement.rs::compatible_floating_tables_keep_their_source_rows` |
 
 ## 图形、图片与对象
 

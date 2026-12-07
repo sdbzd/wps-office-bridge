@@ -25,6 +25,21 @@ pub enum BinaryTableAutoFit {
     Invalid,
 }
 
+/// Physical placement evidence carried directly by a binary table row.
+///
+/// This does not apply inherited styles or identify individual logical tables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BinaryRowPlacement {
+    /// No direct positioning modifiers were stored.
+    Unspecified,
+    /// The stored vertical position explicitly says inline (zero).
+    Inline,
+    /// A valid direct anchor and a nonzero vertical position were stored.
+    Floating(FloatingTablePosition),
+    /// Positioning was present, but incomplete or malformed.
+    Unresolved,
+}
+
 /// Stored row height constraint, in twips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowHeight {
@@ -380,6 +395,47 @@ impl TableRowProperties {
             Some([0]) => BinaryTableAutoFit::Fixed,
             Some([1]) => BinaryTableAutoFit::FitContents,
             Some(_) => BinaryTableAutoFit::Invalid,
+        }
+    }
+
+    /// Inspect only the last direct positioning operands on this row.
+    ///
+    /// Width, borders, and table style identifiers are not placement evidence.
+    /// A table anchor without an explicit vertical operand is not enough to
+    /// establish a floating boundary. This leaves legacy placement unchanged.
+    #[must_use]
+    pub fn direct_placement(&self) -> BinaryRowPlacement {
+        let mut position = [None; 8];
+        for modifier in &self.modifiers {
+            let index = match modifier.opcode {
+                0x360d => 0, // sprmTPc
+                0x940f => 1, // sprmTDyaAbs
+                0x940e => 2,
+                0x9410 => 3,
+                0x9411 => 4,
+                0x941e => 5,
+                0x941f => 6,
+                0x3465 => 7,
+                _ => continue,
+            };
+            position[index] = Some(modifier.operand.as_slice());
+        }
+        let [reference, vertical, _, _, _, _, _, overlap] = position;
+        if position.iter().all(Option::is_none) {
+            return BinaryRowPlacement::Unspecified;
+        }
+        if position[1..7].iter().flatten().any(|p| p.len() != 2)
+            || reference.is_some_and(|r| !matches!(r, [b] if ((b >> 6) & 3) != 3 && ((b >> 4) & 3) != 3))
+            || overlap.is_some_and(|p| !matches!(p, [0 | 1]))
+        {
+            return BinaryRowPlacement::Unresolved;
+        }
+        match vertical {
+            Some([0, 0]) => BinaryRowPlacement::Inline,
+            Some(_) if reference.is_some() => self
+                .floating_position()
+                .map_or(BinaryRowPlacement::Unresolved, BinaryRowPlacement::Floating),
+            _ => BinaryRowPlacement::Unresolved,
         }
     }
 
