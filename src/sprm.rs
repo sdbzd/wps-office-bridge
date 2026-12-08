@@ -222,13 +222,13 @@ impl Sprm {
             // `sprmPFTtp` — `0x2417`, 1 byte.
             0x2417 => Some(ParaAttr::TableEnd(first != 0)),
             // `sprmPFKeepFollow` — `0x2406`, 1 byte.
-            0x2406 => Some(ParaAttr::KeepWithNext(first != 0)),
+            0x2406 => absolute_toggle(&self.operand).map(ParaAttr::KeepWithNext),
             // `sprmPFPageBreakBefore` — `0x2407`, 1 byte.
-            0x2407 => Some(ParaAttr::PageBreakBefore(first != 0)),
+            0x2407 => absolute_toggle(&self.operand).map(ParaAttr::PageBreakBefore),
             // `sprmPOutLvl` — `0x2640`, 1 byte.
             0x2640 => Some(ParaAttr::OutlineLevel(first)),
             // `sprmPFWidowControl` — `0x2431`, 1 byte.
-            0x2431 => Some(ParaAttr::WidowControl(first != 0)),
+            0x2431 => absolute_toggle(&self.operand).map(ParaAttr::WidowControl),
             // `sprmPDxcLeft` — `0x4456`, 2 signed bytes.
             0x4456 => signed_short().map(ParaAttr::IndentLeftChars),
             // `sprmPDxcRight` — `0x4455`, 2 signed bytes.
@@ -240,7 +240,7 @@ impl Sprm {
             // `sprmPIncLvl` — `0x2602`, 1 byte: the outline level increment.
             0x2602 => Some(ParaAttr::OutlineLevelIncrement(first)),
             // `sprmPFKeep` — `0x2405`, 1 byte: keep the lines together.
-            0x2405 => Some(ParaAttr::KeepLines(first != 0)),
+            0x2405 => absolute_toggle(&self.operand).map(ParaAttr::KeepLines),
             // `sprmPFNoLineNumb` — `0x240C`, 1 byte: suppress the line number.
             0x240C => Some(ParaAttr::NoLineNumber(first != 0)),
             // `sprmPNest` — `0x4610` / `0x465F`, 2 bytes: the right margin.
