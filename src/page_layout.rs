@@ -164,9 +164,11 @@ impl BinaryFormatting {
             self.paragraph
                 .iter()
                 .rev()
-                .find(|op| op.opcode == opcode)
-                .and_then(|op| op.operand.first())
-                .map_or(default, |value| *value != 0)
+                .filter(|op| op.opcode == opcode)
+                // All four operands are Bool8. An invalid later value
+                // does not clear a valid value from a lower layer.
+                .find_map(|op| crate::sprm::absolute_toggle(&op.operand))
+                .unwrap_or(default)
         };
         PageFlow {
             break_before: flag(0x2407, false),
