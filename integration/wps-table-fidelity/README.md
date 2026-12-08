@@ -1,6 +1,6 @@
 # Native WPS table integration candidate
 
-The six ordered diffs apply to the exact craft-libs revision used by the WordCraft revision in `pins.tsv`. They cover external paragraph property records at table row ends, a common column grid, vertical merging, cell padding, vertical alignment, and a bounded subset of solid cell borders.
+The six feature diffs and final review-guard diff apply to the exact craft-libs revision used by the WordCraft revision in `pins.tsv`. They cover external paragraph property records at table row ends, a common column grid, vertical merging, cell padding, vertical alignment, and a bounded subset of solid cell borders. The final guard reuses the document formatting-work budget and limits TC80 reinterpretation to complete, matching rows.
 
 This candidate does not change the Bridge reader, WordCraft's shipped dependencies, native WPS writing, or the separate WordCraft application integration. The CI job tests only upstream binary/DOCX crates plus SHA-256-verified public native files through binary import → editable DOCX → reread. WPS Desktop visuals and end-to-end pagination remain separate.
 

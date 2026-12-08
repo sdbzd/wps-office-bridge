@@ -1,0 +1,147 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -716,7 +716,7 @@
+                 // querying at the mark's own FC finds that paragraph's properties.
+                 let fc_mark = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
+                 let (istd, papx) = ctx.papx_bins.papx(ctx.word, fc_mark);
+-                let papx = resolve_huge_para_papx(papx, ctx.data).unwrap_or(papx);
++                let papx = paragraph_papx_with_budget(papx, ctx.data, ctx.work);
+                 // The Prm of the piece holding the mark adds its paragraph sprms after the PAPX's
+                 // ([MS-DOC] §2.4.6.1, step 5), as Word 6/95's fast saves record a paragraph change.
+                 let extra = prm_paragraph_sprms(ctx.pieces.piece_prm(cp), ctx.work);
+@@ -1115,6 +1115,23 @@
+     tail.get(2..2+count as usize)
+ }
+ 
++fn paragraph_papx_with_budget<'a>(raw: &'a [u8], data: &'a [u8], work: &Work) -> &'a [u8] {
++    resolve_huge_para_papx(raw, data)
++        .filter(|expanded| work.charge(expanded.len() as u64, Cost::Formatting))
++        .unwrap_or(raw)
++}
++
++#[cfg(test)]
++#[test]
++fn external_papx_respects_shared_formatting_budget() {
++    let work = Work::new(2);
++    let reference = [0x46, 0x66, 0, 0, 0, 0];
++    let data = [2, 0, 0, 0];
++    assert_eq!(paragraph_papx_with_budget(&reference, &data, &work), &[0, 0]);
++    assert_eq!(paragraph_papx_with_budget(&reference, &data, &work), &reference);
++    assert_eq!(work.dropped(), vec![Cost::Formatting]);
++}
++
+ /// Apply paragraph sprms from `papx`, including numbering and tracked formatting revisions
+ /// (`sprmPWall` + `sprmPPropRMark`).
+ fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], revs: &rmark::Revisions) {
+--- a/crates/doc-binary/src/table.rs
++++ b/crates/doc-binary/src/table.rs
+@@ -172,28 +172,20 @@
+                 r.edges = def_table_edges(prl.operand);
+                 r.tc_vmerge.clear();
+                 r.tc_valign.clear();
+-                if let Some(&n) = prl.operand.get(2) {
+-                    let n = usize::from(n);
+-                    let tc = 3 + 2 * (n + 1);
+-                    // Don't infer structure for legacy explicit horizontal merges or partial rows.
+-                    r.grid_edges_complete = n > 0 && n <= MAX_COLS && r.edges.len() == n + 1
+-                        && (0..n).all(|i| prl.operand.get(tc + 20 * i).is_some_and(|b| b & 3 == 0));
+-                    // TCGRF vertical bits of complete TC80 cells. An unsupported or
+-                    // partial record must not introduce a merge.
+-                    if r.grid_edges_complete && let Some(tcs) = prl.operand.get(tc..tc + 20 * n) {
+-                        r.tc_vmerge.extend(tcs.chunks_exact(20).map(|c| match (c[0] >> 5) & 3 {
+-                            1 => VMerge::Continue,
+-                            3 => VMerge::Restart,
+-                            _ => VMerge::None,
+-                        }));
+-                        // TCGRF bits 7–8: retain non-default values from a
+-                        // complete legacy cell; zero must not override styles.
+-                        r.tc_valign.extend(tcs.chunks_exact(20).map(|c| match (u16::from_le_bytes([c[0], c[1]]) >> 7) & 3 {
+-                            1 => Some(VAlign::Center),
+-                            2 => Some(VAlign::Bottom),
+-                            _ => None,
+-                        }));
+-                    }
++                let complete = complete_tc80_row(prl.operand, r.edges.len());
++                r.grid_edges_complete = complete.is_some();
++                if let Some(tcs) = complete {
++                    r.tc_vmerge.extend(tcs.chunks_exact(20).map(|c| match (c[0] >> 5) & 3 {
++                        1 => VMerge::Continue,
++                        3 => VMerge::Restart,
++                        _ => VMerge::None,
++                    }));
++                    // TCGRF bits 7–8: zero must not override styles.
++                    r.tc_valign.extend(tcs.chunks_exact(20).map(|c| match (u16::from_le_bytes([c[0], c[1]]) >> 7) & 3 {
++                        1 => Some(VAlign::Center),
++                        2 => Some(VAlign::Bottom),
++                        _ => None,
++                    }));
+                 }
+             }
+             T_TABLE_HEADER => r.header = prl.operand.first().copied().unwrap_or(0) != 0,
+@@ -434,6 +426,29 @@
+     direct
+ }
+ 
++/// Full TC80 records for a row whose edge count and ordinary cell flags agree.
++fn complete_tc80_row(operand: &[u8], edge_count: usize) -> Option<&[u8]> {
++    let n = usize::from(*operand.get(2)?);
++    if n == 0 || n > MAX_COLS || edge_count != n + 1 {
++        return None;
++    }
++    let tc = 3 + 2 * (n + 1);
++    let cells = operand.get(tc..tc + 20 * n)?;
++    cells.chunks_exact(20).all(|c| c[0] & 3 == 0).then_some(cells)
++}
++
++#[cfg(test)]
++#[test]
++fn tc80_fallback_requires_a_complete_ordinary_row() {
++    let mut row = [0; 27];
++    row[2] = 1;
++    assert_eq!(complete_tc80_row(&row, 2).map(<[u8]>::len), Some(20));
++    assert_eq!(complete_tc80_row(&row[..26], 2), None);
++    assert_eq!(complete_tc80_row(&row, 3), None);
++    row[7] = 1;
++    assert_eq!(complete_tc80_row(&row, 2), None);
++}
++
+ /// A finished paragraph plus the bookkeeping the block assembly needs.
+ pub(crate) struct ParaOut {
+     pub(crate) para: Paragraph,
+@@ -515,20 +530,25 @@
+     }
+     fn build_row(mut cells: Vec<Cell>, info: &RowInfo) -> Row {
+         // Per-cell overrides first (sprm cell indices count pre-merge cells), then merges.
++        let tc_matches_cells = info.ttp && info.grid_edges_complete
++            && info.edges.len() == cells.len() + 1 && info.merges.is_empty()
++            && info.fmt_rev.is_none();
+         for (i, c) in cells.iter_mut().enumerate() {
+             let idx = i as u8;
+             apply_cell_props(&mut c.props, idx, info);
+-            if info.ttp && info.grid_edges_complete && info.merges.is_empty() && info.fmt_rev.is_none() && c.props.valign.is_none() {
+-                c.props.valign = info.tc_valign.get(i).copied().flatten();
+-            }
+-            if let Some(bs) = info.tc_borders.get(i) {
+-                c.props.borders = *bs;
+-            }
+-            if let Some(&padding) = info.cell_padding.get(i) {
+-                if let [Some(top), Some(left), Some(bottom), Some(right)] = padding {
+-                    c.props.margins = Some([top, left, bottom, right]);
+-                } else if padding.iter().any(Option::is_some) {
+-                    c.props.partial_margins = Some(padding);
++            if tc_matches_cells {
++                if c.props.valign.is_none() {
++                    c.props.valign = info.tc_valign.get(i).copied().flatten();
++                }
++                if let Some(bs) = info.tc_borders.get(i) {
++                    c.props.borders = *bs;
++                }
++                if let Some(&padding) = info.cell_padding.get(i) {
++                    if let [Some(top), Some(left), Some(bottom), Some(right)] = padding {
++                        c.props.margins = Some([top, left, bottom, right]);
++                    } else if padding.iter().any(Option::is_some) {
++                        c.props.partial_margins = Some(padding);
++                    }
+                 }
+             }
+             if let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref()) {

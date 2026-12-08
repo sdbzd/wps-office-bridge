@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parent
 FIXTURES = ("futian-01.wps", "hbut-01.wps", "yantai-04.wps", "guangan-03.wps", "ujs-paper.wps")
 CRAFT_ARCHIVE_SHA = "510a649fcbcca40be7c45f5861d8aa792c4f577ab110fe251d592bad132a1cb7"
 PATCHED_FILES = {
-    "lib.rs": "3fa16197b6caf37413fb326f95cb0619d89708d4ec689c77b85695f720e7362d",
-    "table.rs": "5757b93ba4b4fcd33b7cab9169c1030798a1061f2e6ae6c9560baaefa97abb1f",
+    "lib.rs": "8cf73dbb73ba594c5bc933c6389daa74789b096fd00810202a6a9b838b177cac",
+    "table.rs": "0dcb2634e658a39d0256ed51e9a067f905470c8fb1a4e77076d6650541894518",
 }
 
 
@@ -91,8 +91,8 @@ def main():
         (work / f"craft-libs-{ref}").rename(lib)
         baseline = registry(lib / "Cargo.lock")
         patches = sorted((ROOT / "patches").glob("*.patch"))
-        if len(patches) != 6:
-            raise ValueError("expected six table patches")
+        if len(patches) != 7:
+            raise ValueError("expected six feature patches and one review guard patch")
         for patch in patches:
             # Windows checkout may convert patch text to CRLF; upstream archive stays LF.
             staged = work / patch.name
