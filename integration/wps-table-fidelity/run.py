@@ -11,6 +11,9 @@ import sys
 import tarfile
 import tomllib
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from prepare_writer_samples import prepare as prepare_sample
+
 ROOT = Path(__file__).resolve().parent
 FIXTURES = ("futian-01.wps", "hbut-01.wps", "yantai-04.wps", "guangan-03.wps", "ujs-paper.wps")
 CRAFT_ARCHIVE_SHA = "510a649fcbcca40be7c45f5861d8aa792c4f577ab110fe251d592bad132a1cb7"
@@ -38,13 +41,25 @@ def get_fixtures(work, override):
     spec = ROOT.parents[1] / "tests" / "native_wps_samples.tsv"
     rows = dict((a[0], a[1:4]) for line in spec.read_text(encoding="utf-8").splitlines()
                 if not line.startswith("#") and len(a := line.split("\t")) >= 4)
+    curl = "curl"
+    fallback = None
+    if os.name == "nt":
+        git_curl = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git" / "mingw64" / "bin" / "curl.exe"
+        system_curl = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32" / "curl.exe"
+        if git_curl.is_file():
+            curl = str(git_curl)
+            if system_curl.is_file():
+                fallback = str(system_curl)
+
     def one(name):
         digest, url, page = rows[name]
         target = work / name
         if override:
             shutil.copyfile(override / name, target)
         else:
-            download(url, target, page)
+            _, error = prepare_sample((name, digest, url, page), work, False, curl, fallback)
+            if error:
+                raise RuntimeError(f"{name}: {error}")
         checked(target, digest)
         return target
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -78,8 +93,11 @@ def main():
         if len(patches) != 6:
             raise ValueError("expected six table patches")
         for patch in patches:
-            run(["git", "apply", "--check", str(patch)], cwd=lib, check=True)
-            run(["git", "apply", str(patch)], cwd=lib, check=True)
+            # Windows checkout may convert patch text to CRLF; upstream archive stays LF.
+            staged = work / patch.name
+            staged.write_bytes(patch.read_bytes().replace(b"\r\n", b"\n"))
+            run(["git", "apply", "--check", str(staged)], cwd=lib, check=True)
+            run(["git", "apply", str(staged)], cwd=lib, check=True)
         for file, digest in PATCHED_FILES.items():
             checked(lib / "crates" / "doc-binary" / "src" / file, digest)
         run([sys.executable, str(ROOT / "narrow.py")], cwd=work, check=True)
