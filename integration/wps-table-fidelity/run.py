@@ -24,8 +24,9 @@ PATCHED_FILES = {
 
 
 def checked(path, expected):
-    if sha256(path.read_bytes()).hexdigest() != expected:
-        raise ValueError(f"SHA-256 mismatch: {path.name}")
+    actual = sha256(path.read_bytes()).hexdigest()
+    if actual != expected:
+        raise ValueError(f"SHA-256 mismatch: {path.name}: got {actual}, expected {expected}")
 
 
 def download(url, target, referer=None):
@@ -96,10 +97,17 @@ def main():
             # Windows checkout may convert patch text to CRLF; upstream archive stays LF.
             staged = work / patch.name
             staged.write_bytes(patch.read_bytes().replace(b"\r\n", b"\n"))
-            run(["git", "apply", "--check", str(staged)], cwd=lib, check=True)
-            run(["git", "apply", str(staged)], cwd=lib, check=True)
+            apply = ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "apply"]
+            run([*apply, "--check", str(staged)], cwd=lib, check=True)
+            run([*apply, "--verbose", str(staged)], cwd=lib, check=True)
         for file, digest in PATCHED_FILES.items():
-            checked(lib / "crates" / "doc-binary" / "src" / file, digest)
+            source = lib / "crates" / "doc-binary" / "src" / file
+            if os.name == "nt":
+                data = source.read_bytes()
+                lf = data.replace(b"\r\n", b"\n")
+                if lf != data:
+                    source.write_bytes(lf)
+            checked(source, digest)
         run([sys.executable, str(ROOT / "narrow.py")], cwd=work, check=True)
 
         docx = lib / "crates" / "docx"
