@@ -16,6 +16,9 @@ fn geometry(doc: &Document) -> Vec<Value> {
                 "rows": table.rows.iter().map(|row| json!({
                     "before": row.first_grid(), "after": row.grid_after(),
                     "height": row.props.height.map(tw),
+                    "height_rule": row.props.height_rule,
+                    "header": row.props.header,
+                    "cant_split": row.props.cant_split,
                     "cells": row.cells.iter().map(|cell| json!({
                         "span": cell.span(), "width": cell.props.width.map(tw),
                         "merge": cell.props.vmerge, "valign": cell.props.valign,
