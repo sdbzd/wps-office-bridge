@@ -14,12 +14,13 @@ import tomllib
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
-from prepare_writer_samples import prepare as fetch_sample
+from prepare_writer_samples import download as download_https, prepare as fetch_sample
 from verify import verify
 
 REF = "4d175476c6d1f5edc677553509cf88e5178de228"
 ARCHIVE_SHA = "510a649fcbcca40be7c45f5861d8aa792c4f577ab110fe251d592bad132a1cb7"
 REGISTRY_SHA = "21644d9c02f423b5a117b8fcf44c903e9daf602ac559c7b96d1ecb51bb512044"
+NDRC_SIZE = 47_132_160
 NDRC_SHA = "af4399fe7afdd0bb81a85e13a745fa67e3026618327cb3b5c2b5f193a302cfd4"
 NDRC = ("ndrc.wps", NDRC_SHA,
         "https://www.ndrc.gov.cn/xxgk/zcfb/ghwb/202103/P020210323716228657730.wps",
@@ -100,6 +101,25 @@ def setup(work, supplied_archive, curl):
     return lib, original_pins
 
 
+def fetch_ndrc(work, curl, alternate):
+    # This one immutable public original is larger than the shared 32 MiB
+    # corpus ceiling. Leave that ceiling unchanged for all other files.
+    name, digest, url, referer = NDRC
+    staged = work / (name + ".part")
+    cmd = [curl, "--fail", "--silent", "--show-error", "--location",
+           "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "4",
+           "--retry", "2", "--retry-max-time", "120", "--connect-timeout", "12",
+           "--max-time", "120", "--max-filesize", str(NDRC_SIZE),
+           "--referer", referer, "--output", str(staged)]
+    result = download_https(cmd, url, alternate)
+    if result.returncode:
+        raise RuntimeError(f"{name}: download failed ({result.stderr.strip() or result.returncode})")
+    if staged.stat().st_size != NDRC_SIZE:
+        raise ValueError(f"{name}: unexpected file size")
+    checked(staged, digest)
+    staged.replace(work / name)
+
+
 def fixtures(work, cached, curl, alternate):
     manifest = REPO / "tests/native_wps_samples.tsv"
     match = [line.split("\t") for line in manifest.read_text(encoding="utf-8").splitlines()
@@ -114,6 +134,8 @@ def fixtures(work, cached, curl, alternate):
         target = work / filename
         if cached:
             shutil.copyfile(cached / filename, target)
+        elif filename == NDRC[0]:
+            fetch_ndrc(work, curl, alternate)
         else:
             _, error = fetch_sample(sample, work, False, curl, alternate)
             if error:
