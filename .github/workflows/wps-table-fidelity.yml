@@ -1,0 +1,32 @@
+name: WordCraft native WPS tables (tests only)
+
+on:
+  pull_request:
+    paths:
+      - 'integration/wps-table-fidelity/**'
+      - 'tests/native_wps_samples.tsv'
+      - '.github/workflows/wps-table-fidelity.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-table-regression:
+    name: Native table regression (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Apply pinned patches and verify native roundtrips
+        run: python integration/wps-table-fidelity/run.py

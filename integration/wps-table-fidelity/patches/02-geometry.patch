@@ -1,0 +1,122 @@
+--- a/crates/doc-binary/src/table.rs
++++ b/crates/doc-binary/src/table.rs
+@@ -63,6 +63,7 @@
+     /// so each row keeps its own; ascending in well-formed rows, the first edge usually 0
+     /// (the row origin). Rows without a `sprmTDefTable` keep this empty.
+     pub(crate) edges: Vec<f32>,
++    grid_edges_complete: bool,
+     height: Option<f32>,
+     height_rule: HeightRule,
+     header: bool,
+@@ -162,7 +163,16 @@
+             P_IN_TABLE => r.in_table = prl.operand.first().copied().unwrap_or(0) != 0,
+             P_TTP => r.ttp = prl.operand.first().copied().unwrap_or(0) != 0,
+             P_ITAP => r.depth = i32_of(&prl).unwrap_or(0).max(0) as u32,
+-            T_DEF_TABLE => r.edges = def_table_edges(prl.operand),
++            T_DEF_TABLE => {
++                r.edges = def_table_edges(prl.operand);
++                if let Some(&n) = prl.operand.get(2) {
++                    let n = usize::from(n);
++                    let tc = 3 + 2 * (n + 1);
++                    // Don't infer structure for legacy explicit horizontal merges or partial rows.
++                    r.grid_edges_complete = n > 0 && n <= MAX_COLS && r.edges.len() == n + 1
++                        && (0..n).all(|i| prl.operand.get(tc + 20 * i).is_some_and(|b| b & 3 == 0));
++                }
++            }
+             T_TABLE_HEADER => r.header = prl.operand.first().copied().unwrap_or(0) != 0,
+             T_CANT_SPLIT | T_CANT_SPLIT_90 => r.cant_split = prl.operand.first().copied().unwrap_or(0) != 0,
+             T_ROW_HEIGHT => {
+@@ -309,6 +319,7 @@
+ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
+     let mut out: Blocks = Vec::new();
+     let mut rows: Vec<Row> = Vec::new();
++    let mut row_grids: Vec<Vec<f32>> = Vec::new();
+     let mut cells: Vec<Cell> = Vec::new();
+     let mut cell: Blocks = Vec::new();
+     let mut grid: Vec<f32> = Vec::new();
+@@ -428,7 +439,44 @@
+         }
+         Row { props: row_props, cells, controls: Default::default() }
+     }
+-    fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool) {
++    // A row's physical widths alone do not convey its positions on the shared
++    // OOXML grid. Map only complete, strictly increasing, common-origin TDef rows;
++    // leave malformed/legacy shapes and revisions on their existing path.
++    fn shared_grid(rows: &mut [Row], row_edges: &[Vec<f32>]) -> Option<Vec<f32>> {
++        if rows.len() != row_edges.len() {
++            return None;
++        }
++        let origin = *row_edges.first()?.first()?;
++        let mut all = std::collections::BTreeSet::new();
++        for (r, e) in rows.iter().zip(row_edges) {
++            if e.len() != r.cells.len() + 1 || e.first() != Some(&origin)
++                || e.windows(2).any(|w| w[0] >= w[1])
++                || r.cells.iter().any(|c| c.span() != 1 || c.props.fmt_change.is_some())
++                || r.props.fmt_change.is_some()
++            {
++                return None;
++            }
++            for x in e {
++                // These values originate in signed twips.
++                all.insert((x * 20.0).round() as i16);
++                if all.len() > MAX_COLS + 1 {
++                    return None;
++                }
++            }
++        }
++        let all: Vec<_> = all.into_iter().collect();
++        for (r, e) in rows.iter_mut().zip(row_edges) {
++            let mut pos = e.iter().map(|x| all.partition_point(|at| *at < (x * 20.0).round() as i16));
++            let mut i = pos.next().unwrap_or(0);
++            for (c, j) in r.cells.iter_mut().zip(pos) {
++                c.props.span = (j - i) as u32;
++                i = j;
++            }
++            r.props.grid_after = (all.len() - 1 - i) as u32;
++        }
++        Some(all.windows(2).map(|w| (i32::from(w[1]) - i32::from(w[0])) as f32 / 20.0).collect())
++    }
++    fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, row_grids: &mut Vec<Vec<f32>>, cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool) {
+         if !cells.is_empty() || !cell.is_empty() {
+             flush_cell(cells, cell);
+             // A stray trailing row (no TTP of its own): size its cells from the grid.
+@@ -453,19 +501,20 @@
+         } else {
+             out.push(Arc::new(Block::Table(Table {
+                 props: props.clone(),
+-                grid: grid.to_vec(),
++                grid: shared_grid(rows, row_grids).unwrap_or_else(|| grid.to_vec()),
+                 rows: std::mem::take(rows),
+                 controls: Default::default(),
+             })));
+         }
+         rows.clear();
++        row_grids.clear();
+     }
+ 
+     for p in paras {
+         let Some(info) = p.row else {
+             if open {
+                 finalize_table_change(&mut props, tbl_rev.take(), old_borders.take(), old_align.take(), old_indent.take());
+-                flush_table(&mut out, &mut rows, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
++                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
+                 grid.clear();
+                 // Table props are per-table (first row carrying the sprm wins within the
+                 // table): reset the accumulator so one table's borders, align, indent and
+@@ -537,6 +586,7 @@
+             if info.ttp {
+                 let row = build_row(std::mem::take(&mut cells), &info);
+                 rows.push(row);
++                row_grids.push(if info.grid_edges_complete && info.merges.is_empty() && info.fmt_rev.is_none() { info.edges } else { Vec::new() });
+             }
+         } else {
+             cell.push(para_block(p.para));
+@@ -544,7 +594,7 @@
+     }
+     if open {
+         finalize_table_change(&mut props, tbl_rev, old_borders, old_align, old_indent);
+-        flush_table(&mut out, &mut rows, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
++        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
+     }
+     out
+ }

@@ -1,0 +1,28 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -716,6 +716,7 @@
+                 // querying at the mark's own FC finds that paragraph's properties.
+                 let fc_mark = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
+                 let (istd, papx) = ctx.papx_bins.papx(ctx.word, fc_mark);
++                let papx = resolve_huge_para_papx(papx, ctx.data).unwrap_or(papx);
+                 // The Prm of the piece holding the mark adds its paragraph sprms after the PAPX's
+                 // ([MS-DOC] §2.4.6.1, step 5), as Word 6/95's fast saves record a paragraph change.
+                 let extra = prm_paragraph_sprms(ctx.pieces.piece_prm(cp), ctx.work);
+@@ -1103,6 +1104,17 @@
+     out
+ }
+ 
++/// Read a leading sprmPHugePapx's PrcData without following nested redirects.
++fn resolve_huge_para_papx<'a>(raw: &[u8], data: &'a [u8]) -> Option<&'a [u8]> {
++    let [0x46, 0x66, a, b, c, d, ..] = *raw else { return None };
++    let start = i32::from_le_bytes([a, b, c, d]);
++    let start = usize::try_from(start).ok()?;
++    let tail = data.get(start..)?;
++    let count = i16::from_le_bytes(*tail.first_chunk::<2>()?);
++    if !(0..=0x3fa2).contains(&count) { return None; }
++    tail.get(2..2+count as usize)
++}
++
+ /// Apply paragraph sprms from `papx`, including numbering and tracked formatting revisions
+ /// (`sprmPWall` + `sprmPPropRMark`).
+ fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], revs: &rmark::Revisions) {

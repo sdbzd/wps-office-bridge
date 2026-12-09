@@ -1,0 +1,84 @@
+--- a/crates/doc-binary/src/table.rs
++++ b/crates/doc-binary/src/table.rs
+@@ -67,6 +67,7 @@
+     cell_padding: Vec<[Option<f32>; 4]>,
+     tc_vmerge: Vec<VMerge>,
+     tc_valign: Vec<Option<VAlign>>,
++    tc_borders: Vec<Option<Borders>>,
+     vmerge_direct: u64,
+     height: Option<f32>,
+     height_rule: HeightRule,
+@@ -328,10 +329,63 @@
+     }
+     if r.ttp && r.grid_edges_complete && r.merges.is_empty() && r.fmt_rev.is_none() {
+         r.cell_padding = direct_cell_padding(papx, r.edges.len().saturating_sub(1));
++        r.tc_borders = unambiguous_tc80_lines(papx, r.edges.len().saturating_sub(1));
+     }
+     r
+ }
+ 
++// Retain explicit single-line TC80 sides when no row/range border competes.
++// The first cut does not resolve zero/nil, diagonals, RTL, or mixed border precedence.
++fn unambiguous_tc80_lines(papx: &[u8], count: usize) -> Vec<Option<Borders>> {
++    if count == 0 || count > MAX_COLS {
++        return Vec::new();
++    }
++    let mut tc80 = None;
++    let mut colors = [None; 4];
++    for prl in sprm::iter(papx) {
++        match prl.op {
++            T_DEF_TABLE if tc80.is_none() => {
++                let start = 3 + (count + 1) * 2;
++                if prl.operand.get(2) != Some(&(count as u8)) {
++                    return Vec::new();
++                }
++                tc80 = prl.operand.get(start..start + count * 20);
++                if tc80.is_none() {
++                    return Vec::new();
++                }
++            }
++            T_DEF_TABLE | 0xd605 | 0xd613 | 0xd620 | 0xd62f | 0xd662
++            | 0x560b | 0x5664 | rmark::T_WALL | rmark::T_PROP_RMARK => return Vec::new(),
++            op @ 0xd61a..=0xd61d => {
++                let expected = 4 * count;
++                if prl.operand.first().map(|b| usize::from(*b)) != Some(expected) || prl.operand.len() != 1 + expected {
++                    return Vec::new();
++                }
++                colors[usize::from(op - 0xd61a)] = Some(&prl.operand[1..]);
++            }
++            _ => {}
++        }
++    }
++    let Some(tc80) = tc80 else { return Vec::new() };
++    tc80.chunks_exact(20).enumerate().map(|(i, c)| {
++        let side = |k: usize| {
++            let raw = &c[4 + k * 4..8 + k * 4];
++            let [2..=96, 1, 0..=16, 0..=31] = raw else { return None };
++            let mut b = fmt::brc80(raw)?;
++            if let Some(cv) = colors[k] {
++                b.color = match &cv[i * 4..i * 4 + 4] {
++                    [r, g, b, 0] => Some(Rgb(*r, *g, *b)),
++                    [0, 0, 0, 255] => None,
++                    _ => return None,
++                };
++            }
++            Some(b)
++        };
++        let b = Borders { top: side(0), left: side(1), bottom: side(2), right: side(3), ..Default::default() };
++        b.any_visible().then_some(b)
++    }).collect()
++}
++
+ // We preserve concrete twip margin values, not cell spacing (0xd633),
+ /// legacy positioning gaps, style-dependent or unspecified size types.
+ fn direct_cell_padding(papx: &[u8], count: usize) -> Vec<[Option<f32>; 4]> {
+@@ -467,6 +521,9 @@
+             if info.ttp && info.grid_edges_complete && info.merges.is_empty() && info.fmt_rev.is_none() && c.props.valign.is_none() {
+                 c.props.valign = info.tc_valign.get(i).copied().flatten();
+             }
++            if let Some(bs) = info.tc_borders.get(i) {
++                c.props.borders = *bs;
++            }
+             if let Some(&padding) = info.cell_padding.get(i) {
+                 if let [Some(top), Some(left), Some(bottom), Some(right)] = padding {
+                     c.props.margins = Some([top, left, bottom, right]);

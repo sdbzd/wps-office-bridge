@@ -1,0 +1,120 @@
+--- a/crates/doc-binary/src/table.rs
++++ b/crates/doc-binary/src/table.rs
+@@ -64,6 +64,8 @@
+     /// (the row origin). Rows without a `sprmTDefTable` keep this empty.
+     pub(crate) edges: Vec<f32>,
+     grid_edges_complete: bool,
++    tc_vmerge: Vec<VMerge>,
++    vmerge_direct: u64,
+     height: Option<f32>,
+     height_rule: HeightRule,
+     header: bool,
+@@ -165,12 +167,22 @@
+             P_ITAP => r.depth = i32_of(&prl).unwrap_or(0).max(0) as u32,
+             T_DEF_TABLE => {
+                 r.edges = def_table_edges(prl.operand);
++                r.tc_vmerge.clear();
+                 if let Some(&n) = prl.operand.get(2) {
+                     let n = usize::from(n);
+                     let tc = 3 + 2 * (n + 1);
+                     // Don't infer structure for legacy explicit horizontal merges or partial rows.
+                     r.grid_edges_complete = n > 0 && n <= MAX_COLS && r.edges.len() == n + 1
+                         && (0..n).all(|i| prl.operand.get(tc + 20 * i).is_some_and(|b| b & 3 == 0));
++                    // TCGRF vertical bits of complete TC80 cells. An unsupported or
++                    // partial record must not introduce a merge.
++                    if r.grid_edges_complete && let Some(tcs) = prl.operand.get(tc..tc + 20 * n) {
++                        r.tc_vmerge.extend(tcs.chunks_exact(20).map(|c| match (c[0] >> 5) & 3 {
++                            1 => VMerge::Continue,
++                            3 => VMerge::Restart,
++                            _ => VMerge::None,
++                        }));
++                    }
+                 }
+             }
+             T_TABLE_HEADER => r.header = prl.operand.first().copied().unwrap_or(0) != 0,
+@@ -208,6 +220,9 @@
+             T_VERT_MERGE => {
+                 // cb, itc, flag: 1 = continues the merge from above, 3 = restarts it.
+                 if let [_, itc, flag, ..] = prl.operand {
++                    if matches!(flag, 0 | 1 | 3) && (*itc as usize) < MAX_COLS {
++                        r.vmerge_direct |= 1 << itc;
++                    }
+                     let m = match flag {
+                         3 => VMerge::Restart,
+                         1 => VMerge::Continue,
+@@ -319,7 +334,7 @@
+ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
+     let mut out: Blocks = Vec::new();
+     let mut rows: Vec<Row> = Vec::new();
+-    let mut row_grids: Vec<Vec<f32>> = Vec::new();
++    let mut row_grids: Vec<(Vec<f32>, Vec<VMerge>, u64)> = Vec::new();
+     let mut cells: Vec<Cell> = Vec::new();
+     let mut cell: Blocks = Vec::new();
+     let mut grid: Vec<f32> = Vec::new();
+@@ -442,13 +457,13 @@
+     // A row's physical widths alone do not convey its positions on the shared
+     // OOXML grid. Map only complete, strictly increasing, common-origin TDef rows;
+     // leave malformed/legacy shapes and revisions on their existing path.
+-    fn shared_grid(rows: &mut [Row], row_edges: &[Vec<f32>]) -> Option<Vec<f32>> {
++    fn shared_grid(rows: &mut [Row], row_edges: &[(Vec<f32>, Vec<VMerge>, u64)]) -> Option<Vec<f32>> {
+         if rows.len() != row_edges.len() {
+             return None;
+         }
+-        let origin = *row_edges.first()?.first()?;
++        let origin = *row_edges.first()?.0.first()?;
+         let mut all = std::collections::BTreeSet::new();
+-        for (r, e) in rows.iter().zip(row_edges) {
++        for (r, (e, _, _)) in rows.iter().zip(row_edges) {
+             if e.len() != r.cells.len() + 1 || e.first() != Some(&origin)
+                 || e.windows(2).any(|w| w[0] >= w[1])
+                 || r.cells.iter().any(|c| c.span() != 1 || c.props.fmt_change.is_some())
+@@ -465,18 +480,37 @@
+             }
+         }
+         let all: Vec<_> = all.into_iter().collect();
+-        for (r, e) in rows.iter_mut().zip(row_edges) {
++        // TC continuations only follow a merge covering the identical extent
++        // in the immediately preceding row. Preserve all cell block content.
++        let mut previous = Vec::new();
++        let mut next = Vec::new();
++        for (r, (e, tc, direct)) in rows.iter_mut().zip(row_edges) {
++            next.clear();
+             let mut pos = e.iter().map(|x| all.partition_point(|at| *at < (x * 20.0).round() as i16));
+             let mut i = pos.next().unwrap_or(0);
+-            for (c, j) in r.cells.iter_mut().zip(pos) {
++            for (index, (c, j)) in r.cells.iter_mut().zip(pos).enumerate() {
+                 c.props.span = (j - i) as u32;
++                let continues = previous.binary_search(&(i, j)).is_ok();
++                if direct & (1 << index) == 0 {
++                    match tc.get(index) {
++                        Some(VMerge::Restart) => c.props.vmerge = VMerge::Restart,
++                        Some(VMerge::Continue) if continues => c.props.vmerge = VMerge::Continue,
++                        _ => {}
++                    }
++                }
++                if c.props.vmerge == VMerge::Restart
++                    || c.props.vmerge == VMerge::Continue && continues
++                {
++                    next.push((i, j));
++                }
+                 i = j;
+             }
+             r.props.grid_after = (all.len() - 1 - i) as u32;
++            std::mem::swap(&mut previous, &mut next);
+         }
+         Some(all.windows(2).map(|w| (i32::from(w[1]) - i32::from(w[0])) as f32 / 20.0).collect())
+     }
+-    fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, row_grids: &mut Vec<Vec<f32>>, cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool) {
++    fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, row_grids: &mut Vec<(Vec<f32>, Vec<VMerge>, u64)>, cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool) {
+         if !cells.is_empty() || !cell.is_empty() {
+             flush_cell(cells, cell);
+             // A stray trailing row (no TTP of its own): size its cells from the grid.
+@@ -586,7 +620,7 @@
+             if info.ttp {
+                 let row = build_row(std::mem::take(&mut cells), &info);
+                 rows.push(row);
+-                row_grids.push(if info.grid_edges_complete && info.merges.is_empty() && info.fmt_rev.is_none() { info.edges } else { Vec::new() });
++                row_grids.push(if info.grid_edges_complete && info.merges.is_empty() && info.fmt_rev.is_none() { (info.edges, info.tc_vmerge, info.vmerge_direct) } else { Default::default() });
+             }
+         } else {
+             cell.push(para_block(p.para));

@@ -1,0 +1,85 @@
+--- a/crates/doc-binary/src/table.rs
++++ b/crates/doc-binary/src/table.rs
+@@ -64,6 +64,7 @@
+     /// (the row origin). Rows without a `sprmTDefTable` keep this empty.
+     pub(crate) edges: Vec<f32>,
+     grid_edges_complete: bool,
++    cell_padding: Vec<[Option<f32>; 4]>,
+     tc_vmerge: Vec<VMerge>,
+     vmerge_direct: u64,
+     height: Option<f32>,
+@@ -316,9 +317,60 @@
+         r.fmt_rev = Some(rev);
+         r.old = Some(snap);
+     }
++    if r.ttp && r.grid_edges_complete && r.merges.is_empty() && r.fmt_rev.is_none() {
++        r.cell_padding = direct_cell_padding(papx, r.edges.len().saturating_sub(1));
++    }
+     r
+ }
+ 
++// We preserve concrete twip margin values, not cell spacing (0xd633),
++/// legacy positioning gaps, style-dependent or unspecified size types.
++fn direct_cell_padding(papx: &[u8], count: usize) -> Vec<[Option<f32>; 4]> {
++    if count == 0 || count > MAX_COLS {
++        return Vec::new();
++    }
++    let mut default = [None; 4];
++    let mut direct = Vec::new();
++    for prl in sprm::iter(papx) {
++        if !matches!(prl.op, 0xd632 | 0xd634) {
++            continue;
++        }
++        let [6, first, lim, mask, 3, lo, hi] = *prl.operand else { continue; };
++        let value = i16::from_le_bytes([lo, hi]);
++        if mask == 0 || mask > 15 || !(0..=31_680).contains(&value) {
++            continue;
++        }
++        let sides = |target: &mut [Option<f32>; 4]| {
++            for (side, bit) in target.iter_mut().zip([1, 2, 4, 8]) {
++                if mask & bit != 0 {
++                    *side = Some(f32::from(value) / 20.0);
++                }
++            }
++        };
++        if prl.op == 0xd634 {
++            if (first, lim) == (0, 1) {
++                sides(&mut default);
++            }
++        } else if first < lim && usize::from(lim) <= count {
++            if direct.is_empty() {
++                direct.resize(count, [None; 4]);
++            }
++            for margins in &mut direct[usize::from(first)..usize::from(lim)] {
++                sides(margins);
++            }
++        }
++    }
++    if default.iter().any(Option::is_some) {
++        direct.resize(count, [None; 4]);
++        for margins in &mut direct {
++            for (side, inherited) in margins.iter_mut().zip(default) {
++                *side = side.or(inherited);
++            }
++        }
++    }
++    direct
++}
++
+ /// A finished paragraph plus the bookkeeping the block assembly needs.
+ pub(crate) struct ParaOut {
+     pub(crate) para: Paragraph,
+@@ -403,6 +455,13 @@
+         for (i, c) in cells.iter_mut().enumerate() {
+             let idx = i as u8;
+             apply_cell_props(&mut c.props, idx, info);
++            if let Some(&padding) = info.cell_padding.get(i) {
++                if let [Some(top), Some(left), Some(bottom), Some(right)] = padding {
++                    c.props.margins = Some([top, left, bottom, right]);
++                } else if padding.iter().any(Option::is_some) {
++                    c.props.partial_margins = Some(padding);
++                }
++            }
+             if let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref()) {
+                 let mut old_props = CellProps { span: 1, ..Default::default() };
+                 apply_cell_props(&mut old_props, idx, old_info);

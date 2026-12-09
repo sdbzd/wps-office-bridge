@@ -1,0 +1,58 @@
+--- a/crates/doc-binary/src/table.rs
++++ b/crates/doc-binary/src/table.rs
+@@ -66,6 +66,7 @@
+     grid_edges_complete: bool,
+     cell_padding: Vec<[Option<f32>; 4]>,
+     tc_vmerge: Vec<VMerge>,
++    tc_valign: Vec<Option<VAlign>>,
+     vmerge_direct: u64,
+     height: Option<f32>,
+     height_rule: HeightRule,
+@@ -169,6 +170,7 @@
+             T_DEF_TABLE => {
+                 r.edges = def_table_edges(prl.operand);
+                 r.tc_vmerge.clear();
++                r.tc_valign.clear();
+                 if let Some(&n) = prl.operand.get(2) {
+                     let n = usize::from(n);
+                     let tc = 3 + 2 * (n + 1);
+@@ -183,6 +185,13 @@
+                             3 => VMerge::Restart,
+                             _ => VMerge::None,
+                         }));
++                        // TCGRF bits 7–8: retain non-default values from a
++                        // complete legacy cell; zero must not override styles.
++                        r.tc_valign.extend(tcs.chunks_exact(20).map(|c| match (u16::from_le_bytes([c[0], c[1]]) >> 7) & 3 {
++                            1 => Some(VAlign::Center),
++                            2 => Some(VAlign::Bottom),
++                            _ => None,
++                        }));
+                     }
+                 }
+             }
+@@ -290,13 +299,13 @@
+                 }
+             }
+             T_VERT_ALIGN => {
+-                if let [_, a, b, va, ..] = prl.operand {
++                if let [3, a, b, va @ 0..=2] = *prl.operand && a < b {
+                     let v = match va {
+                         1 => VAlign::Center,
+                         2 => VAlign::Bottom,
+                         _ => VAlign::Top,
+                     };
+-                    for c in *a..(*b).min(MAX_COLS as u8) {
++                    for c in a..b.min(MAX_COLS as u8) {
+                         set(&mut r.valign, c, v);
+                     }
+                 }
+@@ -455,6 +464,9 @@
+         for (i, c) in cells.iter_mut().enumerate() {
+             let idx = i as u8;
+             apply_cell_props(&mut c.props, idx, info);
++            if info.ttp && info.grid_edges_complete && info.merges.is_empty() && info.fmt_rev.is_none() && c.props.valign.is_none() {
++                c.props.valign = info.tc_valign.get(i).copied().flatten();
++            }
+             if let Some(&padding) = info.cell_padding.get(i) {
+                 if let [Some(top), Some(left), Some(bottom), Some(right)] = padding {
+                     c.props.margins = Some([top, left, bottom, right]);
