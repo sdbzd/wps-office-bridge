@@ -1,0 +1,31 @@
+name: WordCraft native WPS contents (tests only)
+
+on:
+  pull_request:
+    paths:
+      - 'integration/wps-toc-fidelity/**'
+      - 'integration/wps-table-fidelity/narrow.py'
+      - 'scripts/prepare_writer_samples.py'
+      - 'tests/native_wps_samples.tsv'
+      - '.github/workflows/wps-toc-fidelity.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-toc-regression:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+      - name: Test the pinned native TOC candidate
+        run: python integration/wps-toc-fidelity/run.py

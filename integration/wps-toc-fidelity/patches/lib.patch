@@ -1,0 +1,348 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -658,6 +658,211 @@
+     }
+ }
+ 
++// The existing scalar field reader deliberately keeps its old behavior everywhere
++// except a complete, bounded TOC with known inline child fields.
++struct TocPlan {
++    end: u32,
++    fields: std::vec::IntoIter<TocField>,
++}
++
++struct TocField {
++    start: u32,
++    result: u32,
++    end: u32,
++    kind: TocKind,
++}
++
++enum TocKind {
++    Root(String),
++    Link(String),
++    Page(String),
++}
++
++fn toc_prefix(ctx: &WalkCtx<'_>, start: u32, cp_end: u32) -> Option<u32> {
++    // Inspect only a short ASCII prefix before invoking the full validator.
++    let mut peek = start.checked_add(1)?;
++    let mut keyword = String::new();
++    for _ in 0..12 {
++        if peek >= cp_end { return None; }
++        let (ch, n) = ctx.pieces.char_at(ctx.word, peek).ok()?;
++        peek = peek.checked_add(n)?;
++        if ch == ' ' && keyword.is_empty() {
++            continue;
++        }
++        if ch == '\u{14}' && keyword.eq_ignore_ascii_case("TOC") { return Some(peek); }
++        if ch == ' ' { break; }
++        if !ch.is_ascii_alphabetic() || keyword.len() == 3 { return None; }
++        keyword.push(ch);
++    }
++    if !keyword.eq_ignore_ascii_case("TOC") { return None; }
++    for _ in 0..244 {
++        if peek >= cp_end { return None; }
++        let (ch, units) = ctx.pieces.char_at(ctx.word, peek).ok()?;
++        peek = peek.checked_add(units)?;
++        if ch == '\u{14}' { return Some(peek); }
++        if !ch.is_ascii() || ch.is_ascii_control() { return None; }
++    }
++    None
++}
++
++
++fn is_section_mark(ctx: &WalkCtx<'_>, cp: u32, ch: char) -> bool {
++    ch == '\u{C}' && ctx.sect_ends.binary_search(&cp.saturating_add(1)).is_ok()
++}
++
++fn overlay_paragraph<'a>(papx: &'a [u8], prm: PrmRef<'_>, work: &Work) -> std::borrow::Cow<'a, [u8]> {
++    // Apply the piece holding the mark's paragraph/table modifiers after PAPX.
++    let extra = prm_paragraph_sprms(prm, work);
++    if extra.is_empty() {
++        std::borrow::Cow::Borrowed(papx)
++    } else {
++        // Re-frame Prls so trailing PAPX padding cannot absorb the first Prm.
++        let mut joined: Vec<_> = sprm::iter(papx)
++            .flat_map(|p| p.op.to_le_bytes().into_iter().chain(p.operand.iter().copied()))
++            .collect();
++        joined.extend_from_slice(&extra);
++        std::borrow::Cow::Owned(joined)
++    }
++}
++
++fn is_plain_toc_mark(ctx: &WalkCtx<'_>, cp: u32, ch: char) -> Option<()> {
++    if ch == '\u{7}' { return None; }
++    let fc = ctx.pieces.fc_of_cp(cp)?;
++    let (_, papx) = ctx.papx_bins.papx(ctx.word, fc);
++    let prm = ctx.pieces.piece_prm(cp);
++    if let PrmRef::Grpprl { grpprl: Some(g), .. } = prm
++        && ctx.work.left.get() < g.len() as u64
++    {
++        return None; // No reliable effective PAPX with an exhausted budget.
++    }
++    let effective = overlay_paragraph(papx, prm, ctx.work);
++    // Decline if either has table membership; a budget exhaustion could later
++    // omit an overlay that cleared raw membership. Speculation must not
++    // register format revisions.
++    if table::decode_with_revs(&effective, None).is_table()
++        || table::decode_with_revs(papx, None).is_table()
++    {
++        return None;
++    }
++    Some(())
++}
++
++fn toc_closing_mark(ctx: &WalkCtx<'_>, mut cp: u32, limit: u32) -> Option<u32> {
++    while cp < limit {
++        if !ctx.work.charge(1, Cost::Formatting) { return None; }
++        let (ch, units) = ctx.pieces.char_at(ctx.word, cp).ok()?;
++        if matches!(ch, '\r' | '\u{7}') || is_section_mark(ctx, cp, ch) {
++            is_plain_toc_mark(ctx, cp, ch)?;
++            return Some(cp);
++        }
++        cp = cp.checked_add(units)?;
++    }
++    None
++}
++
++// Recover cached text only if the full remaining story was inspected and the
++// sole open frame is the recognized root. Closed or indeterminate cases
++// retain legacy scalar behavior.
++fn toc_definitely_unterminated(ctx: &WalkCtx<'_>, mut cp: u32, cp_end: u32) -> bool {
++    if cp_end.saturating_sub(cp) > 32768 { return false; }
++    let mut nested = Vec::<bool>::new();
++    while cp < cp_end {
++        if !ctx.work.charge(1, Cost::Formatting) { return false; }
++        let Ok((ch, units)) = ctx.pieces.char_at(ctx.word, cp) else { return false };
++        match ch {
++            '\u{13}' if nested.len() < 16 => nested.push(false),
++            '\u{13}' => return false,
++            '\u{14}' if nested.last() == Some(&false) => *nested.last_mut().unwrap() = true,
++            '\u{14}' => return false,
++            '\u{15}' if nested.pop().is_none() => return false,
++            '\u{15}' => {}
++            _ => {}
++        }
++        let Some(next) = cp.checked_add(units) else { return false };
++        cp = next;
++    }
++    cp == cp_end && nested.is_empty()
++}
++
++fn toc_plan(ctx: &WalkCtx<'_>, start: u32, cp_end: u32) -> Option<TocPlan> {
++    let limit = cp_end.min(start.saturating_add(32768));
++    let mut cp = start;
++    let mut fields: Vec<TocField> = Vec::new();
++    let mut open = Vec::<usize>::new();
++    let mut paras = 0;
++    while cp < limit {
++        if !ctx.work.charge(1, Cost::Formatting) { return None; }
++        let (ch, units) = ctx.pieces.char_at(ctx.word, cp).ok()?;
++        match ch {
++            '\u{13}' => {
++                if fields.len() >= 1024 || open.len() >= 3 { return None; }
++                let level = open.len();
++                let mut instr = String::new();
++                let mut p = cp.checked_add(1)?;
++                loop {
++                    if p >= limit || instr.len() >= 256 || !ctx.work.charge(1, Cost::Formatting) {
++                        return None;
++                    }
++                    let (ch, n) = ctx.pieces.char_at(ctx.word, p).ok()?;
++                    p = p.checked_add(n)?;
++                    if ch == '\u{14}' { break; }
++                    if !ch.is_ascii() || ch.is_ascii_control() { return None; }
++                    instr.push(ch);
++                }
++                // Instructions cannot contain bookmarks whose position the fast path would move.
++                let at = ctx.marks.partition_point(|(mark, _)| *mark <= cp);
++                if ctx.marks.get(at).is_some_and(|(mark, _)| *mark < p) { return None; }
++                let instr = instr.trim().to_owned();
++                let mut tokens = instr.split_ascii_whitespace();
++                let name = tokens.next()?;
++                let valid_anchor = |s: &str| {
++                    s.len() <= 64 && s.starts_with('_') && s.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
++                        && ctx.work.charge(ctx.marks.len() as u64, Cost::Formatting)
++                        && ctx.marks.iter().any(|(_, m)| matches!(m, notes::Mark::Start(t) if t == s))
++                };
++                let kind = match level {
++                    0 if fields.is_empty() && name.eq_ignore_ascii_case("TOC") => TocKind::Root(instr),
++                    1 if name.eq_ignore_ascii_case("HYPERLINK") => {
++                        let link = hyperlink_target(&instr)?;
++                        if !valid_anchor(link.strip_prefix('#')?) { return None; }
++                        TocKind::Link(link)
++                    }
++                    2 if name.eq_ignore_ascii_case("PAGEREF") => {
++                        let target = tokens.next()?.trim_matches('"');
++                        if !valid_anchor(target) { return None; }
++                        TocKind::Page(instr)
++                    }
++                    _ => return None,
++                };
++                open.push(fields.len());
++                fields.push(TocField {start: cp, result: p, end: 0, kind});
++                cp = p;
++                continue;
++            }
++            '\u{15}' => {
++                let idx = open.pop()?;
++                fields[idx].end = cp;
++                if open.is_empty() {
++                    let closing = toc_closing_mark(ctx, cp.checked_add(units)?, limit)?;
++                    if ctx.budget.get() < u64::from(closing-start) || ctx.paragraphs.left.get() <= paras {
++                        return None;
++                    }
++                    return Some(TocPlan {end: cp, fields: fields.into_iter()});
++                }
++            }
++            '\r' if open.len() == 1 => {
++                // Avoid extending a range field across separate table cell block lists.
++                is_plain_toc_mark(ctx, cp, ch)?;
++                paras+=1;
++            }
++            '\r' | '\u{7}' | '\u{C}' | '\u{14}' => return None,
++            _ => {}
++        }
++        cp = cp.checked_add(units)?;
++    }
++    None
++}
++
+ /// Walk a CP range, splitting paragraphs at 0x0D/0x07 marks, applying the direct character
+ /// formatting of each CP and the paragraph formatting of each mark. Works for the main
+ /// document and for any subdocument range (headers, footers, notes…). Field characters,
+@@ -677,6 +882,9 @@
+     // the end character, then emitted as one object (hyperlinks keep their result text).
+     let mut field: Option<FieldBuild> = None;
+     let mut fmt = FmtState::default();
++    let mut plan = None::<(u32, std::iter::Peekable<std::vec::IntoIter<TocField>>)>;
++    let mut frames = Vec::<(u32, TocKind)>::new();
++    let mut link = None::<String>;
+     while cp < cp_end {
+         // Bookmark boundaries at this CP (main-document walks only; subdocument walks get
+         // an empty table and `cp` never matches the main-document CPs).
+@@ -705,8 +913,48 @@
+             break;
+         }
+         ctx.budget.set(ctx.budget.get() - 1);
++        if c == '\u{13}' && field.is_none() && plan.is_none()
++            && let Some(sep_after) = toc_prefix(ctx, cp, cp_end)
++        {
++            plan = toc_plan(ctx, cp, cp_end).map(|p| (p.end, p.fields.peekable()));
++            if plan.is_none() && toc_definitely_unterminated(ctx, sep_after, cp_end) {
++                // An unclosed outer TOC must not swallow its cached result or
++                // remaining story; complete unsupported fields stay legacy.
++                ctx.budget.set(ctx.budget.get().saturating_sub(u64::from(sep_after-cp-1)));
++                cp=sep_after;
++                continue;
++            }
++        }
++        if let Some((end, fields)) = &mut plan {
++            if fields.peek().is_some_and(|f| f.start == cp) {
++                let f = fields.next().expect("matched planned TOC field");
++                match &f.kind {
++                    TocKind::Root(instr) | TocKind::Page(instr) => {
++                        pb.push('\u{FFFC}', anchor_props(ctx, cp));
++                        pb.objects.push(InlineObject::FieldStart { instr: instr.clone(), locked:false, dirty:false });
++                    }
++                    TocKind::Link(target) => link = Some(target.clone()),
++                }
++                frames.push((f.end, f.kind));
++                ctx.budget.set(ctx.budget.get().saturating_sub(u64::from(f.result-cp-1)));
++                cp=f.result;
++                continue;
++            }
++            if frames.last().is_some_and(|(end, _)| *end == cp) {
++                match frames.pop().expect("matched planned TOC end").1 {
++                    TocKind::Root(_) | TocKind::Page(_) => {
++                        pb.push('\u{FFFC}', anchor_props(ctx, cp));
++                        pb.objects.push(InlineObject::FieldEnd);
++                    }
++                    TocKind::Link(_) => link = None,
++                }
++                if cp == *end { plan = None; }
++                cp=cp.saturating_add(1);
++                continue;
++            }
++        }
+         // A section mark (0x0C) at a section's end is that section's last paragraph mark.
+-        let section_mark = c == '\u{C}' && ctx.sect_ends.binary_search(&cp.saturating_add(1)).is_ok();
++        let section_mark = is_section_mark(ctx, cp, c);
+         match c {
+             '\r' | '\u{7}' | '\u{C}' if c != '\u{C}' || section_mark => {
+                 if !ctx.paragraphs.spend() {
+@@ -716,20 +964,8 @@
+                 // querying at the mark's own FC finds that paragraph's properties.
+                 let fc_mark = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
+                 let (istd, papx) = ctx.papx_bins.papx(ctx.word, fc_mark);
+-                // The Prm of the piece holding the mark adds its paragraph sprms after the PAPX's
+-                // ([MS-DOC] §2.4.6.1, step 5), as Word 6/95's fast saves record a paragraph change.
+-                let extra = prm_paragraph_sprms(ctx.pieces.piece_prm(cp), ctx.work);
+-                let combined;
+-                let papx: &[u8] = if extra.is_empty() {
+-                    papx
+-                } else {
+-                    // Re-framed from its Prls, so that a pad byte at its end can't swallow the
+-                    // first appended opcode.
+-                    let mut v: Vec<u8> = sprm::iter(papx).flat_map(|p| p.op.to_le_bytes().into_iter().chain(p.operand.iter().copied())).collect();
+-                    v.extend_from_slice(&extra);
+-                    combined = v;
+-                    &combined
+-                };
++                let papx = overlay_paragraph(papx, ctx.pieces.piece_prm(cp), ctx.work);
++                let papx = papx.as_ref();
+                 if let Some(st) = ctx.raw_styles.get(istd as usize).filter(|s| !s.name.is_empty()) {
+                     pb.props.style = Some(fmt::style_id(&st.name));
+                 }
+@@ -836,16 +1072,16 @@
+                     pb.objects.push(InlineObject::NoteRef { kind: *kind, id: *id, custom: String::new() });
+                 }
+             }
+-            '\t' => push_formatted(&mut pb, cp, '\t', ctx, field.as_mut(), &mut fmt),
+-            '\u{B}' => push_formatted(&mut pb, cp, '\n', ctx, field.as_mut(), &mut fmt),
+-            '\u{C}' => push_formatted(&mut pb, cp, '\u{C}', ctx, field.as_mut(), &mut fmt),
+-            '\u{E}' => push_formatted(&mut pb, cp, '\u{E}', ctx, field.as_mut(), &mut fmt),
+-            '\u{1E}' => push_formatted(&mut pb, cp, '\u{2011}', ctx, field.as_mut(), &mut fmt),
+-            '\u{1F}' => push_formatted(&mut pb, cp, '\u{AD}', ctx, field.as_mut(), &mut fmt),
++            '\t' => push_formatted(&mut pb, cp, '\t', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{B}' => push_formatted(&mut pb, cp, '\n', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{C}' => push_formatted(&mut pb, cp, '\u{C}', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{E}' => push_formatted(&mut pb, cp, '\u{E}', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{1E}' => push_formatted(&mut pb, cp, '\u{2011}', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{1F}' => push_formatted(&mut pb, cp, '\u{AD}', ctx, field.as_mut(), link.as_deref(), &mut fmt),
+             // Object anchors, comment references and other special characters are dropped
+             // (or handled by later passes).
+             c if (c as u32) < 0x20 => {}
+-            c => push_formatted(&mut pb, cp, c, ctx, field.as_mut(), &mut fmt),
++            c => push_formatted(&mut pb, cp, c, ctx, field.as_mut(), link.as_deref(), &mut fmt),
+         }
+         cp = cp.saturating_add(units);
+     }
+@@ -986,7 +1222,7 @@
+ /// plus the piece's Prm, over the paragraph style's base character props. Inside a field,
+ /// the character is recorded into the instruction or the cached result instead of (or as
+ /// well as) the visible text.
+-fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, field: Option<&mut FieldBuild>, st: &mut FmtState<'a>) {
++fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, field: Option<&mut FieldBuild>, link: Option<&str>, st: &mut FmtState<'a>) {
+     // The piece and the CHPX run of the previous character usually cover this one too.
+     let span = match st.span.filter(|s| s.contains(cp)) {
+         Some(s) => Some(s),
+@@ -1026,11 +1262,16 @@
+     // A symbol character (Insert › Symbol) is stored as the placeholder U+0028 with
+     // sprmCSymbol carrying the font and the character code ([MS-DOC] §2.6.1).
+     let symbol = if c == '(' { symbol_operand(grpprl) } else { None };
+-    if field.is_none() && symbol.is_none() {
++    if field.is_none() && link.is_none() && symbol.is_none() {
+         pb.push_shared(c, &m.props, st.generation);
+         return;
+     }
+     let mut props = m.props.clone();
++    if let Some(link) = link
++        && ctx.work.charge(link.len() as u64, Cost::LinkTarget)
++    {
++        props.link = Some(link.to_owned());
++    }
+     let mut c = c;
+     if let Some((ftc, xchar)) = symbol {
+         if let Some(font) = ctx.fonts.get(usize::from(ftc)) {
