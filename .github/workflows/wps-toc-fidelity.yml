@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - 'integration/wps-toc-fidelity/**'
-      - 'integration/wps-table-fidelity/narrow.py'
+      - 'integration/wps-table-fidelity/**'
       - 'scripts/prepare_writer_samples.py'
       - 'tests/native_wps_samples.tsv'
       - '.github/workflows/wps-toc-fidelity.yml'
@@ -15,6 +15,11 @@ permissions:
 
 jobs:
   native-toc-regression:
+    name: Windows native WPS (${{ matrix.mode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [standalone, joint]
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -28,4 +33,4 @@ jobs:
         with:
           toolchain: '1.95.0'
       - name: Test the pinned native TOC candidate
-        run: python integration/wps-toc-fidelity/run.py
+        run: python integration/wps-toc-fidelity/run.py ${{ matrix.mode == 'joint' && '--joint' || '' }}
