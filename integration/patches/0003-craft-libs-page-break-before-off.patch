@@ -1,0 +1,19 @@
+--- a/crates/doc-binary/src/fmt.rs
++++ b/crates/doc-binary/src/fmt.rs
+@@ -413,11 +413,11 @@
+                 p.keep_next = Some(true);
+             }
+         }
+-        P_PAGE_BREAK_BEFORE => {
+-            if matches!(sprm::toggle(prl), Toggle::On) {
+-                p.page_break_before = Some(true);
+-            }
+-        }
++        P_PAGE_BREAK_BEFORE => match sprm::toggle(prl) {
++            Toggle::On => p.page_break_before = Some(true),
++            Toggle::Off => p.page_break_before = Some(false),
++            _ => {}
++        },
+         P_OUTLVL => {
+             if let Some(&l) = prl.operand.first() {
+                 p.outline_level = Some(l.min(8));
