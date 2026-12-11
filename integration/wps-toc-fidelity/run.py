@@ -1,6 +1,6 @@
 """Test the exact native WPS TOC candidate; no app build or artifact upload."""
 import argparse
-from hashlib import sha256
+from hashlib import sha1, sha256
 import json
 import os
 from pathlib import Path
@@ -85,6 +85,11 @@ JOINT_SOURCES = {
     "notes.rs": SOURCES["notes.rs"],
     "tests.rs": "fceb671f7c0467d78072a292ed7ebae7043ccb56bd2f010fb10e4ebd758cb54c",
 }
+PAGE_BREAK_OFF_PATCH = REPO / "integration/patches/0003-craft-libs-page-break-before-off.patch"
+PAGE_BREAK_OFF_SHA = "31a417ef8e1d17c17ea14dd9be22727aa2d427a2d042b3ee72ef968c764ee093"
+PAGE_BREAK_OFF_PRE = "8c5a0db958e535727124771044b2e19de3b04264"
+PAGE_BREAK_OFF_POST = "27fe3a1c5bd957b2cf1ca554729f2d9158b628a5"
+
 TABLE_FILES = ("futian-01.wps", "hbut-01.wps", "yantai-04.wps", "guangan-03.wps", "ujs-paper.wps")
 
 
@@ -96,6 +101,20 @@ def apply_patch(lib, work, source, digest=None):
     cmd = ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "apply"]
     run([*cmd, "--check", str(patch)], cwd=lib, check=True)
     run([*cmd, str(patch)], cwd=lib, check=True)
+
+
+def verify_git_blob(path, expected):
+    data = path.read_bytes()
+    actual = sha1(f"blob {len(data)}\0".encode("ascii") + data, usedforsecurity=False).hexdigest()
+    if actual != expected:
+        raise ValueError(f"unexpected Git blob for {path.name}: got {actual}, expected {expected}")
+
+
+def apply_page_break_off(lib, work):
+    target = lib / "crates/doc-binary/src/fmt.rs"
+    verify_git_blob(target, PAGE_BREAK_OFF_PRE)
+    apply_patch(lib, work, PAGE_BREAK_OFF_PATCH, PAGE_BREAK_OFF_SHA)
+    verify_git_blob(target, PAGE_BREAK_OFF_POST)
 
 
 def verify_sources(lib, sources):
@@ -226,6 +245,7 @@ def main():
     p.add_argument("--archive", type=Path, help="local copy of the exact GitHub tar.gz")
     p.add_argument("--offline", action="store_true", help="use only already cached Cargo dependencies")
     p.add_argument("--joint", action="store_true", help="also include the verified table patch set")
+    p.add_argument("--page-break-off", action="store_true", help="opt in to the verified direct-Off pagination patch")
     args = p.parse_args()
     if args.offline and (args.fixtures is None or args.archive is None):
         p.error("--offline needs --fixtures and --archive")
@@ -250,6 +270,8 @@ def main():
                  str(ordinary), str(work / "table-control.docx")], cwd=lib, env=env, check=True)
             apply_patch(lib, work, ROOT / "patches" / "joint-after-tables.patch", JOINT_SHA)
             verify_sources(lib, JOINT_SOURCES)
+        if args.page_break_off:
+            apply_page_break_off(lib, work)
         run(["cargo", "test", "--locked", *opt, "-p", "craft-doc-binary", "-p", "craft-docx", "--lib"],
             cwd=lib, env=env, check=True)
         for path, stem in ((native, "toc.docx"), (ordinary, "ordinary.docx")):
