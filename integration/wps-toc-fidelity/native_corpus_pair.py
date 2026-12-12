@@ -79,6 +79,8 @@ def run_pairs(lib, work, rows, output, local, fetch, checked, curl, alternate, o
 
 def run_east_asia(lib, work, output, opt, env):
     """Separate HBUT/source-property control; not a visual parity or full conversion claim."""
+    # cargo executes in the extracted WordCraft workspace, not the bridge checkout.
+    output = output.resolve(strict=True)
     baseline = output / "hbut-typography.base.docx"
     candidate = output / "hbut-typography.grid-balance.docx"
     command = ["cargo", "run", "--locked", *opt, "-p", "craft-docx", "--example",
