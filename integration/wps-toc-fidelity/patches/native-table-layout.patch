@@ -1,0 +1,354 @@
+diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
+index 9ab5004..b15c03b 100644
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -26,6 +26,7 @@ mod fmt;
+ mod list;
+ mod media;
+ mod metadata;
++mod native_table_layout;
+ mod notes;
+ mod officeart;
+ mod piece;
+@@ -224,7 +225,7 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<Docume
+ /// [`read_with_password`] with the paragraph cap as a parameter, so tests need not build a
+ /// file of [`MAX_PARAGRAPHS`] marks.
+ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, password, max_paragraphs, false, false, false)
++    read_limited_with_docx_toc(bytes, password, max_paragraphs, false, false, false, false)
+ }
+ 
+ /// Decode an independently identified native WPS binary solely for immediate
+@@ -232,7 +233,7 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) ->
+ /// The normal read and DOCX-read paths never opt into the compatibility switch.
+ #[doc(hidden)]
+ pub fn read_native_wps_for_docx_export(bytes: &[u8]) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, false, false)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, false, false, false)
+ }
+ 
+ /// Preserve the native DOP spacing mode on a fresh, independently identified
+@@ -242,7 +243,7 @@ pub fn read_native_wps_for_docx_export(bytes: &[u8]) -> Result<Document, DocbinE
+ /// Returns the normal binary import errors.
+ #[doc(hidden)]
+ pub fn read_native_wps_for_docx_export_with_spacing(bytes: &[u8]) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, false)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, false, false)
+ }
+ 
+ /// The already verified TOC and DOP routes plus explicit widow/orphan settings
+@@ -252,12 +253,21 @@ pub fn read_native_wps_for_docx_export_with_spacing(bytes: &[u8]) -> Result<Docu
+ /// Returns the normal binary import errors.
+ #[doc(hidden)]
+ pub fn read_native_wps_for_docx_export_with_widow(bytes: &[u8]) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, false)
++}
++
++/// Narrow, disposable DOCX test export of an independently verified native WPS source.
++///
++/// # Errors
++/// Returns the normal binary import errors.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_table_layout(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true)
+ }
+ 
+ fn read_limited_with_docx_toc(
+     bytes: &[u8], password: Option<&str>, max_paragraphs: usize, native_wps_docx_toc: bool, native_wps_docx_spacing: bool,
+-    native_wps_docx_widow: bool,
++    native_wps_docx_widow: bool, native_wps_docx_table_layout: bool,
+ ) -> Result<Document, DocbinError> {
+     let comp = open_container(bytes)?;
+     let mut word = stream(&comp, "WordDocument")?.ok_or_else(|| DocbinError::NotWord("no WordDocument stream".into()))?;
+@@ -330,6 +340,12 @@ fn read_limited_with_docx_toc(
+     doc.body.clear();
+     let native_wps_docx_widow =
+         native_wps_docx_widow && comp.has_stream("WpsCustomData") && comp.has_stream(named);
++    let native_wps_docx_table_layout = native_wps_docx_table_layout && native_table_layout::source_gate(
++        true,
++        comp.has_stream("WpsCustomData") && comp.has_stream(named),
++        &table,
++        fib.pair(fib::pair::STSHF),
++    );
+     doc.styles = Arc::new(fmt::stylesheet_with_native_widow(&raw_styles, &fonts, standard_fonts, native_wps_docx_widow));
+     doc.numbering = Arc::new(list::parse(&table, &fib, &fonts));
+     let sheet: StyleSheet = StyleSheet::clone(&doc.styles);
+@@ -368,6 +384,7 @@ fn read_limited_with_docx_toc(
+         sect_ends: &[],
+         native_wps_docx_toc: false,
+         native_wps_docx_widow,
++        native_wps_docx_table_layout,
+         budget: &budget,
+         paragraphs: &paragraphs,
+         work: &work,
+@@ -528,6 +545,7 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], max_paragraphs: u
+         sect_ends: &[],
+         native_wps_docx_toc: false,
+         native_wps_docx_widow: false,
++        native_wps_docx_table_layout: false,
+         budget: &budget,
+         paragraphs: &paragraphs,
+         work: &work,
+@@ -626,6 +644,8 @@ struct WalkCtx<'a> {
+     native_wps_docx_toc: bool,
+     /// Independently classified fresh WPS binary only, not a global DOC default.
+     native_wps_docx_widow: bool,
++    /// Fresh native-WPS proof and unmodified root table style, only for DOCX.
++    native_wps_docx_table_layout: bool,
+     /// Characters still allowed across every story walk of this document. Story ranges (headers,
+     /// footnotes, text boxes) are hostile and can each span a whole subdocument, so thousands of
+     /// them could otherwise materialise the same text thousands of times; this bounds the total.
+@@ -1134,6 +1154,9 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
+                     pb.props.style = Some(fmt::style_id(&st.name));
+                 }
+                 let mut row = table::decode_with_revs(papx, Some(ctx.revs));
++                if ctx.native_wps_docx_table_layout && row.ttp && matches!(ctx.pieces.piece_prm(cp), PrmRef::None) {
++                    row.native_layout_unset = native_table_layout::row_unset(papx);
++                }
+                 row.cell_mark = c == '\u{7}';
+                 // Only table marks keep their table context; a plain paragraph would carry
+                 // a `RowInfo` (about 300 bytes) it never uses.
+diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
+index e825928..d5b49c7 100644
+--- a/crates/doc-binary/src/table.rs
++++ b/crates/doc-binary/src/table.rs
+@@ -64,6 +64,8 @@ pub(crate) struct RowInfo {
+     /// (the row origin). Rows without a `sprmTDefTable` keep this empty.
+     pub(crate) edges: Vec<f32>,
+     grid_edges_complete: bool,
++    /// This row has independently proven source defaults for the isolated DOCX route.
++    pub(crate) native_layout_unset: bool,
+     cell_padding: Vec<[Option<f32>; 4]>,
+     tc_vmerge: Vec<VMerge>,
+     tc_valign: Vec<Option<VAlign>>,
+@@ -475,6 +477,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
+     let mut old_indent: Option<Option<f32>> = None;
+     let mut open = false;
+     let mut depth_seen = 0u32;
++    let mut native_layout_unset = true;
+ 
+     fn flush_cell(cells: &mut Vec<Cell>, cell: &mut Blocks) {
+         let mut blocks = std::mem::take(cell);
+@@ -658,7 +661,10 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
+         }
+         Some(all.windows(2).map(|w| (i32::from(w[1]) - i32::from(w[0])) as f32 / 20.0).collect())
+     }
+-    fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, row_grids: &mut Vec<(Vec<f32>, Vec<VMerge>, u64)>, cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool) {
++    #[allow(clippy::too_many_arguments)]
++    fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, row_grids: &mut Vec<(Vec<f32>, Vec<VMerge>, u64)>,
++                   cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool,
++                   native_layout_unset: bool) {
+         if !cells.is_empty() || !cell.is_empty() {
+             flush_cell(cells, cell);
+             // A stray trailing row (no TTP of its own): size its cells from the grid.
+@@ -681,9 +687,17 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
+                 }
+             }
+         } else {
++            let corroborated_grid = native_layout_unset
++                && rows.len() == row_grids.len()
++                && crate::native_table_layout::constant_grid(row_grids.iter().map(|(edges, _, _)| edges.as_slice()));
++            let common = shared_grid(rows, row_grids);
++            let mut props = props.clone();
++            if corroborated_grid && common.is_some() {
++                props.fixed = true;
++            }
+             out.push(Arc::new(Block::Table(Table {
+-                props: props.clone(),
+-                grid: shared_grid(rows, row_grids).unwrap_or_else(|| grid.to_vec()),
++                props,
++                grid: common.unwrap_or_else(|| grid.to_vec()),
+                 rows: std::mem::take(rows),
+                 controls: Default::default(),
+             })));
+@@ -696,7 +710,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
+         let Some(info) = p.row else {
+             if open {
+                 finalize_table_change(&mut props, tbl_rev.take(), old_borders.take(), old_align.take(), old_indent.take());
+-                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
++                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset);
+                 grid.clear();
+                 // Table props are per-table (first row carrying the sprm wins within the
+                 // table): reset the accumulator so one table's borders, align, indent and
+@@ -706,6 +720,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
+                 props = TableProps::default();
+                 open = false;
+                 depth_seen = 0;
++                native_layout_unset = true;
+             }
+             out.push(para_block(p.para));
+             continue;
+@@ -766,6 +781,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
+                 flush_cell(&mut cells, &mut cell);
+             }
+             if info.ttp {
++                native_layout_unset &= info.native_layout_unset && info.depth <= 1;
+                 let row = build_row(std::mem::take(&mut cells), &info);
+                 rows.push(row);
+                 row_grids.push(if info.grid_edges_complete && info.merges.is_empty() && info.fmt_rev.is_none() { (info.edges, info.tc_vmerge, info.vmerge_direct) } else { Default::default() });
+@@ -776,7 +792,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
+     }
+     if open {
+         finalize_table_change(&mut props, tbl_rev, old_borders, old_align, old_indent);
+-        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
++        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset);
+     }
+     out
+ }
+diff --git a/crates/doc-binary/src/native_table_layout.rs b/crates/doc-binary/src/native_table_layout.rs
+new file mode 100644
+index 0000000..a45c3fe
+--- /dev/null
++++ b/crates/doc-binary/src/native_table_layout.rs
+@@ -0,0 +1,150 @@
++//! Narrow native WPS table layout evidence, for the isolated DOCX export lane.
++use crate::sprm;
++
++const NORMAL_TABLE: u16 = 0x000B;
++const T_STYLE: u16 = 0x563A;
++const T_DEF: u16 = 0xD608;
++const T_AUTOFIT: u16 = 0x3615;
++
++fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
++    Some(u16::from_le_bytes(bytes.get(at..at.checked_add(2)?)?.try_into().ok()?))
++}
++
++pub(crate) fn source_gate(opt_in: bool, origin: bool, table: &[u8], stsh: Option<(u32,u32)>) -> bool {
++    if !opt_in || !origin { return false; }
++    let result = || {
++        let (off, len) = stsh?;
++        let off = usize::try_from(off).ok()?;
++        let len = usize::try_from(len).ok()?;
++        normal_tapx_unset(table.get(off..off.checked_add(len)?)?)
++    };
++    result() == Some(true)
++}
++
++// Only the root Normal Table style is supported: no based-on or conditional
++// collapse, no inherited AutoFit guess for unsupported styles.
++fn normal_tapx_unset(sheet: &[u8]) -> Option<bool> {
++    let header = usize::from(u16_at(sheet, 0)?);
++    if header < 4 || u16_at(sheet, 2)? <= NORMAL_TABLE { return None; }
++    let base = usize::from(u16_at(sheet, 4)?);
++    if !matches!(base, 10 | 18) { return None; }
++    let mut at = 2 + header;
++    for index in 0..=NORMAL_TABLE {
++        let size = usize::from(u16_at(sheet, at)?);
++        at += 2;
++        let std = sheet.get(at..at + size)?;
++        at += size;
++        if index != NORMAL_TABLE { continue; }
++        if u16_at(std, 0)? & 0x0fff != 0x69 || u16_at(std, 2)? != 0xfff3 || u16_at(std, 4)? & 0xf != 3 {
++            return Some(false);
++        }
++        let end_name = base + 2 + usize::from(u16_at(std, base)?) * 2;
++        if u16_at(std, end_name)? != 0 { return None; }
++        let mut group = end_name + 2;
++        let mut tapx = &[][..];
++        for i in 0..3 {
++            let n = usize::from(u16_at(std, group)?);
++            let value = std.get(group + 2..group + 2 + n)?;
++            if i == 0 { tapx = value; }
++            group += 2 + n + (n & 1);
++        }
++        if group != std.len() { return None; }
++        let mut parsed = 0usize;
++        for p in sprm::iter(tapx) {
++            parsed += 2 + p.operand.len();
++            match p.op {
++                T_STYLE if p.operand == [11, 0] => {}
++                0xd634 if p.operand.first() == Some(&6) && p.operand.len() == 7 => {}
++                _ => return Some(false), // including explicit AutoFit and unknown style overrides
++            }
++        }
++        return Some(parsed == tapx.len());
++    }
++    None
++}
++
++pub(crate) fn row_unset(papx: &[u8]) -> bool {
++    let mut parsed = 0usize;
++    let mut def = false;
++    let mut style = false;
++    for p in sprm::iter(papx) {
++        parsed += 2 + p.operand.len();
++        match p.op {
++            T_AUTOFIT => return false, // explicit On, explicit Off, and invalid remain unchanged
++            T_STYLE if !style && p.operand == [11, 0] => style = true,
++            T_STYLE => return false,
++            T_DEF if !def => def = true,
++            T_DEF => return false,
++            // Preferred widths, geometry edits/redirects, and table revisions
++            // are deliberately outside this missing-layout experiment.
++            0xf614 | 0xf617 | 0xf618 | 0xd635 | 0x7621 | 0x5622 | 0x7623
++                | 0x5624 | 0x5625 | 0x6646 | 0x646b | 0x3668 | 0xd667 => return false,
++            _ => {}
++        }
++    }
++    parsed == papx.len() && def && style
++}
++
++// Each accepted geometry originates in one complete TDefTable. Require two
++// real, identical multicell rows and identical extents on every row. A row
++// covering that same extent in one cell is an ordinary full-width band.
++pub(crate) fn constant_grid<'a>(rows: impl IntoIterator<Item = &'a [f32]>) -> bool {
++    let mut span = None;
++    let mut canonical: Option<&[f32]> = None;
++    let mut repeated = 0;
++    for edges in rows {
++        let Some((&first, _)) = edges.split_first() else { return false; };
++        let Some(&last) = edges.last() else { return false; };
++        if edges.len() < 2 || edges.iter().any(|x| !x.is_finite()) || edges.windows(2).any(|w| w[0] >= w[1]) {
++            return false;
++        }
++        if span.is_some_and(|v| v != (first, last)) { return false; }
++        span = Some((first, last));
++        if edges.len() > 2 {
++            if canonical.is_some_and(|v| v != edges) { return false; }
++            canonical = Some(edges);
++            repeated += 1;
++        }
++    }
++    repeated >= 2
++}
++
++#[cfg(test)]
++#[test]
++fn native_table_evidence_has_independent_negative_controls() {
++    // Minimal STSH with 11 empty slots then a paragraph-free root table style.
++    let fixture = |tapx: &[u8]| {
++        let mut s = vec![4,0,12,0,10,0];
++        s.extend([0;22]);
++        let mut style = vec![0x69,0,0xf3,0xff,3,0,0,0,0,0,0,0,0,0];
++        style.extend_from_slice(&(tapx.len() as u16).to_le_bytes());
++        style.extend_from_slice(tapx);
++        if tapx.len()%2 != 0 { style.push(0); }
++        style.extend([0;4]);
++        s.extend_from_slice(&(style.len() as u16).to_le_bytes());
++        s.extend(style);
++        s
++    };
++    let s = fixture(&[0x3a,0x56,11,0]);
++    let at = Some((0,s.len() as u32));
++    assert!(source_gate(true,true,&s,at));
++    assert!(!source_gate(true,false,&s,at)); // ordinary DOC provenance
++    assert!(!source_gate(false,true,&s,at));
++    assert!(!source_gate(true,true,&s,None));
++    let style_on = fixture(&[0x15,0x36,1]);
++    assert!(!source_gate(true,true,&style_on,Some((0,style_on.len() as u32))));
++    let row = [0x3a,0x56,11,0, 8,0xd6,4,0,1,0,0];
++    assert!(row_unset(&row));
++    for flag in [0,1,2] {
++        assert!(!row_unset(&[row.as_slice(), &[0x15,0x36,flag]].concat()));
++    }
++    assert!(!row_unset(&row[..row.len()-1]));
++    assert!(constant_grid([&[0.,4.][..], &[0.,1.,4.], &[0.,1.,4.]]));
++    assert!(!constant_grid([&[0.,1.,4.][..], &[0.,2.,4.]])); // equal width, inconsistent interiors
++    assert!(!constant_grid([&[0.,1.,4.][..], &[0.,1.,4.], &[0.,5.]])); // a different extent
++    assert!(!constant_grid([&[0.,1.,4.][..], &[]])); // missing/unsafe row
++    assert!(!constant_grid([&[0.,0.,4.][..], &[0.,0.,4.]]));
++    assert!(!constant_grid([&[0.,4.][..], &[0.,4.]])); // no multicell witness
++    // An explicit/invalid row must block the whole table, not just its grid vote.
++    assert!(![row_unset(&row), row_unset(&[row.as_slice(), &[0x15,0x36,1]].concat())].into_iter().all(|ok| ok));
++}
