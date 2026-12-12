@@ -20,6 +20,7 @@ from verify_linked_docx import verify_linked_candidate, verify_ordinary_identica
 from verify_spacing_docx import verify_spacing_candidate
 from verify_widow_docx import verify_widow_candidate
 from verify_table_layout_docx import verify_table_layout
+from verify_split_page_break_docx import verify_split_page_break
 
 REF = "4d175476c6d1f5edc677553509cf88e5178de228"
 ARCHIVE_SHA = "510a649fcbcca40be7c45f5861d8aa792c4f577ab110fe251d592bad132a1cb7"
@@ -87,6 +88,7 @@ NATIVE_DOCX_LINK_SHA = "754c3f42842402032c563ae79d475fdbd6ce9b8b4bad96ba9f785f59
 NATIVE_DOP_SPACING_SHA = "ba4cea0a7b57a6894fcbba6130a56454edcb3ea0abc8cacae986e119bb68a972"
 NATIVE_WIDOW_SHA = "70bdacac70528f988a1820a38a5288ea29ed03df5819cfd70c9cec68ad329e95"
 NATIVE_TABLE_LAYOUT_SHA = "5c8106229ba98a5668adb40ebdea2e388c8fafc847eaa02f2c33770879f39ae7"
+NATIVE_SPLIT_PAGE_BREAK_SHA = "7a491fa3e0c071f99c381dfb79dbc584528524c87f44fd833a836c0068ae46a0"
 JOINT_SHA = "2a625ac03a4567218884d1a1f854cf12fe3ee5eef03cf36e42c41ca2880340af"
 JOINT_SOURCES = {
     "lib.rs": "5d7af1d674c559c490f901e6f19cbcdcd7d533b3fbc21faf9835a631e6a91a95",
@@ -283,7 +285,11 @@ def main():
                    help="verify and retain native source widow-control A/B for Windows WPS")
     p.add_argument("--wps-docx-table-layout-artifacts", type=Path,
                    help="verify and retain isolated native missing-TableLayout A/B")
+    p.add_argument("--wps-docx-split-page-break-artifacts", type=Path,
+                   help="verify and retain the one source-backed page-break setting A/B")
     args = p.parse_args()
+    if args.wps_docx_split_page_break_artifacts and not args.wps_docx_table_layout_artifacts:
+        p.error("--wps-docx-split-page-break-artifacts requires --wps-docx-table-layout-artifacts")
     if args.wps_docx_table_layout_artifacts and not args.wps_docx_widow_artifacts:
         p.error("--wps-docx-table-layout-artifacts requires --wps-docx-widow-artifacts")
     if args.wps_docx_widow_artifacts and not args.wps_docx_spacing_artifacts:
@@ -330,6 +336,9 @@ def main():
         if args.wps_docx_table_layout_artifacts:
             apply_patch(lib, work, ROOT / "patches" / "native-table-layout.patch", NATIVE_TABLE_LAYOUT_SHA)
             shutil.copyfile(ROOT / "table_layout_docx.rs", lib / "crates/docx/examples/table_layout_docx.rs")
+        if args.wps_docx_split_page_break_artifacts:
+            apply_patch(lib, work, ROOT / "patches" / "native-split-page-break.patch", NATIVE_SPLIT_PAGE_BREAK_SHA)
+            shutil.copyfile(ROOT / "split_page_break_docx.rs", lib / "crates/docx/examples/split_page_break_docx.rs")
         run(["cargo", "test", "--locked", *opt, "-p", "craft-doc-binary", "-p", "craft-docx", "--lib"],
             cwd=lib, env=env, check=True)
         for path, stem in ((native, "toc.docx"), (ordinary, "ordinary.docx")):
@@ -367,6 +376,11 @@ def main():
                         run(["cargo", "run", "--locked", *opt, "-p", "craft-docx", "--example", "table_layout_docx", "--",
                              str(native), str(layout)], cwd=lib, env=env, check=True)
                         verify_table_layout(widow, layout, args.wps_docx_table_layout_artifacts)
+                        if args.wps_docx_split_page_break_artifacts:
+                            split = work / "toc.split-page-break.docx"
+                            run(["cargo", "run", "--locked", *opt, "-p", "craft-docx", "--example", "split_page_break_docx", "--",
+                                 str(native), str(split)], cwd=lib, env=env, check=True)
+                            verify_split_page_break(layout, split, args.wps_docx_split_page_break_artifacts)
         else:
             verify(work, oracle)
 
