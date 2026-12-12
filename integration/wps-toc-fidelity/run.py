@@ -16,6 +16,7 @@ REPO = ROOT.parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 from prepare_writer_samples import download as download_https, parse_manifest, prepare as fetch_sample
 from verify import ET, read_document, toc, verify
+from verify_linked_docx import verify_linked_candidate, verify_ordinary_identical
 
 REF = "4d175476c6d1f5edc677553509cf88e5178de228"
 ARCHIVE_SHA = "510a649fcbcca40be7c45f5861d8aa792c4f577ab110fe251d592bad132a1cb7"
@@ -79,6 +80,7 @@ TABLE_SOURCES = {
     "notes.rs": "cc06d38970299993817d8c3b626b722fa06dd05ef63455d33e382edbf3bd8dba",
     "tests.rs": "b4790a285deee4876e54e484d8dde8ecc92b7ac26e0a8b24e1f2f910fe251088",
 }
+NATIVE_DOCX_LINK_SHA = "754c3f42842402032c563ae79d475fdbd6ce9b8b4bad96ba9f785f59203a562a"
 JOINT_SHA = "2a625ac03a4567218884d1a1f854cf12fe3ee5eef03cf36e42c41ca2880340af"
 JOINT_SOURCES = {
     "lib.rs": "5d7af1d674c559c490f901e6f19cbcdcd7d533b3fbc21faf9835a631e6a91a95",
@@ -125,7 +127,7 @@ def verify_sources(lib, sources):
         checked(file, digest)
 
 
-def setup(work, supplied_archive, curl, joint=False):
+def setup(work, supplied_archive, curl, joint=False, linked_docx=False):
     archive = work / "craft.tar.gz"
     if supplied_archive:
         shutil.copyfile(supplied_archive, archive)
@@ -159,6 +161,8 @@ def setup(work, supplied_archive, curl, joint=False):
     examples = lib / "crates/docx/examples"
     examples.mkdir(exist_ok=True)
     shutil.copyfile(ROOT / "toc_probe.rs", examples / "toc_probe.rs")
+    if linked_docx:
+        shutil.copyfile(ROOT / "toc_linked_docx.rs", examples / "toc_linked_docx.rs")
     if joint:
         shutil.copyfile(TABLE_ROOT / "native_tables.rs", examples / "wps_native_tables.rs")
     return lib, original_pins
@@ -239,6 +243,23 @@ def verify_joint(work, oracle):
         print(f"{suffix}: 84/84 TOC rows, 84/84 refs, 86/86 bookmark ranges; original outside text and table-only control preserved")
 
 
+def keep_linked_pair(work, output):
+    # Only after source, full regression and candidate differential gates passed.
+    # Fail rather than overwrite a pre-existing artifact directory.
+    output.mkdir(exist_ok=False)
+    ledger = []
+    for infile, name in (("toc.docx", "ndrc-baseline.docx"), ("toc.linked.docx", "ndrc-linked.docx")):
+        path = output / name
+        shutil.copyfile(work / infile, path)
+        with path.open("rb") as stream:
+            digest = sha256()
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+        ledger.append(f"{digest.hexdigest()}  {name}\n")
+    (output / "SHA256SUMS.txt").write_text("".join(ledger), encoding="ascii", newline="\n")
+    print("Exported same-build baseline and linked candidate for a separate real-WPS check")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--fixtures", type=Path, help="local directory holding the two immutable original fixtures")
@@ -246,13 +267,21 @@ def main():
     p.add_argument("--offline", action="store_true", help="use only already cached Cargo dependencies")
     p.add_argument("--joint", action="store_true", help="also include the verified table patch set")
     p.add_argument("--page-break-off", action="store_true", help="opt in to the verified direct-Off pagination patch")
+    p.add_argument("--wps-docx-linked-toc", action="store_true",
+                   help="also export and verify the opt-in native-only linked DOCX candidate")
+    p.add_argument("--linked-docx-artifacts", type=Path,
+                   help="retain the verified baseline/candidate DOCX pair in a new directory")
     args = p.parse_args()
+    if args.linked_docx_artifacts and not args.wps_docx_linked_toc:
+        p.error("--linked-docx-artifacts requires --wps-docx-linked-toc")
+    if args.wps_docx_linked_toc and not args.joint:
+        p.error("--wps-docx-linked-toc requires --joint")
     if args.offline and (args.fixtures is None or args.archive is None):
         p.error("--offline needs --fixtures and --archive")
     curl, alternate = curls()
     with TemporaryDirectory(prefix="wps-toc-") as td:
         work = Path(td)
-        lib, original_pins = setup(work, args.archive, curl, joint=args.joint)
+        lib, original_pins = setup(work, args.archive, curl, joint=args.joint, linked_docx=args.wps_docx_linked_toc)
         native, ordinary = fixtures(work, args.fixtures, curl, alternate)
         env = {**os.environ, "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "0"}
         opt = ["--offline"] if args.offline else []
@@ -270,6 +299,8 @@ def main():
                  str(ordinary), str(work / "table-control.docx")], cwd=lib, env=env, check=True)
             apply_patch(lib, work, ROOT / "patches" / "joint-after-tables.patch", JOINT_SHA)
             verify_sources(lib, JOINT_SOURCES)
+        if args.wps_docx_linked_toc:
+            apply_patch(lib, work, ROOT / "patches" / "native-toc-docx-link.patch", NATIVE_DOCX_LINK_SHA)
         if args.page_break_off:
             apply_page_break_off(lib, work)
         run(["cargo", "test", "--locked", *opt, "-p", "craft-doc-binary", "-p", "craft-docx", "--lib"],
@@ -282,8 +313,17 @@ def main():
             raise ValueError("wrong NDRC oracle")
         if args.joint:
             verify_joint(work, oracle)
+            if args.wps_docx_linked_toc:
+                # Both source files were verified above by SHA before any converter read.
+                for path, output in ((native, "toc.linked.docx"), (ordinary, "ordinary.linked.docx")):
+                    run(["cargo", "run", "--locked", *opt, "-p", "craft-docx", "--example", "toc_linked_docx", "--",
+                         str(path), str(work / output)], cwd=lib, env=env, check=True)
+                verify_linked_candidate(work / "toc.docx", work / "toc.linked.docx", oracle)
+                verify_ordinary_identical(work / "ordinary.docx", work / "ordinary.linked.docx")
             run(["cargo", "run", "--locked", *opt, "-p", "craft-docx", "--example", "wps_native_tables", "--",
                  *(str(path) for path in tables)], cwd=lib, env=env, check=True)
+            if args.linked_docx_artifacts:
+                keep_linked_pair(work, args.linked_docx_artifacts)
         else:
             verify(work, oracle)
 
