@@ -334,6 +334,7 @@ def main():
                 ("native-table-layout", NATIVE_TABLE_LAYOUT_SHA),
                 ("native-split-page-break", NATIVE_SPLIT_PAGE_BREAK_SHA),
                 ("native-grid-width-balance", "4c69924295d8d75806d118b75687de80aa3bbdb9e39a016216b3a91008c241bb"),
+                ("native-signed-tracking", "861d2a0bf8f5872c7eccd65280cde1bfb7eaa06ca0027ba2e866c4f9cd6b2780"),
             ):
                 apply_patch(lib, work, ROOT / "patches" / f"{name}.patch", digest)
                 if name == "joint-after-tables":
@@ -346,6 +347,8 @@ def main():
             run(["cargo", "test", "--locked", *opt, "-p", "craft-doc-binary", "native_grid_requires_active_mode"],
                 cwd=lib, env=env, check=True)
             run(["cargo", "test", "--locked", *opt, "-p", "craft-doc-binary", "native_balance_is_inverse"],
+                cwd=lib, env=env, check=True)
+            run(["cargo", "test", "--locked", *opt, "-p", "craft-doc-binary", "native_signed_tracking_keeps"],
                 cwd=lib, env=env, check=True)
             run_east_asia(lib, work, args.wps_docx_native_corpus_artifacts, opt, env)
             return

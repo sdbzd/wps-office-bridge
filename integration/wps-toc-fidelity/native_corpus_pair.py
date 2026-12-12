@@ -82,7 +82,7 @@ def run_east_asia(lib, work, output, opt, env):
     # cargo executes in the extracted WordCraft workspace, not the bridge checkout.
     output = output.resolve(strict=True)
     baseline = output / "hbut-typography.base.docx"
-    candidate = output / "hbut-typography.grid-balance.docx"
+    candidate = output / "hbut-typography.source-layout.docx"
     command = ["cargo", "run", "--locked", *opt, "-p", "craft-docx", "--example",
                "native_corpus_pair", "--"]
     run([*command, str(work / "hbut-01.wps"), str(baseline), str(candidate), "--east-asia"],
@@ -98,13 +98,28 @@ def run_east_asia(lib, work, output, opt, env):
         grids = tree.findall(f".//{W}sectPr/{W}docGrid")
         assert len(grids) == 1 and grids[0].attrib == {
             W+"type": "linesAndChars", W+"linePitch": "579", W+"charSpace": "-849"}, [e.attrib for e in grids]
-        grid = re.compile(rb'<w:docGrid\b[^>]*/>')
-        restored, number = grid.subn(b"", right.read("word/document.xml"))
-        assert number == 1 and restored == left.read("word/document.xml")
+        old = ET.fromstring(left.read("word/document.xml"))
+        def text_of(p):
+            return "".join(t.text or "" for t in p.iter(W+"t"))
+        old_paragraphs = [text_of(p) for p in old.iter(W+"p")]
+        paragraphs = list(tree.iter(W+"p"))
+        assert old_paragraphs == [text_of(p) for p in paragraphs], "text or paragraph structure changed"
+        for kind in ("tbl", "tr", "tc", "sectPr"):
+            assert sum(1 for _ in old.iter(W+kind)) == sum(1 for _ in tree.iter(W+kind)), kind
+        targets = {"其中省部级以上奖励", "其中省部级以上人才"}
+        for text in targets:
+            rows = [p for p in paragraphs if text_of(p) == text]
+            assert len(rows) == 1, text
+            p = rows[0]
+            mark = p.find(f"{W}pPr/{W}rPr/{W}spacing")
+            runs = [r for r in p.findall(W+"r") if text_of(r)]
+            observed = [r.find(f"{W}rPr/{W}spacing") for r in runs]
+            assert mark is not None and mark.get(W+"val") == "-4", ("paragraph mark", text)
+            assert observed and all(v is not None and v.get(W+"val") == "-4" for v in observed), ("run", text)
     one, two = work / "east-asian-ordinary.base.docx", work / "east-asian-ordinary.after.docx"
     run([*command, "--ordinary", str(one), str(two), "--east-asia"], cwd=lib, env=env, check=True)
     assert one.read_bytes() == two.read_bytes(), "the same opt-in must not alter an ordinary binary DOC"
     with (output / "VERIFICATION.txt").open("a", encoding="ascii", newline="\n") as log:
         for doc in (baseline, candidate):
             log.write(f"{sha256(doc.read_bytes()).hexdigest()}  {doc.name}\n")
-    print("HBUT grid (579/-849) and Inverse DOP width balance serialized; ordinary DOC byte-identical.", flush=True)
+    print("HBUT grid (579/-849), inverse DOP width balance and two exact -4 twip run/mark pairs; ordinary DOC byte-identical.", flush=True)

@@ -1,0 +1,102 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -410,7 +410,8 @@
+         sect_ends: &[],
+         native_wps_docx_toc: false,
+         native_wps_docx_widow,
+-        native_wps_docx_table_layout,
++        native_wps_docx_table_layout,
++        native_wps_docx_tracking: native_layout,
+         budget: &budget,
+         paragraphs: &paragraphs,
+         work: &work,
+@@ -571,7 +572,8 @@
+         sect_ends: &[],
+         native_wps_docx_toc: false,
+         native_wps_docx_widow: false,
+-        native_wps_docx_table_layout: false,
++        native_wps_docx_table_layout: false,
++        native_wps_docx_tracking: false,
+         budget: &budget,
+         paragraphs: &paragraphs,
+         work: &work,
+@@ -671,7 +673,9 @@
+     /// Independently classified fresh WPS binary only, not a global DOC default.
+     native_wps_docx_widow: bool,
+     /// Fresh native-WPS proof and unmodified root table style, only for DOCX.
+-    native_wps_docx_table_layout: bool,
++    native_wps_docx_table_layout: bool,
++    /// Only direct native WPS CHPX/PRM tracking in the independent export profile.
++    native_wps_docx_tracking: bool,
+     /// Characters still allowed across every story walk of this document. Story ranges (headers,
+     /// footnotes, text boxes) are hostile and can each span a whole subdocument, so thousands of
+     /// them could otherwise materialise the same text thousands of times; this bounds the total.
+@@ -1206,7 +1210,7 @@
+                 }
+                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
+                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
+-                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
++                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs, ctx.native_wps_docx_tracking);
+                 let done = std::mem::take(&mut pb);
+                 out.push(ParaOut {
+                     para: Paragraph {
+@@ -1264,7 +1268,7 @@
+                         // Every anchor of a picture gets its own copy of the alt text; the
+                         // copies are charged to the work budget (#3709).
+                         let alt = if ctx.work.charge(p.alt.len() as u64, Cost::AltText) { p.alt.clone() } else { String::new() };
+-                        let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
++                        let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs, ctx.native_wps_docx_tracking);
+                         pb.push('\u{FFFC}', props);
+                         pb.objects.push(InlineObject::Image {
+                             media: p.key.clone(),
+@@ -1483,7 +1487,7 @@
+             }
+         };
+         let piece_prm = ctx.pieces.piece_prm(cp);
+-        let props = char_props_with_revs(grpprl, piece_prm, ctx.fonts, base, ctx.work, ctx.revs);
++        let props = char_props_with_revs(grpprl, piece_prm, ctx.fonts, base, ctx.work, ctx.revs, ctx.native_wps_docx_tracking);
+         st.memo = Some(FmtMemo { chpx: grpprl, prm, style: style.map(str::to_owned), props });
+         st.generation += 1;
+     }
+@@ -1617,9 +1621,27 @@
+     }
+ }
+ 
+-/// Character props from a CHPX grpprl and a piece's Prm, including tracked insertions,
++// MS-DOC sprmCDxaSpace (XAS): signed two-byte spacing adjustment.
++fn native_signed_tracking(bytes: &[u8]) -> Option<f32> {
++    let [a, b] = bytes else { return None; };
++    let twips = i16::from_le_bytes([*a, *b]);
++    (-31680..=31680).contains(&twips).then_some(f32::from(twips) / 20.0)
++}
++
++#[cfg(test)]
++#[test]
++fn native_signed_tracking_keeps_explicit_zero_and_rejects_invalid_operands() {
++    for twips in [-31680_i16, -4, 0, 8, 31680] {
++        assert_eq!(native_signed_tracking(&twips.to_le_bytes()), Some(f32::from(twips) / 20.0));
++    }
++    assert_eq!(native_signed_tracking(&i16::MIN.to_le_bytes()), None);
++    assert_eq!(native_signed_tracking(&[0xfc]), None);
++}
++
++/// Character props from a CHPX grpprl and a piece's Prm, including tracked insertions,
+ /// deletions, and formatting revisions (`sprmCWall` + `sprmCPropRMark`).
+-fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base: &CharProps, work: &Work, revs: &rmark::Revisions) -> CharProps {
++#[allow(clippy::too_many_arguments)]
++fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base: &CharProps, work: &Work, revs: &rmark::Revisions, native_tracking: bool) -> CharProps {
+     let mut p = base.clone();
+     let mut old: Option<CharProps> = None;
+     let mut prop_rmark = rmark::PropRMark::default();
+@@ -1630,7 +1652,10 @@
+         match prl.op {
+             rmark::C_WALL => old = if rmark::wall_on(prl.operand) { Some(p.clone()) } else { None },
+             rmark::C_PROP_RMARK90 | rmark::C_PROP_RMARK => prop_rmark.apply(prl.operand),
+-            _ => fmt::apply_char(&mut p, prl, base, fonts),
++            0x8840 if native_tracking => {
++                if let Some(spacing) = native_signed_tracking(prl.operand) { p.spacing = Some(spacing); }
++            }
++            _ => fmt::apply_char(&mut p, prl, base, fonts),
+         }
+     };
+     for prl in sprm::iter(grpprl) {
