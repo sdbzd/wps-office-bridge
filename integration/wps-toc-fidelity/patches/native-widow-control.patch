@@ -48,7 +48,7 @@ index 8c5a0db..548bce8 100644
      for prl in sprm::iter(grpprl) {
          if prl.sgc() == 1 {
 diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
-index 9faa942..21da2f1 100644
+index 9faa942..9ab5004 100644
 --- a/crates/doc-binary/src/lib.rs
 +++ b/crates/doc-binary/src/lib.rs
 @@ -224,7 +224,7 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<Docume
@@ -129,18 +129,19 @@ index 9faa942..21da2f1 100644
      /// Characters still allowed across every story walk of this document. Story ranges (headers,
      /// footnotes, text boxes) are hostile and can each span a whole subdocument, so thousands of
      /// them could otherwise materialise the same text thousands of times; this bounds the total.
-@@ -1113,6 +1130,10 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
-                 let papx = paragraph_papx_with_budget(papx, ctx.data, ctx.work);
-                 let papx = overlay_paragraph(papx, ctx.pieces.piece_prm(cp), ctx.work);
-                 let papx = papx.as_ref();
+@@ -1122,6 +1139,11 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
+                 // a `RowInfo` (about 300 bytes) it never uses.
+                 let row = row.is_table().then(|| Box::new(row));
+                 apply_para_sprms(&mut pb.props, papx, ctx.revs);
 +                if ctx.native_wps_docx_widow {
++                    // Do not inject the current setting into old tracked-property snapshots.
 +                    let direct = fmt::native_widow_control(papx, None);
 +                    pb.props.widow_control = native_widow_piece_override(direct, ctx.pieces.piece_prm(cp));
 +                }
-                 if let Some(st) = ctx.raw_styles.get(istd as usize).filter(|s| !s.name.is_empty()) {
-                     pb.props.style = Some(fmt::style_id(&st.name));
-                 }
-@@ -1611,6 +1632,83 @@ fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base:
+                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
+                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
+                 pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
+@@ -1611,6 +1633,86 @@ fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base:
      p
  }
  
@@ -170,6 +171,9 @@ index 9faa942..21da2f1 100644
 +        ..Default::default()
 +    };
 +    let styles = Arc::make_mut(&mut doc.styles);
++    // The binary writer folds document defaults into root styles: make the
++    // implicit control really absent in the generated binary.
++    styles.default_para.widow_control = None;
 +    styles.styles = vec![st("Normal", None, Some(false)), st("Child", Some("Normal"), None),
 +                        st("ForceOn", Some("Normal"), Some(true)), st("Implicit", None, None)];
 +    let expected = [("Child", None), ("Child", Some(true)), ("ForceOn", None),
