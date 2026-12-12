@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [standalone, joint, joint-pagination]
+        mode: [standalone, joint, joint-pagination, joint-linked-docx]
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -33,4 +33,12 @@ jobs:
         with:
           toolchain: '1.95.0'
       - name: Test the pinned native TOC candidate
-        run: python integration/wps-toc-fidelity/run.py ${{ matrix.mode == 'joint-pagination' && '--joint --page-break-off' || (matrix.mode == 'joint' && '--joint' || '') }}
+        run: python integration/wps-toc-fidelity/run.py ${{ matrix.mode == 'joint-pagination' && '--joint --page-break-off' || (matrix.mode == 'joint-linked-docx' && '--joint --wps-docx-linked-toc --linked-docx-artifacts native-docx-review' || (matrix.mode == 'joint' && '--joint' || '')) }}
+      - name: Keep the verified comparison pair for real WPS
+        if: matrix.mode == 'joint-linked-docx'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wps-native-toc-docx-review
+          path: native-docx-review/
+          if-no-files-found: error
+          retention-days: 7
