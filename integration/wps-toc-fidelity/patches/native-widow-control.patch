@@ -1,0 +1,226 @@
+diff --git a/crates/doc-binary/src/fmt.rs b/crates/doc-binary/src/fmt.rs
+index 8c5a0db..548bce8 100644
+--- a/crates/doc-binary/src/fmt.rs
++++ b/crates/doc-binary/src/fmt.rs
+@@ -440,6 +440,13 @@ pub(crate) fn apply_para(p: &mut ParaProps, prl: &Prl) {
+ /// Build the model stylesheet: resolve each raw style's chain (base → this) and the ids we
+ /// reference from paragraphs.
+ pub(crate) fn stylesheet(raw: &[crate::stsh::RawStyle], fonts: &[String], standard: crate::stsh::StandardFonts) -> StyleSheet {
++    stylesheet_with_native_widow(raw, fonts, standard, false)
++}
++
++/// Only the verified native WPS import supplies the explicit raw widow values.
++pub(crate) fn stylesheet_with_native_widow(
++    raw: &[crate::stsh::RawStyle], fonts: &[String], standard: crate::stsh::StandardFonts, preserve: bool,
++) -> StyleSheet {
+     let mut sheet = StyleSheet::empty();
+     // Word's base character properties: the stylesheet's standard fonts (Aptos in a Word 365
+     // file, whose font table still starts with Times New Roman, #5066), else font index 0 of the
+@@ -470,6 +477,11 @@ pub(crate) fn stylesheet(raw: &[crate::stsh::RawStyle], fonts: &[String], standa
+             apply_chain(&mut chr, &s.chpx, fonts);
+             apply_chain_para(&mut para, &s.papx);
+         }
++        // Keep the style's own tri-state, not a flattened inherited value.
++        // DOCX and the model resolver already follow the based_on chain.
++        if preserve && kind == StyleKind::Paragraph {
++            para.widow_control = native_widow_control(&st.papx, None);
++        }
+         if para.outline_level.is_none() && kind == StyleKind::Paragraph {
+             let h = heading_level(&st.name);
+             if h > 0 {
+@@ -572,6 +584,18 @@ fn apply_chain(chr: &mut CharProps, grpprl: &[u8], fonts: &[String]) {
+ }
+ 
+ /// Apply a grpprl of paragraph sprms.
++pub(crate) const NATIVE_WIDOW: u16 = 0x2431;
++
++/// MS-DOC sprmPFWidowControl is Bool8. Absent or invalid is not explicit Off.
++/// Read only this one property; all other paragraph SPRM handling is unchanged.
++pub(crate) fn native_widow_control(grpprl: &[u8], initial: Option<bool>) -> Option<bool> {
++    sprm::iter(grpprl).fold(initial, |state, prl| match (prl.op, prl.operand) {
++        (NATIVE_WIDOW, [0]) => Some(false),
++        (NATIVE_WIDOW, [1]) => Some(true),
++        _ => state,
++    })
++}
++
+ fn apply_chain_para(para: &mut ParaProps, grpprl: &[u8]) {
+     for prl in sprm::iter(grpprl) {
+         if prl.sgc() == 1 {
+diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
+index 9faa942..21da2f1 100644
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -224,7 +224,7 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<Docume
+ /// [`read_with_password`] with the paragraph cap as a parameter, so tests need not build a
+ /// file of [`MAX_PARAGRAPHS`] marks.
+ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, password, max_paragraphs, false, false)
++    read_limited_with_docx_toc(bytes, password, max_paragraphs, false, false, false)
+ }
+ 
+ /// Decode an independently identified native WPS binary solely for immediate
+@@ -232,7 +232,7 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) ->
+ /// The normal read and DOCX-read paths never opt into the compatibility switch.
+ #[doc(hidden)]
+ pub fn read_native_wps_for_docx_export(bytes: &[u8]) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, false)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, false, false)
+ }
+ 
+ /// Preserve the native DOP spacing mode on a fresh, independently identified
+@@ -242,11 +242,22 @@ pub fn read_native_wps_for_docx_export(bytes: &[u8]) -> Result<Document, DocbinE
+ /// Returns the normal binary import errors.
+ #[doc(hidden)]
+ pub fn read_native_wps_for_docx_export_with_spacing(bytes: &[u8]) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, false)
++}
++
++/// The already verified TOC and DOP routes plus explicit widow/orphan settings
++/// from a fresh, independently identified WPS original; not a native save path.
++///
++/// # Errors
++/// Returns the normal binary import errors.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_widow(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true)
+ }
+ 
+ fn read_limited_with_docx_toc(
+     bytes: &[u8], password: Option<&str>, max_paragraphs: usize, native_wps_docx_toc: bool, native_wps_docx_spacing: bool,
++    native_wps_docx_widow: bool,
+ ) -> Result<Document, DocbinError> {
+     let comp = open_container(bytes)?;
+     let mut word = stream(&comp, "WordDocument")?.ok_or_else(|| DocbinError::NotWord("no WordDocument stream".into()))?;
+@@ -317,7 +328,9 @@ fn read_limited_with_docx_toc(
+         doc.core = core;
+     }
+     doc.body.clear();
+-    doc.styles = Arc::new(fmt::stylesheet(&raw_styles, &fonts, standard_fonts));
++    let native_wps_docx_widow =
++        native_wps_docx_widow && comp.has_stream("WpsCustomData") && comp.has_stream(named);
++    doc.styles = Arc::new(fmt::stylesheet_with_native_widow(&raw_styles, &fonts, standard_fonts, native_wps_docx_widow));
+     doc.numbering = Arc::new(list::parse(&table, &fib, &fonts));
+     let sheet: StyleSheet = StyleSheet::clone(&doc.styles);
+     let revs = rmark::Revisions::new(&table, &fib);
+@@ -354,6 +367,7 @@ fn read_limited_with_docx_toc(
+         drawn: &[],
+         sect_ends: &[],
+         native_wps_docx_toc: false,
++        native_wps_docx_widow,
+         budget: &budget,
+         paragraphs: &paragraphs,
+         work: &work,
+@@ -513,6 +527,7 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], max_paragraphs: u
+         drawn: &[],
+         sect_ends: &[],
+         native_wps_docx_toc: false,
++        native_wps_docx_widow: false,
+         budget: &budget,
+         paragraphs: &paragraphs,
+         work: &work,
+@@ -609,6 +624,8 @@ struct WalkCtx<'a> {
+     sect_ends: &'a [u32],
+     /// Only a fresh, independently identified native WPS body intended for DOCX export.
+     native_wps_docx_toc: bool,
++    /// Independently classified fresh WPS binary only, not a global DOC default.
++    native_wps_docx_widow: bool,
+     /// Characters still allowed across every story walk of this document. Story ranges (headers,
+     /// footnotes, text boxes) are hostile and can each span a whole subdocument, so thousands of
+     /// them could otherwise materialise the same text thousands of times; this bounds the total.
+@@ -1113,6 +1130,10 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
+                 let papx = paragraph_papx_with_budget(papx, ctx.data, ctx.work);
+                 let papx = overlay_paragraph(papx, ctx.pieces.piece_prm(cp), ctx.work);
+                 let papx = papx.as_ref();
++                if ctx.native_wps_docx_widow {
++                    let direct = fmt::native_widow_control(papx, None);
++                    pb.props.widow_control = native_widow_piece_override(direct, ctx.pieces.piece_prm(cp));
++                }
+                 if let Some(st) = ctx.raw_styles.get(istd as usize).filter(|s| !s.name.is_empty()) {
+                     pb.props.style = Some(fmt::style_id(&st.name));
+                 }
+@@ -1611,6 +1632,83 @@ fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base:
+     p
+ }
+ 
++/// Complex PRM Prls are already overlaid in budgeted PAPX. For a simple
++/// Prm0, index 0x33 is widow control in MS-DOC, not overflow punctuation.
++fn native_widow_piece_override(prior: Option<bool>, prm: PrmRef<'_>) -> Option<bool> {
++    match prm {
++        PrmRef::Sprm0 { isprm: 0x33, val: 0 } => Some(false),
++        PrmRef::Sprm0 { isprm: 0x33, val: 1 } => Some(true),
++        _ => prior,
++    }
++}
++
++#[cfg(test)]
++#[test]
++#[allow(clippy::expect_used)]
++fn native_widow_docx_preserves_own_style_and_direct_overrides_only() {
++    use craft_wordmodel::{Block, ParaProps, Style};
++    let mut doc = Document::from_text("inherited off
++explicit on
++inherited on
++explicit off
++implicit");
++    let st = |id: &str, parent: Option<&str>, widow_control| Style {
++        id: id.into(), name: id.into(), based_on: parent.map(str::to_owned),
++        para: ParaProps { widow_control, indent_left: Some(4.0), ..Default::default() },
++        ..Default::default()
++    };
++    let styles = Arc::make_mut(&mut doc.styles);
++    styles.styles = vec![st("Normal", None, Some(false)), st("Child", Some("Normal"), None),
++                        st("ForceOn", Some("Normal"), Some(true)), st("Implicit", None, None)];
++    let expected = [("Child", None), ("Child", Some(true)), ("ForceOn", None),
++                    ("ForceOn", Some(false)), ("Implicit", None)];
++    for (item, (id, val)) in doc.body.iter_mut().zip(expected) {
++        if let Block::Para(p) = Arc::make_mut(item) {
++            p.props.style = Some(id.into());
++            p.props.widow_control = val;
++            p.props.space_after = Some(7.0);
++        }
++    }
++    let stock = write(&doc).expect("DOC fixture");
++    let comp = open_container(&stock).expect("CFB");
++    let word = stream(&comp, "WordDocument").expect("WordDocument").expect("required");
++    let fib = fib::Fib::parse(&word).expect("FIB");
++    let named = if fib.which_tbl_stm { "1Table" } else { "0Table" };
++    let table = stream(&comp, named).expect("Table").expect("required");
++    let data = stream(&comp, "Data").expect("Data").unwrap_or_default();
++    let native = craft_cfb::write_streams(craft_cfb::Version::V3, &[
++        ("WordDocument", &word), (named, &table), ("Data", &data), ("WpsCustomData", b"synthetic"),
++    ]).expect("synthetic container");
++    let old = read_native_wps_for_docx_export_with_spacing(&native).expect("baseline");
++    let new = read_native_wps_for_docx_export_with_widow(&native).expect("native");
++    let ordinary = read_native_wps_for_docx_export_with_widow(&stock).expect("DOC");
++    let flags = |d: &Document| d.body.iter().filter_map(|b| b.as_para()).map(|p| p.props.widow_control).collect::<Vec<_>>();
++    assert_eq!(flags(&old), vec![None; expected.len()]);
++    assert_eq!(flags(&ordinary), flags(&old));
++    assert_eq!(flags(&new), expected.map(|(_, value)| value));
++    for (id, raw) in [("Normal",Some(false)),("Child",None),("ForceOn",Some(true)),("Implicit",None)] {
++        let got = new.styles.styles.iter().find(|s| s.id == id).expect("style");
++        let before = old.styles.styles.iter().find(|s| s.id == id).expect("baseline style");
++        let plain = ordinary.styles.styles.iter().find(|s| s.id == id).expect("plain DOC style");
++        assert_eq!(got.para.widow_control, raw);
++        assert_eq!(plain.para.widow_control, None);
++        let mut copy = got.para.clone();
++        copy.widow_control = None;
++        assert_eq!(copy, before.para);
++    }
++    let effective = new.body.iter().filter_map(|b| b.as_para())
++        .map(|p| new.styles.resolve_para(&p.props).widow_control).collect::<Vec<_>>();
++    assert_eq!(effective, vec![false, true, true, false, true]);
++    for (a,b) in old.body.iter().zip(new.body.iter()) {
++        let mut got = b.as_para().expect("candidate paragraph").props.clone();
++        got.widow_control = None;
++        assert_eq!(got, a.as_para().expect("baseline paragraph").props);
++    }
++    assert_eq!(fmt::native_widow_control(&[0x31, 0x24, 1, 0x31, 0x24, 0x81], None), Some(true));
++    assert_eq!(fmt::native_widow_control(&[0x35, 0x24, 0], None), None);
++    assert_eq!(native_widow_piece_override(Some(false), PrmRef::Sprm0 { isprm: 0x33, val: 1 }), Some(true));
++}
++
+ // MS-DOC: Dop97 starts with an 88-byte Dop95 and a 2-byte adt.
+ // DopTypography.iJustification is bits 1..=2 of its little-endian flag word.
+ fn native_dop_character_spacing(table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>) -> Option<craft_wordmodel::CharacterSpacingControl> {
