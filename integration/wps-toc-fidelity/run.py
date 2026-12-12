@@ -21,7 +21,7 @@ from verify_spacing_docx import verify_spacing_candidate
 from verify_widow_docx import verify_widow_candidate
 from verify_table_layout_docx import verify_table_layout
 from verify_split_page_break_docx import verify_split_page_break
-from native_corpus_pair import run_pairs
+from native_corpus_pair import run_east_asia, run_pairs
 
 REF = "4d175476c6d1f5edc677553509cf88e5178de228"
 ARCHIVE_SHA = "510a649fcbcca40be7c45f5861d8aa792c4f577ab110fe251d592bad132a1cb7"
@@ -333,6 +333,7 @@ def main():
                 ("native-widow-control", NATIVE_WIDOW_SHA),
                 ("native-table-layout", NATIVE_TABLE_LAYOUT_SHA),
                 ("native-split-page-break", NATIVE_SPLIT_PAGE_BREAK_SHA),
+                ("native-grid-width-balance", "4c69924295d8d75806d118b75687de80aa3bbdb9e39a016216b3a91008c241bb"),
             ):
                 apply_patch(lib, work, ROOT / "patches" / f"{name}.patch", digest)
                 if name == "joint-after-tables":
@@ -342,6 +343,11 @@ def main():
             rows = {row[0]: row for row in parse_manifest(REPO / "tests/native_wps_samples.tsv")}
             run_pairs(lib, work, rows, args.wps_docx_native_corpus_artifacts, args.fixtures,
                       fetch_sample, checked, curl, alternate, opt, env)
+            run(["cargo", "test", "--locked", *opt, "-p", "craft-doc-binary", "native_grid_requires_active_mode"],
+                cwd=lib, env=env, check=True)
+            run(["cargo", "test", "--locked", *opt, "-p", "craft-doc-binary", "native_balance_is_inverse"],
+                cwd=lib, env=env, check=True)
+            run_east_asia(lib, work, args.wps_docx_native_corpus_artifacts, opt, env)
             return
         native, ordinary = fixtures(work, args.fixtures, curl, alternate)
         if args.joint:

@@ -76,3 +76,33 @@ def run_pairs(lib, work, rows, output, local, fetch, checked, curl, alternate, o
             shutil.copyfile(work / f, output / f)
             ledger.append(f"{sha256((output / f).read_bytes()).hexdigest()}  {f}\n")
     (output / "VERIFICATION.txt").write_text("".join(ledger), encoding="ascii", newline="\n")
+
+def run_east_asia(lib, work, output, opt, env):
+    """Separate HBUT/source-property control; not a visual parity or full conversion claim."""
+    baseline = output / "hbut-typography.base.docx"
+    candidate = output / "hbut-typography.grid-balance.docx"
+    command = ["cargo", "run", "--locked", *opt, "-p", "craft-docx", "--example",
+               "native_corpus_pair", "--"]
+    run([*command, str(work / "hbut-01.wps"), str(baseline), str(candidate), "--east-asia"],
+        cwd=lib, env=env, check=True)
+    with ZipFile(baseline) as left, ZipFile(candidate) as right:
+        assert set(left.namelist()) == set(right.namelist())
+        changed = {f for f in left.namelist() if left.read(f) != right.read(f)}
+        assert changed == {SETTINGS, "word/document.xml"}, changed
+        flag = re.compile(rb'<w:balanceSingleByteDoubleByteWidth/>')
+        xml, number = flag.subn(b"", right.read(SETTINGS))
+        assert number == 1 and xml == left.read(SETTINGS)
+        tree = ET.fromstring(right.read("word/document.xml"))
+        grids = tree.findall(f".//{W}sectPr/{W}docGrid")
+        assert len(grids) == 1 and grids[0].attrib == {
+            W+"type": "linesAndChars", W+"linePitch": "579", W+"charSpace": "-849"}, [e.attrib for e in grids]
+        grid = re.compile(rb'<w:docGrid\b[^>]*/>')
+        restored, number = grid.subn(b"", right.read("word/document.xml"))
+        assert number == 1 and restored == left.read("word/document.xml")
+    one, two = work / "east-asian-ordinary.base.docx", work / "east-asian-ordinary.after.docx"
+    run([*command, "--ordinary", str(one), str(two), "--east-asia"], cwd=lib, env=env, check=True)
+    assert one.read_bytes() == two.read_bytes(), "the same opt-in must not alter an ordinary binary DOC"
+    with (output / "VERIFICATION.txt").open("a", encoding="ascii", newline="\n") as log:
+        for doc in (baseline, candidate):
+            log.write(f"{sha256(doc.read_bytes()).hexdigest()}  {doc.name}\n")
+    print("HBUT grid (579/-849) and Inverse DOP width balance serialized; ordinary DOC byte-identical.", flush=True)
