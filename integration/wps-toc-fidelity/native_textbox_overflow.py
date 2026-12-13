@@ -33,7 +33,7 @@ def verify_zhuhai(a, b):
        added.append((i,ao.attrib,"".join(t.text or "" for t in after.iter(T))))
        apr.remove(ao)
        if bpr is None and len(apr)==0 and not apr.attrib:after.remove(apr)
-     print("overflow directives",len(added),added)
+     print("overflow directives", len(added), "paragraph indexes", [i for i, _, _ in added])
      assert len(added)==6 and sum(TARGET in text for _,_,text in added)==1,added
      assert E.tostring(na)==E.tostring(nb)
 
