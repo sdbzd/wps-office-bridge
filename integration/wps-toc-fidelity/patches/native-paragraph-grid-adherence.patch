@@ -6,8 +6,8 @@
                  let row = row.is_table().then(|| Box::new(row));
 -                apply_para_sprms(&mut pb.props, papx, ctx.revs);
 +                apply_para_sprms(&mut pb.props, papx, ctx.revs, ctx.native_wps_docx_tracking);
-                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
-                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
+                 if ctx.native_wps_docx_widow {
+                     // Do not inject the current setting into old tracked-property snapshots.
 @@ -1110,8 +1110,25 @@
  }
  
