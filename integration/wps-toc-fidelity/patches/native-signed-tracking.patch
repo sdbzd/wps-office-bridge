@@ -100,3 +100,15 @@
          }
      };
      for prl in sprm::iter(grpprl) {
+--- a/crates/doc-binary/src/tests.rs
++++ b/crates/doc-binary/src/tests.rs
+@@ -2915,7 +2915,7 @@
+     let base = CharProps::default();
+     let revs = crate::rmark::Revisions::none();
+-    let first = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs);
++    let first = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs, false);
+     assert_eq!(first.bold, Some(true));
+-    let second = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs);
++    let second = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs, false);
+     assert_eq!(second.bold, None);
+     assert_eq!(work.left.get(), 1);

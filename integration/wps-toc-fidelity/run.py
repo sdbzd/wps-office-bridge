@@ -334,7 +334,7 @@ def main():
                 ("native-table-layout", NATIVE_TABLE_LAYOUT_SHA),
                 ("native-split-page-break", NATIVE_SPLIT_PAGE_BREAK_SHA),
                 ("native-grid-width-balance", "4c69924295d8d75806d118b75687de80aa3bbdb9e39a016216b3a91008c241bb"),
-                ("native-signed-tracking", "861d2a0bf8f5872c7eccd65280cde1bfb7eaa06ca0027ba2e866c4f9cd6b2780"),
+                ("native-signed-tracking", "53d5acfa6a197149c784f1dc87e1870c6c862324962de2fb1aa5f07ce5f52d3d"),
             ):
                 apply_patch(lib, work, ROOT / "patches" / f"{name}.patch", digest)
                 if name == "joint-after-tables":
