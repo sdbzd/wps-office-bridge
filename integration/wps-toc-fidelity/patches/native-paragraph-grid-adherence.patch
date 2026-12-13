@@ -5,7 +5,7 @@
                  // a `RowInfo` (about 300 bytes) it never uses.
                  let row = row.is_table().then(|| Box::new(row));
 -                apply_para_sprms(&mut pb.props, papx, ctx.revs);
-+                apply_para_sprms(&mut pb.props, papx, ctx.revs, ctx.native_wps_docx_tracking);
++                apply_para_sprms(&mut pb.props, papx, ctx.revs, ctx.native_wps_docx_grid_adherence);
                  if ctx.native_wps_docx_widow {
                      // Do not inject the current setting into old tracked-property snapshots.
 @@ -1110,8 +1110,25 @@
