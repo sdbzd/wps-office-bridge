@@ -21,7 +21,7 @@ from verify_spacing_docx import verify_spacing_candidate
 from verify_widow_docx import verify_widow_candidate
 from verify_table_layout_docx import verify_table_layout
 from verify_split_page_break_docx import verify_split_page_break
-from native_corpus_pair import run_east_asia, run_east_asia_cross_samples, run_pairs, run_tracking_only
+from native_corpus_pair import run_east_asia, run_east_asia_cross_samples, run_pairs, run_tracking_only, run_header_insets
 
 REF = "4d175476c6d1f5edc677553509cf88e5178de228"
 ARCHIVE_SHA = "510a649fcbcca40be7c45f5861d8aa792c4f577ab110fe251d592bad132a1cb7"
@@ -336,6 +336,7 @@ def main():
                 ("native-grid-width-balance", "a89aa19b412cf20cfd52719545c43156b71dbe36bccba75c56f95bb497338086"),
                 ("native-signed-tracking", "5098adb812e5d12b49852ca580a9232ea6c3b37d82d54cea7c5a1e435eb307cc"),
                 ("native-paragraph-grid-adherence", "e9355ee9a5a66ac0b6f821da28536cd886fd557034c740b5002b9ea0286eb741"),
+                ("native-header-text-insets", "832baafefa05a0894bdf4f381ec6ba27fb692e8b890e7a95dd60f2d1be33beb8"),
             ):
                 apply_patch(lib, work, ROOT / "patches" / f"{name}.patch", digest)
                 if name == "joint-after-tables":
@@ -363,6 +364,10 @@ def main():
             run_east_asia_cross_samples(lib, work, args.wps_docx_native_corpus_artifacts,
                                        [work / "zhuhai-03.wps", work / "yantai-03.wps", ndrc], opt, env)
             run_tracking_only(lib, work, args.wps_docx_native_corpus_artifacts,
+                              [work / "hbut-01.wps", work / "zhuhai-03.wps", work / "yantai-03.wps", ndrc], opt, env)
+            run(["cargo", "test", "--locked", *opt, "-p", "craft-doc-binary", "native_header_insets_require"],
+                cwd=lib, env=env, check=True)
+            run_header_insets(lib, work, args.wps_docx_native_corpus_artifacts,
                               [work / "hbut-01.wps", work / "zhuhai-03.wps", work / "yantai-03.wps", ndrc], opt, env)
             return
         native, ordinary = fixtures(work, args.fixtures, curl, alternate)
