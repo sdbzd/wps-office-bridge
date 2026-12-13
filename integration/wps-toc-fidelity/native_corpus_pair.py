@@ -192,6 +192,11 @@ def tracking_only_xml(xml):
     def canonical(node):
         children = []
         for child in node:
+            # A run mark may be the only reason the writer opens pPr.
+            # Empty pPr is equivalent to absent; never discard a real paragraph property.
+            if (node.tag == W+"p" and child.tag == W+"pPr" and not list(child)
+                    and not child.attrib and not (child.text or "").strip()):
+                continue
             if child.tag == W+"r" and not (child.text or "").strip():
                 parts = [part for part in child if part.tag != W+"rPr"]
                 if parts and all(part.tag == W+"t" and not list(part) and
@@ -209,6 +214,25 @@ def tracking_only_xml(xml):
         return (node.tag, tuple(sorted(node.attrib.items())), node.text or "", tuple(children))
 
     return canonical(root), count
+
+
+def tracking_first_difference(left, right, path=()):
+    """Print only XML ancestry, shape and lengths, never document text."""
+    def name(v):
+        return v[0].rsplit("}", 1)[-1]
+    here = (*path, name(left))
+    if name(left) != name(right):
+        return (here, "tags", name(left), name(right))
+    if left[0] == "text-run":
+        return (here, "run", "properties differ" if left[1] != right[1] else "text differs",
+                len(left[2]), len(right[2]))
+    if left[:3] != right[:3]:
+        return (here, "node attributes/text differ")
+    a, b = left[3], right[3]
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x != y:
+            return tracking_first_difference(x, y, (*here, i))
+    return (here, "child count differs", len(a), len(b))
 
 
 def run_tracking_only(lib, work, output, sources, opt, env):
@@ -237,7 +261,15 @@ def run_tracking_only(lib, work, output, sources, opt, env):
                     assert re.fullmatch(r"word/(?:document|header[0-9]+|footer[0-9]+|footnotes|endnotes|comments)\.xml", name), (stem, name)
                     before, old_count = tracking_only_xml(old)
                     after, new_count = tracking_only_xml(new)
-                    assert before == after, (stem, name, "change outside explicit tracking")
+                    if before != after:
+                        # Save only this public fixture's derived DOCX pair. The failing
+                        # validation remains red; these cannot enter the acceptance artifact.
+                        diagnostic = output.parent / "tracking-diagnostic"
+                        diagnostic.mkdir(exist_ok=True)
+                        for path in (baseline, candidate):
+                            shutil.copyfile(path, diagnostic / path.name)
+                        raise AssertionError((stem, name, "change outside explicit tracking",
+                                              tracking_first_difference(before, after)))
                     assert new_count > old_count, (stem, name, "no new native tracking")
                     count += new_count - old_count
                 if stem in ("hbut-01", "ndrc"):
