@@ -147,6 +147,15 @@ def run_east_asia_cross_samples(lib, work, output, source_paths, opt, env):
                 assert re.fullmatch(r"word/(?:document|header[0-9]+|footer[0-9]+)\.xml", name), (source.name, name)
                 before = ET.fromstring(left.read(name))
                 after = ET.fromstring(right.read(name))
+                if source.name == "ndrc.wps" and name == "word/document.xml":
+                    def title_matches(tree):
+                        return [part for part in tree.iter(W+"p") if "".join("".join(t.text or "" for t in part.iter(W+"t")).split()) == "专栏7国家水网骨干工程"]
+                    old_title, new_title = title_matches(before), title_matches(after)
+                    assert len(old_title) == len(new_title) == 1, "unique NDRC page-boundary title"
+                    path = W+"pPr/"+W+"snapToGrid"
+                    snap = new_title[0].find(path)
+                    assert old_title[0].find(path) is None
+                    assert snap is not None and snap.get(W+"val") == "0", "direct native PAPX 0x2447=0 lost"
                 def paragraphs(tree):
                     return ["".join(t.text or "" for t in part.iter(W+"t")) for part in tree.iter(W+"p")]
                 assert paragraphs(before) == paragraphs(after), (source.name, name, "visible text")
