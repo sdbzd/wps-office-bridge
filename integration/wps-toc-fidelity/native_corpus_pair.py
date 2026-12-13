@@ -171,3 +171,90 @@ def run_east_asia_cross_samples(lib, work, output, source_paths, opt, env):
         print(f"{source.name}: typography structural A/B; changed parts {sorted(changed)}", flush=True)
     with (output / "VERIFICATION.txt").open("a", encoding="ascii", newline="\n") as log:
         log.write("".join(logs))
+
+
+def tracking_only_xml(xml):
+    """Strip only run/mark tracking, then compare XML with adjacent text runs coalesced."""
+    root = ET.fromstring(xml)
+    count = 0
+    for parent in root.iter():
+        if parent.tag not in (W+"r", W+"pPr"):
+            continue
+        props = parent.find(W+"rPr")
+        if props is None:
+            continue
+        for spacing in props.findall(W+"spacing"):
+            props.remove(spacing)
+            count += 1
+        if not list(props) and not props.attrib and not (props.text or "").strip():
+            parent.remove(props)
+
+    def canonical(node):
+        children = []
+        for child in node:
+            if child.tag == W+"r" and not (child.text or "").strip():
+                parts = [part for part in child if part.tag != W+"rPr"]
+                if parts and all(part.tag == W+"t" and not list(part) and
+                                 set(part.attrib) <= {"{http://www.w3.org/XML/1998/namespace}space"}
+                                 for part in parts):
+                    pr = child.find(W+"rPr")
+                    key = (tuple(sorted(child.attrib.items())), canonical(pr) if pr is not None else None)
+                    value = "".join(part.text or "" for part in parts)
+                    if children and children[-1][0] == "text-run" and children[-1][1] == key:
+                        children[-1] = ("text-run", key, children[-1][2]+value)
+                    else:
+                        children.append(("text-run", key, value))
+                    continue
+            children.append(canonical(child))
+        return (node.tag, tuple(sorted(node.attrib.items())), node.text or "", tuple(children))
+
+    return canonical(root), count
+
+
+def run_tracking_only(lib, work, output, sources, opt, env):
+    """Prove independent CHPX/PRM correction without adding bundled layout defaults."""
+    output = output.resolve(strict=True)
+    cmd = ["cargo", "run", "--locked", *opt, "-p", "craft-docx", "--example",
+           "native_corpus_pair", "--"]
+    ledger = []
+    for source in [*sources, "--ordinary"]:
+        ordinary = source == "--ordinary"
+        stem = "ordinary-doc" if ordinary else source.stem
+        baseline = work / (stem+"-tracking.internal-baseline.docx")
+        candidate = output / (stem+"-tracking-only.docx")
+        run([*cmd, str(source), str(baseline), str(candidate), "--tracking-only"], cwd=lib, env=env, check=True)
+        if ordinary:
+            assert baseline.read_bytes() == candidate.read_bytes(), "tracking-only must not affect ordinary DOC"
+        else:
+            with ZipFile(baseline) as left, ZipFile(candidate) as right:
+                a, b = left.namelist(), right.namelist()
+                assert len(a) == len(set(a)) and len(b) == len(set(b)) and set(a) == set(b)
+                count = 0
+                for name in a:
+                    old, new = left.read(name), right.read(name)
+                    if old == new:
+                        continue
+                    assert re.fullmatch(r"word/(?:document|header[0-9]+|footer[0-9]+|footnotes|endnotes|comments)\.xml", name), (stem, name)
+                    before, old_count = tracking_only_xml(old)
+                    after, new_count = tracking_only_xml(new)
+                    assert before == after, (stem, name, "change outside explicit tracking")
+                    assert new_count > old_count, (stem, name, "no new native tracking")
+                    count += new_count - old_count
+                if stem in ("hbut-01", "ndrc"):
+                    assert count > 0, (stem, "native signed tracking not emitted")
+                if stem == "hbut-01":
+                    tree = ET.fromstring(right.read("word/document.xml"))
+                    for text in ("其中省部级以上奖励", "其中省部级以上人才"):
+                        matches = [p for p in tree.iter(W+"p") if
+                                   "".join(t.text or "" for t in p.iter(W+"t")) == text]
+                        assert len(matches) == 1, text
+                        para = matches[0]
+                        mark = para.find(f"{W}pPr/{W}rPr/{W}spacing")
+                        runs = [r for r in para.findall(W+"r") if any(t.text for t in r.iter(W+"t"))]
+                        values = [r.find(f"{W}rPr/{W}spacing") for r in runs]
+                        assert mark is not None and mark.get(W+"val") == "-4", text
+                        assert values and all(v is not None and v.get(W+"val") == "-4" for v in values), text
+                print(f"{stem}: tracking-only change ({count} run/mark entries); all other layout XML unchanged", flush=True)
+        ledger.append(f"{sha256(candidate.read_bytes()).hexdigest()}  {candidate.name}\n")
+    with (output / "VERIFICATION.txt").open("a", encoding="ascii", newline="\n") as log:
+        log.write("".join(ledger))

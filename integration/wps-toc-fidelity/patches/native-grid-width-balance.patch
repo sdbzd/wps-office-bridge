@@ -5,7 +5,7 @@
  /// file of [`MAX_PARAGRAPHS`] marks.
  fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> Result<Document, DocbinError> {
 -    read_limited_with_docx_toc(bytes, password, max_paragraphs, false, false, false, false, false)
-+    read_limited_with_docx_toc(bytes, password, max_paragraphs, false, false, false, false, false, false)
++    read_limited_with_docx_toc(bytes, password, max_paragraphs, false, false, false, false, false, NativeTypography::Disabled)
  }
  
  /// Decode an independently identified native WPS binary solely for immediate
@@ -14,7 +14,7 @@
  #[doc(hidden)]
  pub fn read_native_wps_for_docx_export(bytes: &[u8]) -> Result<Document, DocbinError> {
 -    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, false, false, false, false)
-+    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, false, false, false, false, false)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, false, false, false, false, NativeTypography::Disabled)
  }
  
  /// Preserve the native DOP spacing mode on a fresh, independently identified
@@ -23,7 +23,7 @@
  #[doc(hidden)]
  pub fn read_native_wps_for_docx_export_with_spacing(bytes: &[u8]) -> Result<Document, DocbinError> {
 -    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, false, false, false)
-+    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, false, false, false, false)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, false, false, false, NativeTypography::Disabled)
  }
  
  /// The already verified TOC and DOP routes plus explicit widow/orphan settings
@@ -32,7 +32,7 @@
  #[doc(hidden)]
  pub fn read_native_wps_for_docx_export_with_widow(bytes: &[u8]) -> Result<Document, DocbinError> {
 -    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, false, false)
-+    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, false, false, false)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, false, false, NativeTypography::Disabled)
  }
  
  /// Narrow, disposable DOCX test export of an independently verified native WPS source.
@@ -41,11 +41,11 @@
  #[doc(hidden)]
  pub fn read_native_wps_for_docx_export_with_table_layout(bytes: &[u8]) -> Result<Document, DocbinError> {
 -    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, false)
-+    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, false, false)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, false, NativeTypography::Disabled)
  }
  
  /// The independently identified native WPS test export with one source-backed
-@@ -272,13 +272,19 @@
+@@ -272,13 +272,28 @@
  /// Returns the normal binary import errors.
  #[doc(hidden)]
  pub fn read_native_wps_for_docx_export_with_split_page_break(bytes: &[u8]) -> Result<Document, DocbinError> {
@@ -56,28 +56,40 @@
 -fn read_limited_with_docx_toc(
 -    bytes: &[u8], password: Option<&str>, max_paragraphs: usize, native_wps_docx_toc: bool, native_wps_docx_spacing: bool,
 -    native_wps_docx_widow: bool, native_wps_docx_table_layout: bool, native_wps_docx_split_page_break: bool,
-+    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, false)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::Disabled)
 +}
 +
 +/// Test-only WPS import retaining explicit native grid and width balance.
 +#[doc(hidden)]
 +pub fn read_native_wps_for_docx_export_with_east_asia(bytes: &[u8]) -> Result<Document, DocbinError> {
-+    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, true)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::Full)
 +}
++
++/// Isolated export used to verify signed native tracking without changing grids or width balancing.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_tracking(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::TrackingOnly)
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum NativeTypography { Disabled, Full, TrackingOnly }
 +
 +#[allow(clippy::too_many_arguments)]
 +fn read_limited_with_docx_toc(
 +    bytes: &[u8], password: Option<&str>, max_paragraphs: usize, native_wps_docx_toc: bool, native_wps_docx_spacing: bool,
-+    native_wps_docx_widow: bool, native_wps_docx_table_layout: bool, native_wps_docx_split_page_break: bool, native_wps_docx_east_asia: bool,
++    native_wps_docx_widow: bool, native_wps_docx_table_layout: bool, native_wps_docx_split_page_break: bool, native_typography: NativeTypography,
  ) -> Result<Document, DocbinError> {
      let comp = open_container(bytes)?;
      let mut word = stream(&comp, "WordDocument")?.ok_or_else(|| DocbinError::NotWord("no WordDocument stream".into()))?;
-@@ -365,7 +371,12 @@
+@@ -365,7 +380,15 @@
      doc.numbering = Arc::new(list::parse(&table, &fib, &fonts));
      let sheet: StyleSheet = StyleSheet::clone(&doc.styles);
      let revs = rmark::Revisions::new(&table, &fib);
 -    let sects = sections::parse(&word, &table, &fib, &revs);
-+    let native_layout = native_wps_docx_east_asia && comp.has_stream("WpsCustomData") && comp.has_stream(named);
++    let native_typography_source = native_typography != NativeTypography::Disabled
++        && comp.has_stream("WpsCustomData") && comp.has_stream(named);
++    let native_layout = native_typography_source && native_typography == NativeTypography::Full;
++    let native_tracking = native_typography_source;
 +    if native_layout {
 +        doc.settings.balance_single_double_width =
 +            native_dop_balance_single_double(&table, fib.pair(fib::pair::DOP), fib.dop_version(&word));
@@ -86,7 +98,7 @@
      let stories = sections::header_stories(&table, &fib);
      // Subdocument layout in the CP space: main document, footnotes, headers, comments,
      // endnotes, text boxes, header text boxes.
-@@ -1734,6 +1745,32 @@
+@@ -1734,6 +1757,32 @@
      assert_eq!(native_widow_piece_override(Some(false), PrmRef::Sprm0 { isprm: 0x33, val: 1 }), Some(true));
  }
  

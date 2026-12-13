@@ -6,7 +6,7 @@
          native_wps_docx_widow,
 -        native_wps_docx_table_layout,
 +        native_wps_docx_table_layout,
-+        native_wps_docx_tracking: native_layout,
++        native_wps_docx_tracking: native_tracking,
          budget: &budget,
          paragraphs: &paragraphs,
          work: &work,

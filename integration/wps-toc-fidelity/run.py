@@ -21,7 +21,7 @@ from verify_spacing_docx import verify_spacing_candidate
 from verify_widow_docx import verify_widow_candidate
 from verify_table_layout_docx import verify_table_layout
 from verify_split_page_break_docx import verify_split_page_break
-from native_corpus_pair import run_east_asia, run_east_asia_cross_samples, run_pairs
+from native_corpus_pair import run_east_asia, run_east_asia_cross_samples, run_pairs, run_tracking_only
 
 REF = "4d175476c6d1f5edc677553509cf88e5178de228"
 ARCHIVE_SHA = "510a649fcbcca40be7c45f5861d8aa792c4f577ab110fe251d592bad132a1cb7"
@@ -333,8 +333,8 @@ def main():
                 ("native-widow-control", NATIVE_WIDOW_SHA),
                 ("native-table-layout", NATIVE_TABLE_LAYOUT_SHA),
                 ("native-split-page-break", NATIVE_SPLIT_PAGE_BREAK_SHA),
-                ("native-grid-width-balance", "4c69924295d8d75806d118b75687de80aa3bbdb9e39a016216b3a91008c241bb"),
-                ("native-signed-tracking", "53d5acfa6a197149c784f1dc87e1870c6c862324962de2fb1aa5f07ce5f52d3d"),
+                ("native-grid-width-balance", "a89aa19b412cf20cfd52719545c43156b71dbe36bccba75c56f95bb497338086"),
+                ("native-signed-tracking", "667295250f41dbd78f1d744f2e421073e1599396c65c63ef3542cedf90df1684"),
                 ("native-paragraph-grid-adherence", "cf1b4121050ff83624f30d5ddca845b22e12f1a66e1bffd787437bb145584673"),
             ):
                 apply_patch(lib, work, ROOT / "patches" / f"{name}.patch", digest)
@@ -362,6 +362,8 @@ def main():
             checked(ndrc, NDRC_SHA)
             run_east_asia_cross_samples(lib, work, args.wps_docx_native_corpus_artifacts,
                                        [work / "zhuhai-03.wps", work / "yantai-03.wps", ndrc], opt, env)
+            run_tracking_only(lib, work, args.wps_docx_native_corpus_artifacts,
+                              [work / "hbut-01.wps", work / "zhuhai-03.wps", work / "yantai-03.wps", ndrc], opt, env)
             return
         native, ordinary = fixtures(work, args.fixtures, curl, alternate)
         if args.joint:
