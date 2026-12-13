@@ -1,0 +1,135 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -294,7 +294,7 @@
+ }
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+-enum NativeTypography { Disabled, Full, TrackingOnly, TrackingAndHeaderInsets, TrackingHeaderInsetsAndPage, TrackingHeaderPageAndDxaBalance }
++enum NativeTypography { Disabled, Full, TrackingOnly, TrackingAndHeaderInsets, TrackingHeaderInsetsAndPage, TrackingHeaderPageAndDxaBalance, TrackingHeaderPageDxaAndTextboxOverflow }
+ 
+ /// Test-only native export: preserve directly formatted PAGE results in header text boxes.
+ #[doc(hidden)]
+@@ -308,6 +308,12 @@
+     read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::TrackingHeaderPageAndDxaBalance)
+ }
+ 
++/// Preserve explicit paragraph overflow punctuation from native main-story text boxes.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_textbox_overflow(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::TrackingHeaderPageDxaAndTextboxOverflow)
++}
++
+ #[allow(clippy::too_many_arguments)]
+ fn read_limited_with_docx_toc(
+     bytes: &[u8], password: Option<&str>, max_paragraphs: usize, native_wps_docx_toc: bool, native_wps_docx_spacing: bool,
+@@ -402,7 +408,7 @@
+         && comp.has_stream("WpsCustomData") && comp.has_stream(named);
+     let native_layout = native_typography_source && native_typography == NativeTypography::Full;
+     let native_tracking = native_typography_source;
+-    let balance_mode = native_typography_source && native_typography == NativeTypography::TrackingHeaderPageAndDxaBalance;
++    let balance_mode = native_typography_source && matches!(native_typography, NativeTypography::TrackingHeaderPageAndDxaBalance | NativeTypography::TrackingHeaderPageDxaAndTextboxOverflow);
+     let source_balance = (native_layout || balance_mode)
+         .then(|| native_dop_balance_single_double(&table, fib.pair(fib::pair::DOP), fib.dop_version(&word)))
+         .flatten();
+@@ -445,6 +451,7 @@
+         native_wps_docx_widow,
+         native_wps_docx_table_layout,
+         native_wps_docx_preferred_dxa: false,
++        native_main_textbox_overflow: false,
+         native_wps_docx_tracking: native_tracking,
+         native_header_page: false,
+         native_wps_docx_grid_adherence: native_layout,
+@@ -477,15 +484,20 @@
+                             if shape.props.pib.is_none() && (shape.textbox || shape.spt == 202) => Some(shape),
+                         _ => None,
+                     });
++            // Main-story textbox PLC ranges include shapes inside a group.
++            // The drawing reader independently binds each story by matching SPID.
++            let main_textbox_story = pair == fib::pair::PLCF_TXBX_TXT;
+             let story_ctx = WalkCtx {
++                native_main_textbox_overflow: native_typography_source && main_textbox_story
++                    && native_typography == NativeTypography::TrackingHeaderPageDxaAndTextboxOverflow,
+                 native_header_page: native_tracking && header_text_shape.is_some()
+-                    && matches!(native_typography, NativeTypography::TrackingHeaderInsetsAndPage | NativeTypography::TrackingHeaderPageAndDxaBalance),
++                    && matches!(native_typography, NativeTypography::TrackingHeaderInsetsAndPage | NativeTypography::TrackingHeaderPageAndDxaBalance | NativeTypography::TrackingHeaderPageDxaAndTextboxOverflow),
+                 ..ctx
+             };
+             let blocks = story_blocks(&story_ctx, a, b, &mut pics, max_paragraphs)?;
+             let id = doc.add_part(PartKind::TextBox, blocks);
+             if native_tracking && matches!(native_typography,
+-                NativeTypography::TrackingAndHeaderInsets | NativeTypography::TrackingHeaderInsetsAndPage | NativeTypography::TrackingHeaderPageAndDxaBalance)
++                NativeTypography::TrackingAndHeaderInsets | NativeTypography::TrackingHeaderInsetsAndPage | NativeTypography::TrackingHeaderPageAndDxaBalance | NativeTypography::TrackingHeaderPageDxaAndTextboxOverflow)
+                 && let (Some(part), Some(shape)) = (doc.parts.get_mut(&id), header_text_shape)
+             {
+                 part.body.inset = shape.props.explicit_text_insets();
+@@ -638,6 +650,7 @@
+         native_wps_docx_widow: false,
+         native_wps_docx_table_layout: false,
+         native_wps_docx_preferred_dxa: false,
++        native_main_textbox_overflow: false,
+         native_wps_docx_tracking: false,
+         native_header_page: false,
+         native_wps_docx_grid_adherence: false,
+@@ -742,6 +755,7 @@
+     /// Fresh native-WPS proof and unmodified root table style, only for DOCX.
+     native_wps_docx_table_layout: bool,
+     native_wps_docx_preferred_dxa: bool,
++    native_main_textbox_overflow: bool,
+     /// Only direct native WPS CHPX/PRM tracking in the independent export profile.
+     native_wps_docx_tracking: bool,
+     native_header_page: bool,
+@@ -1266,6 +1280,12 @@
+                 // a `RowInfo` (about 300 bytes) it never uses.
+                 let row = row.is_table().then(|| Box::new(row));
+                 apply_para_sprms(&mut pb.props, papx, ctx.revs, ctx.native_wps_docx_grid_adherence);
++                if ctx.native_main_textbox_overflow && row.is_none()
++                    && matches!(ctx.pieces.piece_prm(cp), PrmRef::None)
++                    && let Some(value) = native_direct_textbox_overflow(papx)
++                {
++                    pb.props.overflow_punct = Some(value);
++                }
+                 if ctx.native_wps_docx_widow {
+                     // Do not inject the current setting into old tracked-property snapshots.
+                     let direct = fmt::native_widow_control(papx, None);
+@@ -1770,6 +1790,41 @@
+     }
+ }
+ 
++// Decode only the raw direct PAPX here. The legacy short-PRM map aliases
++// 0x33 to 0x2435 even though 0x33 means widow control, not overflow.
++fn native_direct_textbox_overflow(papx: &[u8]) -> Option<bool> {
++    let mut value = None;
++    for prl in sprm::iter(papx) {
++        match prl.op {
++            rmark::P_WALL | rmark::P_PROP_RMARK | rmark::P_PROP_RMARK_90 => return None,
++            0x2435 if value.is_none() => value = Some(match prl.operand {
++                [0] => false,
++                [1] => true,
++                _ => return None,
++            }),
++            0x2435 => return None,
++            _ => {}
++        }
++    }
++    value
++}
++
++#[cfg(test)]
++#[test]
++fn native_direct_textbox_overflow_keeps_on_off_and_rejects_ambiguity() {
++    for (raw, expect) in [
++        (&[0x35, 0x24, 1][..], Some(true)),
++        (&[0x35, 0x24, 0][..], Some(false)),
++        (&[0x35, 0x24, 2][..], None),
++        (&[0x35, 0x24][..], None),
++        (&[0x31, 0x24, 1][..], None),
++        (&[0x35, 0x24, 1, 0x35, 0x24, 0][..], None),
++        (&[][..], None),
++    ] {
++        assert_eq!(native_direct_textbox_overflow(raw), expect);
++    }
++}
++
+ /// Apply paragraph sprms from `papx`, including numbering and tracked formatting revisions
+ /// (`sprmPWall` + `sprmPPropRMark`).
+ fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], revs: &rmark::Revisions, native_wps_grid: bool) {
