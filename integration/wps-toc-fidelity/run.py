@@ -20,6 +20,7 @@ from verify_linked_docx import verify_linked_candidate, verify_ordinary_identica
 from verify_spacing_docx import verify_spacing_candidate
 from verify_widow_docx import verify_widow_candidate
 from verify_table_layout_docx import verify_table_layout
+from native_dxa_balance import run_dxa_balance
 from verify_split_page_break_docx import verify_split_page_break
 from native_page_format import run_header_page_format
 from native_corpus_pair import run_east_asia, run_east_asia_cross_samples, run_pairs, run_tracking_only, run_header_insets
@@ -339,6 +340,7 @@ def main():
                 ("native-paragraph-grid-adherence", "e9355ee9a5a66ac0b6f821da28536cd886fd557034c740b5002b9ea0286eb741"),
                 ("native-header-text-insets", "832baafefa05a0894bdf4f381ec6ba27fb692e8b890e7a95dd60f2d1be33beb8"),
                 ("native-header-page-format", "6fd39959c600a0fd117517bf7ce1bc5260f1b088a94e8dac2a23aabe0fb0c854"),
+                ("native-preferred-dxa-balance", "1b91923869cadd973e408d2d5c9a63d2bac2cbe1c28b8774ee0299b6a25523c0"),
             ):
                 apply_patch(lib, work, ROOT / "patches" / f"{name}.patch", digest)
                 if name == "joint-after-tables":
@@ -378,6 +380,8 @@ def main():
                 cwd=lib, env=env, check=True)
             run_header_page_format(lib, work, args.wps_docx_native_corpus_artifacts,
                                    [work / "hbut-01.wps", work / "zhuhai-03.wps", work / "yantai-03.wps", ndrc], opt, env)
+            run_dxa_balance(lib, work, args.wps_docx_native_corpus_artifacts,
+                            [work / "hbut-01.wps", work / "zhuhai-03.wps", work / "yantai-03.wps", ndrc], opt, env)
             return
         native, ordinary = fixtures(work, args.fixtures, curl, alternate)
         if args.joint:
