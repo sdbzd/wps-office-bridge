@@ -123,3 +123,42 @@ def run_east_asia(lib, work, output, opt, env):
         for doc in (baseline, candidate):
             log.write(f"{sha256(doc.read_bytes()).hexdigest()}  {doc.name}\n")
     print("HBUT grid (579/-849), inverse DOP width balance and two exact -4 twip run/mark pairs; ordinary DOC byte-identical.", flush=True)
+
+def run_east_asia_cross_samples(lib, work, output, source_paths, opt, env):
+    """Export same-source baseline and typography pairs for structure then WPS layout."""
+    output = output.resolve(strict=True)
+    cmd = ["cargo", "run", "--locked", *opt, "-p", "craft-docx", "--example",
+           "native_corpus_pair", "--"]
+    logs = []
+    for source in source_paths:
+        baseline = output / f"{source.stem}-typography.base.docx"
+        candidate = output / f"{source.stem}-typography.source-layout.docx"
+        run([*cmd, str(source), str(baseline), str(candidate), "--east-asia"],
+            cwd=lib, env=env, check=True)
+        with ZipFile(baseline) as left, ZipFile(candidate) as right:
+            a, b = left.namelist(), right.namelist()
+            assert len(a) == len(set(a)) and len(b) == len(set(b)) and set(a) == set(b)
+            changed = {name for name in a if left.read(name) != right.read(name)}
+            for name in changed:
+                if name == SETTINGS:
+                    xml, n = re.subn(rb'<w:balanceSingleByteDoubleByteWidth/>', b"", right.read(name))
+                    assert n == 1 and xml == left.read(name), (source.name, name)
+                    continue
+                assert re.fullmatch(r"word/(?:document|header[0-9]+|footer[0-9]+)\.xml", name), (source.name, name)
+                before = ET.fromstring(left.read(name))
+                after = ET.fromstring(right.read(name))
+                def paragraphs(tree):
+                    return ["".join(t.text or "" for t in part.iter(W+"t")) for part in tree.iter(W+"p")]
+                assert paragraphs(before) == paragraphs(after), (source.name, name, "visible text")
+                for tag in ("hyperlink", "bookmarkStart", "bookmarkEnd", "fldSimple", "instrText", "drawing", "pict"):
+                    def tokens(tree):
+                        return [(node.attrib, node.text if tag == "instrText" else None) for node in tree.iter(W+tag)]
+                    assert tokens(before) == tokens(after), (source.name, name, tag)
+                for tag in ("tbl", "tr", "tc", "sectPr"):
+                    assert sum(1 for _ in before.iter(W+tag)) == sum(1 for _ in after.iter(W+tag)), (source.name, name, tag)
+        logs.append(f"source {sha256(source.read_bytes()).hexdigest()}  {source.name}\n")
+        for doc in (baseline, candidate):
+            logs.append(f"{sha256(doc.read_bytes()).hexdigest()}  {doc.name}\n")
+        print(f"{source.name}: typography structural A/B; changed parts {sorted(changed)}", flush=True)
+    with (output / "VERIFICATION.txt").open("a", encoding="ascii", newline="\n") as log:
+        log.write("".join(logs))
