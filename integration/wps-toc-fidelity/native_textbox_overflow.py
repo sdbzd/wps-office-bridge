@@ -4,6 +4,7 @@ from hashlib import sha256
 from xml.etree import ElementTree as E
 from subprocess import run
 import shutil
+import sys
 
 W="{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 P=W+"p"; PR=W+"pPr"; O=W+"overflowPunct"; BOX=W+"txbxContent"; T=W+"t"
@@ -53,10 +54,15 @@ def run_textbox_overflow(lib, work, output, fixtures, opt, env):
         if sample == "zhuhai-03":
             verify_zhuhai(a, b)
             retained = [a, b]
+            approved_wps = original
         else:
             assert a.read_bytes() == b.read_bytes(), sample
             print(f"{sample}: byte-identical")
     assert len(retained) == 2
+    compatibility = work / "zhuhai-03-wps-vml-compat.docx"
+    run([sys.executable, str(root / "zhuhai_vml_compat.py"), str(approved_wps), str(retained[1]),
+         str(compatibility)], check=True)
+    retained.append(compatibility)
     target = output / "native-zhuhai-textbox-overflow"
     target.mkdir()
     for path in retained:
