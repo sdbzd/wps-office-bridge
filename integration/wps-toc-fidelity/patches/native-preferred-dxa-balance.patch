@@ -150,11 +150,11 @@
      fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, row_grids: &mut Vec<(Vec<f32>, Vec<VMerge>, u64)>,
                     cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool,
 -                   native_layout_unset: bool) {
-+                   native_layout_unset: bool, preferred_dxa: bool, has_expanded_width_hint: bool, applied_dxa: &mut bool) {
++                   native_layout_unset: bool, preferred_dxa: Option<(i16, i16)>, has_expanded_width_hint: bool, applied_dxa: &mut bool) {
          if !cells.is_empty() || !cell.is_empty() {
              flush_cell(cells, cell);
              // A stray trailing row (no TTP of its own): size its cells from the grid.
-@@ -687,12 +696,15 @@
+@@ -687,12 +696,20 @@
                  }
              }
          } else {
@@ -163,26 +163,31 @@
 +            let complete_rows = rows.len() == row_grids.len();
 +            let legacy_grid = complete_rows && native_layout_unset
                  && crate::native_table_layout::constant_grid(row_grids.iter().map(|(edges, _, _)| edges.as_slice()));
-+            let preferred_grid = complete_rows && preferred_dxa && rows.len() >= 2
++            let preferred_grid = complete_rows && preferred_dxa.is_some() && rows.len() >= 2
 +                && row_grids.iter().all(|(edges, _, _)| !edges.is_empty());
              let common = shared_grid(rows, row_grids);
              let mut props = props.clone();
 -            if corroborated_grid && common.is_some() {
 +            if (legacy_grid || preferred_grid) && common.is_some() {
 +                *applied_dxa |= preferred_grid && !legacy_grid && !props.fixed && !has_expanded_width_hint;
++                if preferred_grid && has_expanded_width_hint && props.width.is_none()
++                    && props.width_pct.is_none() && let Some((left, right)) = preferred_dxa
++                {
++                    props.width = Some((i32::from(right) - i32::from(left)) as f32 / 20.0);
++                }
                  props.fixed = true;
              }
              out.push(Arc::new(Block::Table(Table {
-@@ -710,7 +722,7 @@
+@@ -710,7 +727,7 @@
          let Some(info) = p.row else {
              if open {
                  finalize_table_change(&mut props, tbl_rev.take(), old_borders.take(), old_align.take(), old_indent.take());
 -                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset);
-+                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, dxa_consistent && dxa_span.is_some() && (source_balance || dxa_has_range), dxa_has_range, &mut applied_dxa);
++                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, dxa_span.filter(|_| dxa_consistent && (source_balance || dxa_has_range)), dxa_has_range, &mut applied_dxa);
                  grid.clear();
                  // Table props are per-table (first row carrying the sprm wins within the
                  // table): reset the accumulator so one table's borders, align, indent and
-@@ -721,6 +733,9 @@
+@@ -721,6 +738,9 @@
                  open = false;
                  depth_seen = 0;
                  native_layout_unset = true;
@@ -192,7 +197,7 @@
              }
              out.push(para_block(p.para));
              continue;
-@@ -782,6 +797,12 @@
+@@ -782,6 +802,12 @@
              }
              if info.ttp {
                  native_layout_unset &= info.native_layout_unset && info.depth <= 1;
@@ -205,12 +210,12 @@
                  let row = build_row(std::mem::take(&mut cells), &info);
                  rows.push(row);
                  row_grids.push(if info.grid_edges_complete && info.merges.is_empty() && info.fmt_rev.is_none() { (info.edges, info.tc_vmerge, info.vmerge_direct) } else { Default::default() });
-@@ -792,9 +813,9 @@
+@@ -792,9 +818,9 @@
      }
      if open {
          finalize_table_change(&mut props, tbl_rev, old_borders, old_align, old_indent);
 -        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset);
-+        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, dxa_consistent && dxa_span.is_some() && (source_balance || dxa_has_range), dxa_has_range, &mut applied_dxa);
++        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, dxa_span.filter(|_| dxa_consistent && (source_balance || dxa_has_range)), dxa_has_range, &mut applied_dxa);
      }
 -    out
 +    (out, applied_dxa)
@@ -343,3 +348,4 @@
  // Each accepted geometry originates in one complete TDefTable. Require two
  // real, identical multicell rows and identical extents on every row. A row
  // covering that same extent in one cell is an ordinary full-width band.
+

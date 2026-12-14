@@ -25,6 +25,12 @@ def inspect(base: Path, candidate: Path, target: str):
         node, = da.findall(".//" + LAYOUT)
         assert node.attrib == {W + "type": "fixed"} and len(da.findall(".//" + W + "tbl")) == 1
         da.find(".//" + W + "tblPr").remove(node)
+        if target == 'futian-01':
+            b_width = db.find(".//" + W + "tblPr/" + W + "tblW")
+            a_width = da.find(".//" + W + "tblPr/" + W + "tblW")
+            assert b_width is not None and b_width.attrib == {W + "w": "0", W + "type": "auto"}
+            assert a_width is not None and a_width.attrib == {W + "w": "9175", W + "type": "dxa"}
+            a_width.attrib = b_width.attrib.copy()
         assert ET.tostring(db) == ET.tostring(da)
         if target == 'futian-01':
             assert len(db.findall(".//" + W + "tr")) == 45
@@ -65,7 +71,7 @@ def run_dxa_balance(lib, work, output, fixtures, opt, env):
             (out / "SHA256SUMS.txt").write_text("".join(
                 f"{sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in (base, candidate)
             ), encoding="ascii", newline="\n")
-        print(f"{name_out}: {('fixed only' if name_out == 'futian-01' else 'only fixed layout plus width balance' if name_out == 'yantai-03' else 'byte-identical')}")
+        print(f"{name_out}: {('fixed layout plus 9175-twip preferred width' if name_out == 'futian-01' else 'only fixed layout plus width balance' if name_out == 'yantai-03' else 'byte-identical')}")
 
     if preview:
         exe = work / "preview-target" / "release" / "examples" / (name + ".exe")
@@ -83,7 +89,7 @@ def run_dxa_balance(lib, work, output, fixtures, opt, env):
         (out / "BUILD.txt").write_text(
             f"bridge_checkout={os.environ.get('GITHUB_SHA', 'local')}\n"
             "craft_libs_pin=4d175476c6d1f5edc677553509cf88e5178de228\n"
-            "dxa_patch_sha256=52571bbed9d9cfa88689c9f7c3b45ff324d394f851c82b6d33f1bc5313a0d84c\n"
+            "dxa_patch_sha256=77e17a83479586e6743bb2f0263560902780cfef6c90ffa12b6899c2bc5bbf1d\n"
             "rust_toolchain=1.95.0 (Windows workflow)\n",
             encoding="ascii", newline="\n",
         )
@@ -91,7 +97,7 @@ def run_dxa_balance(lib, work, output, fixtures, opt, env):
             "Windows x64 test converter, not WordCraft Desktop.\n"
             "Syntax: wpsio-native-wps-docx-preview.exe input.wps baseline.docx candidate.docx\n"
             "Use two fresh and distinct paths; existing files will not be overwritten.\n"
-            "Use candidate.docx. Only targeted Yantai layout has same-WPS PDF acceptance.\n"
+            "Use candidate.docx. This is a comparison build, not a full visual-fidelity guarantee.\n"
             "This preview does not address Zhuhai cropping.\n",
             encoding="ascii", newline="\n",
         )
