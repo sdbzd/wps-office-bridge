@@ -340,7 +340,7 @@ def main():
                 ("native-paragraph-grid-adherence", "e9355ee9a5a66ac0b6f821da28536cd886fd557034c740b5002b9ea0286eb741"),
                 ("native-header-text-insets", "832baafefa05a0894bdf4f381ec6ba27fb692e8b890e7a95dd60f2d1be33beb8"),
                 ("native-header-page-format", "6fd39959c600a0fd117517bf7ce1bc5260f1b088a94e8dac2a23aabe0fb0c854"),
-                ("native-preferred-dxa-balance", "29e73e1d1ccf756fa8b5bbbd2f1dcb5ddcff3eface4ab58255c9231d5b127a99"),
+                ("native-preferred-dxa-balance", "52571bbed9d9cfa88689c9f7c3b45ff324d394f851c82b6d33f1bc5313a0d84c"),
             ):
                 apply_patch(lib, work, ROOT / "patches" / f"{name}.patch", digest)
                 if name == "joint-after-tables":
