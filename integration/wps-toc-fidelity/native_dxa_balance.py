@@ -83,7 +83,7 @@ def run_dxa_balance(lib, work, output, fixtures, opt, env):
         (out / "BUILD.txt").write_text(
             f"bridge_checkout={os.environ.get('GITHUB_SHA', 'local')}\n"
             "craft_libs_pin=4d175476c6d1f5edc677553509cf88e5178de228\n"
-            "dxa_patch_sha256=29e73e1d1ccf756fa8b5bbbd2f1dcb5ddcff3eface4ab58255c9231d5b127a99\n"
+            "dxa_patch_sha256=52571bbed9d9cfa88689c9f7c3b45ff324d394f851c82b6d33f1bc5313a0d84c\n"
             "rust_toolchain=1.95.0 (Windows workflow)\n",
             encoding="ascii", newline="\n",
         )
