@@ -150,7 +150,7 @@
      fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, row_grids: &mut Vec<(Vec<f32>, Vec<VMerge>, u64)>,
                     cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool,
 -                   native_layout_unset: bool) {
-+                   native_layout_unset: bool, preferred_dxa: bool, applied_dxa: &mut bool) {
++                   native_layout_unset: bool, preferred_dxa: bool, has_expanded_width_hint: bool, applied_dxa: &mut bool) {
          if !cells.is_empty() || !cell.is_empty() {
              flush_cell(cells, cell);
              // A stray trailing row (no TTP of its own): size its cells from the grid.
@@ -169,7 +169,7 @@
              let mut props = props.clone();
 -            if corroborated_grid && common.is_some() {
 +            if (legacy_grid || preferred_grid) && common.is_some() {
-+                *applied_dxa |= preferred_grid && !legacy_grid && !props.fixed;
++                *applied_dxa |= preferred_grid && !legacy_grid && !props.fixed && !has_expanded_width_hint;
                  props.fixed = true;
              }
              out.push(Arc::new(Block::Table(Table {
@@ -178,7 +178,7 @@
              if open {
                  finalize_table_change(&mut props, tbl_rev.take(), old_borders.take(), old_align.take(), old_indent.take());
 -                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset);
-+                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, dxa_consistent && dxa_span.is_some() && (source_balance || dxa_has_range), &mut applied_dxa);
++                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, dxa_consistent && dxa_span.is_some() && (source_balance || dxa_has_range), dxa_has_range, &mut applied_dxa);
                  grid.clear();
                  // Table props are per-table (first row carrying the sprm wins within the
                  // table): reset the accumulator so one table's borders, align, indent and
@@ -210,7 +210,7 @@
      if open {
          finalize_table_change(&mut props, tbl_rev, old_borders, old_align, old_indent);
 -        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset);
-+        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, dxa_consistent && dxa_span.is_some() && (source_balance || dxa_has_range), &mut applied_dxa);
++        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, dxa_consistent && dxa_span.is_some() && (source_balance || dxa_has_range), dxa_has_range, &mut applied_dxa);
      }
 -    out
 +    (out, applied_dxa)
