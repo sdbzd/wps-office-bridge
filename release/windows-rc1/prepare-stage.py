@@ -23,5 +23,13 @@ example=craft/"crates/docx/examples/checked_native_wps_export.rs"
 assert not example.exists()
 example.parent.mkdir(parents=True,exist_ok=True)
 shutil.copyfile(lane/"checked_native_wps_export.rs",example)
+# The saved lock belongs to the native DOC/DOCX subset, not to the
+# complete multidomain craft-libs workspace. Keep workspace dependencies and
+# source pins unchanged and select only these two roots on the runner.
+manifest=craft/"Cargo.toml"
+text=manifest.read_text(encoding="utf-8")
+old='members = ["crates/*"]'
+assert text.count(old)==1, "unexpected workspace"
+manifest.write_text(text.replace(old,'members = ["crates/doc-binary", "crates/docx"]',1),encoding="utf-8")
 shutil.copyfile(lane/"Cargo.lock",craft/"Cargo.lock")
 print("standalone-locked-sha256="+hashlib.sha256((craft/"Cargo.lock").read_bytes()).hexdigest())
