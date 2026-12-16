@@ -1,12 +1,19 @@
 name: WordCraft and WPSIO V3 Windows RC candidate
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [release/windows-0.2.0-rc.1]
+    paths:
+      - 'integration/wordcraft-v3/**'
+      - 'release/windows-rc1/wordcraft/**'
+      - '.github/workflows/wordcraft-v3-windows.yml'
   push:
     branches: [test/wordcraft-v3-integration-20261216]
 permissions:
   contents: read
 jobs:
   windows-x64:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'test/wordcraft-v3-integration-20261216')
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -18,6 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: bridge
           persist-credentials: false
       - uses: actions/checkout@v4
