@@ -1,0 +1,81 @@
+name: Publish verified standalone WPSIO Windows RC1
+on:
+  push:
+    branches: ['release/wpsio-promote-020-rc1']
+    paths: ['.github/workflows/promote-wpsio-020-rc1.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: wpsio-020-rc1-promotion
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_REPO: sdbzd/wps-office-bridge
+      GH_TOKEN: ${{ github.token }}
+      RUN: '49763261672'
+      ARTIFACT: 'wpsio-windows-rc1-do-not-publish'
+      SOURCE: '5f1cb92e2b03b08d2dff52ebcea0505a8a5bc63c'
+      TAG: 'v0.2.0-rc.1'
+      PACKAGE: 'wpsio-v0.2.0-rc.1-windows-x64-portable.zip'
+      SHA: '60060dc3b0a0df26a8e96e16899b6a2a73dafe01f474df424972fdebd05d16da'
+    steps:
+      - name: Verify standalone build and staged Windows bytes
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$RUN" | jq -e --arg s "$SOURCE" '
+           .head_sha==$s and .path==".github/workflows/stage-wpsio-windows-rc1.yml" and .status=="completed" and .conclusion=="success"
+          ' >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/$RUN/jobs" | jq -e '
+           [.jobs[] | select(.name=="stage" and .conclusion=="success") |
+            [.steps[] | select(.conclusion=="success" and
+             (.name=="Test locked bridge and document engines" or .name=="Validate genuine WPS and output protections" or .name=="Package candidate without publishing"))] |
+              select(length==3)] | length==1
+          ' >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/$RUN/artifacts" | jq -e '
+           [.artifacts[] | select(.id==16982722456 and .expired==false and .digest=="sha256:6cb62f05176bc040434aac7278df35e49c25fdd7c4ef407da866c82d802fc723")] | length==1
+          ' >/dev/null
+          gh run download "$RUN" -R "$GH_REPO" -n "$ARTIFACT"
+          printf '%s  %s\n' "$SHA" "$PACKAGE" > expected.txt
+          sed 's/\r$//' SHA256SUMS.txt | diff -u expected.txt -
+          sha256sum --strict -c expected.txt
+          python3 - <<'PY'
+          import hashlib, os, zipfile
+          name=os.environ["PACKAGE"]
+          prefix=name.removesuffix(".zip")+"/"
+          with zipfile.ZipFile(name) as z:
+              expected={"checked_native_wps_export.exe","CRAFT-LICENSE-APACHE","CRAFT-LICENSE-MIT","LICENSE-APACHE","LICENSE-MIT","README.txt","SOURCE.txt"}
+              assert sorted(z.namelist())==sorted(prefix+p for p in expected)
+              assert z.testzip() is None
+              assert z.read(prefix+"SOURCE.txt").decode().strip()==os.environ["SOURCE"]
+              buf=z.read(prefix+"checked_native_wps_export.exe")
+              assert buf[:2]==b"MZ" and hashlib.sha256(buf).hexdigest()=="0601263ad789c599a6b722318e3dee563052303c044c71e658e588b199481ce9"
+          PY
+      - name: Publish verified prerelease without changing Latest
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" -R "$GH_REPO" >/dev/null 2>&1; then exit 1; fi
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then exit 1; fi
+          cat > notes.md <<'EOF'
+          WPSIO Bridge standalone RC for Windows x64. This download is a command-line converter, not the WordCraft GUI integration.
+
+          Extract the ZIP and run checked_native_wps_export.exe input.wps output.docx. Choose a new output file. The native reader refuses invalid input and does not overwrite existing output.
+
+          Windows CI passed the locked bridge and engine tests, native conversion and output protection checks. Independently checked two genuine Futian documents in WPS Office: page counts 3 and 2, table rows 45 and 13, fixed widths 9175 and 14051 twips. Residual rendering differences remain. No pixel-identical or universal format claim.
+
+          [Exact Windows build](https://github.com/sdbzd/wps-office-bridge/actions/runs/49763261672).
+          EOF
+          gh release create "$TAG" -R "$GH_REPO" --target "$SOURCE" --draft --prerelease --latest=false --title "WPSIO Bridge v0.2.0-rc.1" --notes-file notes.md "$PACKAGE" SHA256SUMS.txt
+          rel=$(gh api "repos/$GH_REPO/releases?per_page=30" | jq -ce --arg t "$TAG" 'map(select(.tag_name==$t)) | if length==1 then .[0] else error("release identity") end')
+          jq -e --arg sha "$SOURCE" --arg p "$PACKAGE" --arg d "sha256:$SHA" '
+           .draft and .prerelease and .target_commitish==$sha and (.assets|length==2) and
+           ([.assets[]|select(.name==$p and .digest==$d and .size==1740758)]|length==1)
+          ' <<< "$rel" >/dev/null
+          gh release edit "$TAG" -R "$GH_REPO" --draft=false --prerelease --latest=false
+          gh api "repos/$GH_REPO/releases/tags/$TAG" | jq -e --arg p "$PACKAGE" --arg d "sha256:$SHA" '
+           .draft==false and .prerelease and ([.assets[]|select(.name==$p and .digest==$d)]|length==1)
+          ' >/dev/null
+          gh api "repos/$GH_REPO/git/ref/tags/$TAG" | jq -e --arg s "$SOURCE" '.object.type=="commit" and .object.sha==$s' >/dev/null
