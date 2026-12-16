@@ -1,0 +1,82 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -294,7 +294,7 @@
+ }
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+-enum NativeTypography { Disabled, Full, TrackingOnly, TrackingAndHeaderInsets, TrackingHeaderInsetsAndPage, TrackingHeaderPageAndDxaBalance }
++enum NativeTypography { Disabled, Full, TrackingOnly, TrackingAndHeaderInsets, TrackingHeaderInsetsAndPage, TrackingHeaderPageAndDxaBalance, RequireNativeWps }
+ 
+ /// Test-only native export: preserve directly formatted PAGE results in header text boxes.
+ #[doc(hidden)]
+@@ -308,6 +308,11 @@
+     read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::TrackingHeaderPageAndDxaBalance)
+ }
+ 
++/// Export-only import: require native WPS provenance, not merely a .wps filename.
++pub fn read_checked_native_wps_for_docx(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::RequireNativeWps)
++}
++
+ #[allow(clippy::too_many_arguments)]
+ fn read_limited_with_docx_toc(
+     bytes: &[u8], password: Option<&str>, max_paragraphs: usize, native_wps_docx_toc: bool, native_wps_docx_spacing: bool,
+@@ -318,7 +323,16 @@
+     if word.len() as u64 > MAX_STREAM {
+         return Err(DocbinError::Limit(format!("WordDocument stream is {} bytes", word.len())));
+     }
++    let require_native = native_typography == NativeTypography::RequireNativeWps;
++    let native_typography = if require_native {
++        NativeTypography::TrackingHeaderPageAndDxaBalance
++    } else {
++        native_typography
++    };
+     if word6::is_word6(&word) {
++        if require_native {
++            return Err(DocbinError::NotWord("native WPS export does not support Word 6".into()));
++        }
+         return read_word6(&comp, &word, max_paragraphs);
+     }
+     let enc = fib::peek_encryption(&word);
+@@ -326,6 +340,15 @@
+     // since files written by other writers sometimes carry the wrong bit.
+     let which = if let Some(e) = enc { e.which_tbl_stm } else { fib::Fib::parse(&word)?.which_tbl_stm };
+     let named = if which { "1Table" } else { "0Table" };
++    let native_origin = comp.has_stream("WpsCustomData") && comp.has_stream(named);
++    if require_native {
++        if enc.is_some() {
++            return Err(DocbinError::PasswordRequired);
++        }
++        if !native_origin {
++            return Err(DocbinError::NotWord("native WPS export requires root WpsCustomData and the FIB-selected table".into()));
++        }
++    }
+     let other = if which { "0Table" } else { "1Table" };
+     let mut table = match stream(&comp, named)? {
+         Some(t) => t,
+@@ -375,10 +398,10 @@
+     doc.settings.compat_mode = Some(11);
+     // A caller-proven native import plus a root WPS stream, never a filename
+     // inference. Use only the table named by the successfully parsed FIB.
+-    if native_wps_docx_spacing && comp.has_stream("WpsCustomData") && comp.has_stream(named) {
++    if native_wps_docx_spacing && native_origin {
+         doc.settings.character_spacing_control = native_dop_character_spacing(&table, fib.pair(fib::pair::DOP), fib.dop_version(&word));
+     }
+-    if native_wps_docx_split_page_break && comp.has_stream("WpsCustomData") && comp.has_stream(named) {
++    if native_wps_docx_split_page_break && native_origin {
+         doc.settings.split_pg_break_and_para_mark =
+             native_dop_split_page_break(&table, fib.pair(fib::pair::DOP), fib.dop_version(&word));
+     }
+@@ -387,10 +410,10 @@
+     }
+     doc.body.clear();
+     let native_wps_docx_widow =
+-        native_wps_docx_widow && comp.has_stream("WpsCustomData") && comp.has_stream(named);
++        native_wps_docx_widow && native_origin;
+     let native_wps_docx_table_layout = native_wps_docx_table_layout && native_table_layout::source_gate(
+         true,
+-        comp.has_stream("WpsCustomData") && comp.has_stream(named),
++        native_origin,
+         &table,
+         fib.pair(fib::pair::STSHF),
+     );
