@@ -57,24 +57,27 @@ jobs:
       - name: Publish verified prerelease without changing Latest
         run: |
           set -euo pipefail
-          if gh release view "$TAG" -R "$GH_REPO" >/dev/null 2>&1; then exit 1; fi
-          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then exit 1; fi
-          cat > notes.md <<'EOF'
-          WPSIO Bridge standalone RC for Windows x64. This download is a command-line converter, not the WordCraft GUI integration.
-
-          Extract the ZIP and run checked_native_wps_export.exe input.wps output.docx. Choose a new output file. The native reader refuses invalid input and does not overwrite existing output.
-
-          Windows CI passed the locked bridge and engine tests, native conversion and output protection checks. Independently checked two genuine Futian documents in WPS Office: page counts 3 and 2, table rows 45 and 13, fixed widths 9175 and 14051 twips. Residual rendering differences remain. No pixel-identical or universal format claim.
-
-          [Exact Windows build](https://github.com/sdbzd/wps-office-bridge/actions/runs/49763261672).
-          EOF
-          gh release create "$TAG" -R "$GH_REPO" --target "$SOURCE" --draft --prerelease --latest=false --title "WPSIO Bridge v0.2.0-rc.1" --notes-file notes.md "$PACKAGE" SHA256SUMS.txt
-          rel=$(gh api "repos/$GH_REPO/releases?per_page=30" | jq -ce --arg t "$TAG" 'map(select(.tag_name==$t)) | if length==1 then .[0] else error("release identity") end')
-          jq -e --arg sha "$SOURCE" --arg p "$PACKAGE" --arg d "sha256:$SHA" '
-           .draft and .prerelease and .target_commitish==$sha and (.assets|length==2) and
-           ([.assets[]|select(.name==$p and .digest==$d and .size==1740758)]|length==1)
+          draft_url="https://github.com/sdbzd/wps-office-bridge/releases/tag/untagged-484f1cb46d360b8fdbf4"
+          rel=''
+          for wait in $(seq 1 15); do
+            rel=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" | jq -cse --arg t "$TAG" --arg u "$draft_url" '
+              add | map(select(.tag_name==$t or .html_url==$u)) |
+              if length==1 then .[0] else empty end
+            ') || true
+            if [ -n "$rel" ]; then break; fi
+            sleep 3
+          done
+          test -n "$rel"
+          jq -e --arg sha "$SOURCE" --arg p "$PACKAGE" --arg d "sha256:$SHA" --arg t "$TAG" --arg u "$draft_url" '
+            .draft and .prerelease and .html_url==$u and .tag_name==$t and .target_commitish==$sha and
+            (.assets|length==2) and ([.assets[]|select(.name==$p and .digest==$d and .size==1740758)]|length==1)
           ' <<< "$rel" >/dev/null
-          gh release edit "$TAG" -R "$GH_REPO" --draft=false --prerelease --latest=false
+          id=$(jq -r .id <<< "$rel")
+          [[ "$id" =~ ^[0-9]+$ ]]
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" > existing-ref.json 2>/dev/null; then
+            jq -e --arg s "$SOURCE" '.object.type=="commit" and .object.sha==$s' existing-ref.json >/dev/null
+          fi
+          gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -F prerelease=true -f make_latest=false >/dev/null
           gh api "repos/$GH_REPO/releases/tags/$TAG" | jq -e --arg p "$PACKAGE" --arg d "sha256:$SHA" '
            .draft==false and .prerelease and ([.assets[]|select(.name==$p and .digest==$d)]|length==1)
           ' >/dev/null
