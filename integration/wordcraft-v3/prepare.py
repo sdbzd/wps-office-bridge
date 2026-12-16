@@ -1,0 +1,63 @@
+import argparse, hashlib, os, pathlib, re, subprocess
+
+p = argparse.ArgumentParser()
+p.add_argument("bridge", type=pathlib.Path)
+p.add_argument("wordcraft", type=pathlib.Path)
+p.add_argument("craft", type=pathlib.Path)
+args = p.parse_args()
+bridge, wc, craft = [x.resolve() for x in (args.bridge, args.wordcraft, args.craft)]
+base = bridge / "integration/wordcraft-v3"
+word_sha = "2082c6265a5bad3c2cf3db4d6f3678a48c75c9a5"
+craft_sha = "823197fcff9ec689f6e09abca9d6976f64f06f84"
+craft_tree = "9b1a3e203f7e0acc67338901f9186f1b33c38258"
+ui_sha = "3c32f06982a44ce440fa328ef83db5de515947221657934f99d98f9f7a9999d1"
+
+def git(repo, *args, env=None, data=None):
+    return subprocess.check_output(["git", "-C", str(repo), *args], input=data, env=env).decode().strip()
+
+def require(ok, msg):
+    if not ok:
+        raise SystemExit(msg)
+
+def patch(repo, rel, digest):
+    path = (bridge / rel).resolve()
+    require(path.is_relative_to(bridge) and path.is_file(), f"bad patch path {rel}")
+    data = path.read_bytes().replace(b"\r\n", b"\n")
+    require(hashlib.sha256(data).hexdigest() == digest, f"hash mismatch {rel}")
+    git(repo, "apply", "--check", "-", data=data)
+    git(repo, "apply", "--index", "-", data=data)
+
+for repo, rev in [(wc, word_sha), (craft, craft_sha)]:
+    require(git(repo, "rev-parse", "HEAD") == rev, f"unexpected checkout {repo.name}")
+    require(not git(repo, "status", "--porcelain"), f"dirty checkout {repo.name}")
+require(git(craft, "rev-parse", "HEAD^{tree}") == craft_tree, "wrong craft-libs base tree")
+rows = (base / "craft-libs.sha256").read_text(encoding="ascii").splitlines()
+require(len(rows) == 24, "expected 19 base overlays and five V3 supplemental patches")
+require(rows[-1].startswith("2e74f3d37a4867b3f4d84c4926a102774fb7ea1d0cc8738a2dd46a34fbb307d5  "), "V3 final overlay missing")
+seen = set()
+for row in rows:
+    require(re.fullmatch(r"[0-9a-f]{64}  [A-Za-z0-9_/.-]+\.patch", row) is not None, "bad hash manifest row")
+    digest, rel = row.split("  ")
+    require(rel not in seen, f"duplicate overlay {rel}")
+    seen.add(rel)
+    patch(craft, rel, digest)
+git(craft, "diff", "--cached", "--check")
+tree = git(craft, "write-tree")
+env = dict(os.environ, GIT_AUTHOR_NAME="WPSIO CI", GIT_AUTHOR_EMAIL="ci@example.invalid",
+           GIT_COMMITTER_NAME="WPSIO CI", GIT_COMMITTER_EMAIL="ci@example.invalid",
+           GIT_AUTHOR_DATE="2026-12-16T00:00:00Z", GIT_COMMITTER_DATE="2026-12-16T00:00:00Z")
+candidate = git(craft, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", craft_sha, "-m", "WPSIO checked V3 overlays", env=env)
+git(craft, "update-ref", "refs/heads/wpsio-v3-ci", candidate)
+patch(wc, "release/windows-rc1/wordcraft/0001-native-wps-import-2082c626.patch", ui_sha)
+old = b"https://github.com/storytold/craft-libs"
+url = craft.as_uri().encode("ascii")
+for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 105)]:
+    path = wc / fname
+    lines = path.read_bytes().splitlines(keepends=True)
+    hits = [line for line in lines if old in line and craft_sha.encode() in line]
+    require(len(hits) == expected, f"unexpected pinned source count in {fname}: {len(hits)}")
+    path.write_bytes(b"".join(line.replace(old, url).replace(craft_sha.encode(), candidate.encode())
+        if line in hits else line for line in lines))
+git(wc, "diff", "--check")
+print(f"wordcraft={word_sha}\ncraft-libs-base={craft_sha}\ncraft-libs-tree={tree}\ncraft-libs-candidate={candidate}")
+print("combined-lock-sha256=" + hashlib.sha256((wc / "Cargo.lock").read_bytes()).hexdigest())
