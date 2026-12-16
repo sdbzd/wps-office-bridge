@@ -33,3 +33,16 @@ assert text.count(old)==1, "unexpected workspace"
 manifest.write_text(text.replace(old,'members = ["crates/doc-binary", "crates/docx"]',1),encoding="utf-8")
 shutil.copyfile(lane/"Cargo.lock",craft/"Cargo.lock")
 print("standalone-locked-sha256="+hashlib.sha256((craft/"Cargo.lock").read_bytes()).hexdigest())
+
+# Cargo resolves an edited runner workspace one time before --locked mode.
+# Never accept a changed package/version/source/checksum set from the reviewed lock.
+import tomllib
+lock=craft/"Cargo.lock"
+def identities():
+    rows=tomllib.loads(lock.read_text(encoding="utf-8"))["package"]
+    return {(x["name"],x["version"],x.get("source",""),x.get("checksum","")) for x in rows}
+before=identities()
+subprocess.run(["cargo","metadata","--format-version","1"],cwd=craft,stdout=subprocess.DEVNULL,check=True)
+after=identities()
+assert before==after, f"Locked identity change: added={sorted(after-before)!r}, removed={sorted(before-after)!r}"
+print("normalized-standalone-lock-sha256="+hashlib.sha256(lock.read_bytes()).hexdigest())
