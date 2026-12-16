@@ -1,0 +1,70 @@
+name: WPSIO standalone Windows RC.1 staging
+on:
+  push:
+    branches: ['release/wpsio-0.2.0-rc.1-package-candidate']
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: bridge
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-libs
+          ref: 823197fcff9ec689f6e09abca9d6976f64f06f84
+          path: craft
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Assemble exact standalone source
+        run: python bridge/release/windows-rc1/prepare-stage.py bridge craft
+      - name: Test locked bridge and document engines
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --locked --manifest-path bridge/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path craft/Cargo.toml -p craft-doc-binary -p craft-docx
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows x64 portable converter
+        run: cargo build --locked --manifest-path craft/Cargo.toml --release -p craft-docx --example checked_native_wps_export
+      - name: Validate genuine WPS and output protections
+        shell: bash
+        run: |
+          curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --max-time 90 --retry 2 --output "$RUNNER_TEMP/futian-03.wps" 'https://www.szft.gov.cn/attachment/1/1733/1733813/12907531.wps'
+          python bridge/release/windows-rc1/smoke-stage.py craft/target/release/examples/checked_native_wps_export.exe "$RUNNER_TEMP/futian-03.wps"
+      - name: Package candidate without publishing
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'wpsio-v0.2.0-rc.1-windows-x64-portable'
+          $dir = Join-Path $env:RUNNER_TEMP $name
+          $out = Join-Path $env:RUNNER_TEMP 'rc-windows-stage'
+          New-Item -ItemType Directory -Path $dir,$out | Out-Null
+          Copy-Item craft/target/release/examples/checked_native_wps_export.exe $dir
+          Copy-Item bridge/LICENSE-MIT,bridge/LICENSE-APACHE $dir
+          Copy-Item craft/LICENSE-MIT (Join-Path $dir 'CRAFT-LICENSE-MIT')
+          Copy-Item craft/LICENSE-APACHE (Join-Path $dir 'CRAFT-LICENSE-APACHE')
+          @'
+          Windows x64 portable RC, not a stable release. No install; no WordCraft needed.
+          checked_native_wps_export.exe input.wps new-output.docx
+          The command reads native WPS Writer files. It does not overwrite an existing destination.
+          Known differences remain in Guang'an layout/blank trailing page and UJS AutoFit. Review before production use.
+          '@ | Set-Content (Join-Path $dir 'README.txt') -Encoding ascii
+          $env:GITHUB_SHA | Set-Content (Join-Path $dir 'SOURCE.txt') -Encoding ascii
+          $zip = Join-Path $out "$name.zip"
+          Compress-Archive -LiteralPath $dir -DestinationPath $zip
+          $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $name.zip" | Set-Content (Join-Path $out 'SHA256SUMS.txt') -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wpsio-windows-rc1-do-not-publish
+          path: ${{ runner.temp }}/rc-windows-stage/
+          if-no-files-found: error

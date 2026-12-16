@@ -1,0 +1,27 @@
+import hashlib, pathlib, shutil, subprocess, sys
+
+bridge, craft = map(lambda s: pathlib.Path(s).resolve(strict=True), sys.argv[1:])
+lane = bridge / "release/windows-rc1"
+def git(*args, data=None):
+    return subprocess.check_output(["git","-C",str(craft),*args],input=data).decode().strip()
+assert git("rev-parse","HEAD") == "823197fcff9ec689f6e09abca9d6976f64f06f84"
+assert git("rev-parse","HEAD^{tree}") == "9b1a3e203f7e0acc67338901f9186f1b33c38258"
+assert not git("status","--porcelain")
+rows=(lane/"build-overlays.sha256").read_text("ascii").splitlines()
+assert len(rows)==24 and len(set(rows))==24
+for row in rows:
+    digest, rel=row.split("  ")
+    path=(bridge/rel).resolve(strict=True)
+    assert path.is_relative_to(bridge)
+    data=path.read_bytes().replace(b"\r\n",b"\n")
+    assert hashlib.sha256(data).hexdigest()==digest, rel
+    git("apply","--check","-",data=data)
+    git("apply","--index","-",data=data)
+git("diff","--cached","--check")
+print("craft-libs-overlays-tree="+git("write-tree"))
+example=craft/"crates/docx/examples/checked_native_wps_export.rs"
+assert not example.exists()
+example.parent.mkdir(parents=True,exist_ok=True)
+shutil.copyfile(lane/"checked_native_wps_export.rs",example)
+shutil.copyfile(lane/"Cargo.lock",craft/"Cargo.lock")
+print("standalone-locked-sha256="+hashlib.sha256((craft/"Cargo.lock").read_bytes()).hexdigest())
