@@ -1,0 +1,58 @@
+diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
+--- a/crates/engine/src/io.rs
++++ b/crates/engine/src/io.rs
+@@ -13,6 +13,8 @@
+     "dotm",
+     "doc",
+     "dot",
++    #[cfg(windows)]
++    "wps",
+     "txt",
+     "md",
+     "markdown",
+@@ -228,6 +230,14 @@
+ 
+ fn read_bytes(name: &str, bytes: &[u8], password: Option<&str>, page: &wordcraft_doc::SectionProps) -> Result<(Document, bool), String> {
+     let ext = ext_of(name);
++    // WPS is a read-only import format. Its dedicated reader validates native origin;
++    // never retry a rejected .wps through the permissive generic DOC/sniff route.
++    #[cfg(windows)]
++    if ext == "wps" {
++        let mut doc = wordcraft_docbin::read_checked_native_wps(bytes).map_err(|err| format!("WPS import: {err}"))?;
++        opened(&mut doc);
++        return Ok((doc, false));
++    }
+     if matches!(ext.as_str(), "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot") && wordcraft_docx::is_encrypted(bytes) {
+         let mut doc = read_docx(bytes, password).map_err(|e| e.to_string())?;
+         opened(&mut doc);
+diff --git a/crates/ui-egui/src/file_dialogs.rs b/crates/ui-egui/src/file_dialogs.rs
+--- a/crates/ui-egui/src/file_dialogs.rs
++++ b/crates/ui-egui/src/file_dialogs.rs
+@@ -25,7 +25,11 @@
+ /// Picture suffixes shared by native/web choosers, drop dispatch and copied-file paste.
+ pub const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "wmf", "emf"];
+ const DOCUMENTS: &[&str] =
+-    &["docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott", "fodt", "rtf", "txt", "md", "html", "htm", "mht", "mhtml", "tex", "json", "xml"];
++    &[
++        "docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott", "fodt", "rtf", "txt", "md", "html", "htm", "mht", "mhtml", "tex", "json", "xml",
++        #[cfg(windows)]
++        "wps",
++    ];
+ 
+ /// The file types Open offers, as (label, extensions; `*` is any file): pictures for Insert/Change
+ /// Picture, recipient lists for Select Recipients › Use an Existing List…, documents otherwise.
+diff --git a/crates/docbin/src/lib.rs b/crates/docbin/src/lib.rs
+--- a/crates/docbin/src/lib.rs
++++ b/crates/docbin/src/lib.rs
+@@ -28,5 +28,11 @@
+     from_shared_model(shared)
+ }
+ 
++/// Import an unencrypted, structurally checked native WPS file via the pinned Bridge reader.
++#[cfg(windows)]
++pub fn read_checked_native_wps(bytes: &[u8]) -> Result<wordcraft_doc::Document, DocbinError> {
++    from_shared_model(craft_doc_binary::read_checked_native_wps_for_docx(bytes)?)
++}
++
+ #[cfg(test)]
+ mod tests;
