@@ -61,3 +61,31 @@ for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 105)]:
 git(wc, "diff", "--check")
 print(f"wordcraft={word_sha}\ncraft-libs-base={craft_sha}\ncraft-libs-tree={tree}\ncraft-libs-candidate={candidate}")
 print("combined-lock-sha256=" + hashlib.sha256((wc / "Cargo.lock").read_bytes()).hexdigest())
+
+# Cargo can canonicalize Git source IDs and resolve edges differently after a
+# runner-local source substitution. Seed it with the pinned lock and allow
+# only representation changes of the exact craft-libs source, never upgrades.
+import tomllib
+lock = wc / "Cargo.lock"
+def identities():
+    doc = tomllib.loads(lock.read_text(encoding="utf-8"))
+    ids = set()
+    for row in doc["package"]:
+        source = row.get("source", "")
+        if source.startswith("git+" + craft.as_uri() + "?"):
+            require(source == f"git+{craft.as_uri()}?rev={candidate}#{candidate}",
+                    "unexpected runner-local craft-libs revision")
+            source = "craft-libs-pinned"
+        elif source == f"git+{old.decode()}?rev={craft_sha}#{craft_sha}":
+            source = "craft-libs-pinned"
+        ids.add((row["name"], row["version"], source, row.get("checksum", "")))
+    return ids
+
+before = identities()
+subprocess.run(["cargo", "metadata", "--format-version", "1"], cwd=wc,
+               stdout=subprocess.DEVNULL, check=True)
+after = identities()
+added, removed = after - before, before - after
+require(not added and not removed,
+        f"pinned package identities changed: added={sorted(added)!r}; removed={sorted(removed)!r}")
+print("normalized-lock-sha256=" + hashlib.sha256(lock.read_bytes()).hexdigest())
