@@ -70,7 +70,7 @@ jobs:
           export CRAFT_I18N_DIR="$(cd ../craft-i18n && pwd -W)"
           cargo metadata --locked --format-version 1 > ../resolved-metadata.json
           python -c 'import json; p=json.load(open("../resolved-metadata.json", encoding="utf-8"))["packages"]; assert len([x for x in p if x["name"]=="craft-doc-binary" and "git+file:" in (x["source"] or "")])==1'
-          cargo test --locked --release -p wordcraft-engine --lib
+          cargo test --locked --release -p wordcraft-engine -p wordcraft-docbin -p wordcraft-docx --lib
           cargo build --locked --release -p wordcraft -p wordcraft-cli
       - name: Run WordCraft engine through the Windows CLI
         shell: bash

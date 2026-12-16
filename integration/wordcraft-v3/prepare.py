@@ -10,7 +10,7 @@ base = bridge / "integration/wordcraft-v3"
 word_sha = "2082c6265a5bad3c2cf3db4d6f3678a48c75c9a5"
 craft_sha = "823197fcff9ec689f6e09abca9d6976f64f06f84"
 craft_tree = "9b1a3e203f7e0acc67338901f9186f1b33c38258"
-ui_sha = "3c32f06982a44ce440fa328ef83db5de515947221657934f99d98f9f7a9999d1"
+ui_sha = "bd1c4c7073c3f59d3c02f5608dca387fb2d8ae98eb2bcba97838bf53e067291a"
 
 def git(repo, *args, env=None, data=None):
     return subprocess.check_output(["git", "-C", str(repo), *args], input=data, env=env).decode().strip()
