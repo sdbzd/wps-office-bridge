@@ -19,6 +19,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       WORDCRAFT_REQUIRE_WINRES: '1'
+      PYTHONUTF8: '1'
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
@@ -68,7 +69,7 @@ jobs:
           set -euo pipefail
           export CRAFT_I18N_DIR="$(cd ../craft-i18n && pwd -W)"
           cargo metadata --locked --format-version 1 > ../resolved-metadata.json
-          python -c 'import json; p=json.load(open("../resolved-metadata.json"))["packages"]; assert len([x for x in p if x["name"]=="craft-doc-binary" and "git+file:" in (x["source"] or "")])==1'
+          python -c 'import json; p=json.load(open("../resolved-metadata.json", encoding="utf-8"))["packages"]; assert len([x for x in p if x["name"]=="craft-doc-binary" and "git+file:" in (x["source"] or "")])==1'
           cargo test --locked --release -p wordcraft-engine --lib
           cargo build --locked --release -p wordcraft -p wordcraft-cli
       - name: Run WordCraft engine through the Windows CLI
