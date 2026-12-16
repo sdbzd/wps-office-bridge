@@ -23,6 +23,13 @@ example=craft/"crates/docx/examples/checked_native_wps_export.rs"
 assert not example.exists()
 example.parent.mkdir(parents=True,exist_ok=True)
 shutil.copyfile(lane/"checked_native_wps_export.rs",example)
+# The already locked example links both reader and writer explicitly; normal
+# craft-docx code does not depend on the reader. Add the example-only edge.
+example_manifest=craft/"crates/docx/Cargo.toml"
+dev=example_manifest.read_text(encoding="utf-8")
+marker="[dev-dependencies]\n"
+assert dev.count(marker)==1 and "craft-doc-binary =" not in dev
+example_manifest.write_text(dev.replace(marker,marker+"craft-doc-binary = { workspace = true }\n",1),encoding="utf-8")
 # The saved lock belongs to the native DOC/DOCX subset, not to the
 # complete multidomain craft-libs workspace. Keep workspace dependencies and
 # source pins unchanged and select only these two roots on the runner.
