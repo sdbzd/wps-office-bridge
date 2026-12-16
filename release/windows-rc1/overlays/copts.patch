@@ -1,0 +1,164 @@
+diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
+index f570f57..26326af 100644
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -396,6 +396,11 @@ fn read_limited_with_docx_toc(
+     // Word opens Word 97-2003 files in compatibility mode 11 (Word 2003); the model's default
+     // 15 would apply Word 2013+ justification and line-breaking rules to them.
+     doc.settings.compat_mode = Some(11);
++    if require_native {
++        doc.settings.underline_trailing_spaces = checked_native_dop_trailing_underline(
++            &table, fib.pair(fib::pair::DOP), fib.dop_version(&word), native_origin,
++        );
++    }
+     // A caller-proven native import plus a root WPS stream, never a filename
+     // inference. Use only the table named by the successfully parsed FIB.
+     if native_wps_docx_spacing && native_origin {
+@@ -616,7 +621,13 @@ fn read_limited_with_docx_toc(
+         paras, source_balance == Some(true), require_native.then_some(doc.styles.as_ref()),
+     );
+     doc.body = body;
+-    if applied_dxa && source_balance == Some(true) {
++    if require_native {
++        // Preserve the checked native setting independently of whether this
++        // document happened to take the #75 preferred-width layout path.
++        doc.settings.balance_single_double_width = checked_native_dop_width_balance(
++            &table, fib.pair(fib::pair::DOP), fib.dop_version(&word), native_origin,
++        );
++    } else if applied_dxa && source_balance == Some(true) {
+         doc.settings.balance_single_double_width = source_balance;
+     }
+     doc.ensure_nonempty();
+@@ -2048,7 +2059,81 @@ implicit");
+     assert_eq!(native_widow_piece_override(Some(false), PrmRef::Sprm0 { isprm: 0x33, val: 1 }), Some(true));
+ }
+ 
+-// MS-DOC Copts60.fDntBlnSbDbWid is the inverse of the XML option.
++/// MS-DOC Copts60 fDntULTrlSpc, the inverse of OOXML w:ulTrailSpace.
++/// Interpret only independently corroborated copies of this bit; other flags
++/// may disagree without bearing on whether trailing spaces are underlined.
++fn checked_native_dop_trailing_underline(
++    table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>, checked_origin: bool,
++) -> Option<bool> {
++    let (fc, len) = pair?;
++    if !checked_origin || version != Some(0x010C) || len != 616 {
++        return None;
++    }
++    let fc = usize::try_from(fc).ok()?;
++    let dop = table.get(fc..fc.checked_add(616)?)?;
++    let bit = |off: usize| dop[off + 1] & 0x40 != 0;
++    let a = bit(8);
++    (a == bit(84) && a == bit(508)).then_some(!a)
++}
++
++#[test]
++fn checked_native_trailing_underline_is_independent_and_fail_closed() {
++    let mut table = [0u8; 620];
++    let pair = Some((4, 616));
++    let v = Some(0x010C);
++    let read = |table: &[u8]| checked_native_dop_trailing_underline(table, pair, v, true);
++    for hi in [0, 0x40, 0x80, 0xc0] {
++        for off in [9, 85, 509] { table[4 + off] = hi; }
++        assert_eq!(read(&table), Some(hi & 0x40 == 0));
++        table[4 + 85] ^= 0x80;
++        assert_eq!(read(&table), Some(hi & 0x40 == 0));
++        table[4 + 85] ^= 0x40;
++        assert_eq!(read(&table), None);
++    }
++    assert_eq!(read(&table[..619]), None);
++    assert_eq!(checked_native_dop_trailing_underline(&table, pair, v, false), None);
++    assert_eq!(checked_native_dop_trailing_underline(&table, pair, Some(0x00C1), true), None);
++    assert_eq!(checked_native_dop_trailing_underline(&table, Some((4, 615)), v, true), None);
++}
++
++/// Preserve the width-balance flag only for a known, provenance-checked WPS DOP.
++/// MS-DOC DopBase.Copts60 begins at +8, not at +6 (fEmbedFonts lives there).
++/// Dop95.Copts80 and Dop2000.Copts repeat its low word: +84 and +508.
++fn checked_native_dop_width_balance(
++    table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>,
++    checked_origin: bool,
++) -> Option<bool> {
++    let (start, len) = pair?;
++    if !checked_origin || version != Some(0x010C) || len != 616 {
++        return None;
++    }
++    let start = usize::try_from(start).ok()?;
++    let dop = table.get(start..start.checked_add(616)?)?;
++    let bit = |off: usize| u16::from_le_bytes([dop[off], dop[off + 1]]) & 0x8000 != 0;
++    let a = bit(8);
++    (a == bit(84) && a == bit(508)).then_some(!a)
++}
++
++#[test]
++fn checked_native_dop_width_balance_requires_three_coherent_copts() {
++    let mut source = [0; 620];
++    let p = Some((4, 616));
++    let v = Some(0x010C);
++    assert_eq!(checked_native_dop_width_balance(&source, p, v, true), Some(true));
++    source[4 + 7] ^= 0x80; // fEmbedFonts is not a balance flag.
++    assert_eq!(checked_native_dop_width_balance(&source, p, v, true), Some(true));
++    for byte in [9, 85, 509] { source[4 + byte] |= 0x80; }
++    assert_eq!(checked_native_dop_width_balance(&source, p, v, true), Some(false));
++    assert_eq!(checked_native_dop_width_balance(&source, p, v, false), None);
++    assert_eq!(checked_native_dop_width_balance(&source[..619], p, v, true), None);
++    assert_eq!(checked_native_dop_width_balance(&source, p, Some(0x00C1), true), None);
++    assert_eq!(checked_native_dop_width_balance(&source, p, None, true), None);
++    assert_eq!(checked_native_dop_width_balance(&source, Some((4, 615)), v, true), None);
++    source[4 + 85] ^= 0x80;
++    assert_eq!(checked_native_dop_width_balance(&source, p, v, true), None);
++}
++
++// MS-DOC Copts60.fDntBlnSbDbWid is inverse to the XML option.
+ fn native_dop_balance_single_double(table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>) -> Option<bool> {
+     let (start, len) = pair?;
+     if version != Some(0x010C) || len != 616 { return None; }
+diff --git a/crates/docx/src/write/settings.rs b/crates/docx/src/write/settings.rs
+index 3457bc2..de12211 100644
+--- a/crates/docx/src/write/settings.rs
++++ b/crates/docx/src/write/settings.rs
+@@ -158,7 +158,8 @@ fn write_note_settings(
+ }
+ 
+ fn write_compatibility_settings(w: &mut W, doc: &Document) {
+-    let has_compat = doc.settings.do_not_expand_shift_return
++    let has_compat = doc.settings.underline_trailing_spaces.is_some()
++        || doc.settings.do_not_expand_shift_return
+         || doc.settings.sum_paragraph_spacing
+         || doc.settings.allow_space_of_same_style_in_table
+         || doc.settings.split_pg_break_and_para_mark.is_some()
+@@ -174,6 +175,13 @@ fn write_compatibility_settings(w: &mut W, doc: &Document) {
+         None => {}
+     }
+     // CT_Compat: the older switches come before the `w:compatSetting`s.
++    if let Some(underline) = doc.settings.underline_trailing_spaces {
++        if underline {
++            w.empty("w:ulTrailSpace", &[]);
++        } else {
++            w.empty("w:ulTrailSpace", &[("w:val", "0")]);
++        }
++    }
+     if doc.settings.do_not_expand_shift_return {
+         w.empty("w:doNotExpandShiftReturn", &[]);
+     }
+diff --git a/crates/wordmodel/src/settings.rs b/crates/wordmodel/src/settings.rs
+index 0069eef..1d5e67c 100644
+--- a/crates/wordmodel/src/settings.rs
++++ b/crates/wordmodel/src/settings.rs
+@@ -161,6 +161,9 @@ pub struct Settings {
+     /// natural spacing; by default Word stretches it to the margin like a wrapped line.
+     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+     pub do_not_expand_shift_return: bool,
++    /// Checked native export only: preserve Copts60 trailing-space underlining.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub underline_trailing_spaces: Option<bool>,
+     /// Keep contextual paragraph spacing inside legacy table cells (`allowSpaceOfSameStyleInTable`).
+     /// Word ignores the layout override in compatibility mode 15, but the flag still round-trips.
+     pub allow_space_of_same_style_in_table: bool,
+@@ -357,6 +360,7 @@ impl Default for Settings {
+             roman_fonts: Vec::new(),
+             sum_paragraph_spacing: false,
+             do_not_expand_shift_return: false,
++            underline_trailing_spaces: None,
+             allow_space_of_same_style_in_table: false,
+             grid_h: DEFAULT_GRID,
+             grid_v: DEFAULT_GRID,

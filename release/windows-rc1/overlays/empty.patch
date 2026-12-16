@@ -1,0 +1,200 @@
+diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
+index 0c007e1..f570f57 100644
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -468,6 +468,7 @@ fn read_limited_with_docx_toc(
+         native_wps_docx_widow,
+         native_wps_docx_table_layout,
+         native_wps_docx_preferred_dxa: false,
++        native_wps_docx_blank_cell_spacing: false,
+         native_wps_docx_tracking: native_tracking,
+         native_header_page: false,
+         native_wps_docx_grid_adherence: native_layout,
+@@ -575,6 +576,7 @@ fn read_limited_with_docx_toc(
+     // header/footer parts included); the section reaching the end of the text is the final one.
+     let main_ctx = WalkCtx {
+         native_wps_docx_preferred_dxa: native_wps_docx_table_layout && balance_mode,
++        native_wps_docx_blank_cell_spacing: require_native,
+         ..ctx
+     };
+     let mut paras = walk(&main_ctx, 0, fib.ccp.text, &mut pics);
+@@ -610,7 +612,9 @@ fn read_limited_with_docx_toc(
+     }
+     doc.media.extend(pics.media);
+     doc.revisions = revs.take();
+-    let (body, applied_dxa) = table::assemble_with_dxa_report(paras, source_balance == Some(true));
++    let (body, applied_dxa) = table::assemble_with_dxa_report(
++        paras, source_balance == Some(true), require_native.then_some(doc.styles.as_ref()),
++    );
+     doc.body = body;
+     if applied_dxa && source_balance == Some(true) {
+         doc.settings.balance_single_double_width = source_balance;
+@@ -660,6 +664,7 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], max_paragraphs: u
+         native_wps_docx_widow: false,
+         native_wps_docx_table_layout: false,
+         native_wps_docx_preferred_dxa: false,
++        native_wps_docx_blank_cell_spacing: false,
+         native_wps_docx_tracking: false,
+         native_header_page: false,
+         native_wps_docx_grid_adherence: false,
+@@ -764,6 +769,8 @@ struct WalkCtx<'a> {
+     /// Fresh native-WPS proof and unmodified root table style, only for DOCX.
+     native_wps_docx_table_layout: bool,
+     native_wps_docx_preferred_dxa: bool,
++    /// Checked native WPS export, main story only, not ordinary DOC or header guards.
++    native_wps_docx_blank_cell_spacing: bool,
+     /// Only direct native WPS CHPX/PRM tracking in the independent export profile.
+     native_wps_docx_tracking: bool,
+     native_header_page: bool,
+@@ -1268,8 +1275,8 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
+                 }
+                 // Paragraph mark: its PAPX covers the FC range of the paragraph it ends, so
+                 // querying at the mark's own FC finds that paragraph's properties.
+-                let fc_mark = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
+-                let (istd, papx) = ctx.papx_bins.papx(ctx.word, fc_mark);
++                let fc_mark = ctx.pieces.fc_of_cp(cp);
++                let (istd, papx) = ctx.papx_bins.papx(ctx.word, fc_mark.unwrap_or(0));
+                 let papx = paragraph_papx_with_budget(papx, ctx.data, ctx.work);
+                 let papx = overlay_paragraph(papx, ctx.pieces.piece_prm(cp), ctx.work);
+                 let papx = papx.as_ref();
+@@ -1284,6 +1291,14 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
+                     }
+                 }
+                 row.cell_mark = c == '\u{7}';
++                if ctx.native_wps_docx_blank_cell_spacing && fc_mark.is_some()
++                    && row.cell_mark && row.in_table && !row.ttp && row.depth <= 1
++                    && pb.text.is_empty() && pb.objects.is_empty()
++                    && matches!(ctx.pieces.piece_prm(cp), PrmRef::None)
++                    && ctx.work.charge(papx.len() as u64, Cost::Formatting)
++                {
++                    row.native_empty_cell_exact_line = checked_native_empty_cell_exact_line(papx);
++                }
+                 // Only table marks keep their table context; a plain paragraph would carry
+                 // a `RowInfo` (about 300 bytes) it never uses.
+                 let row = row.is_table().then(|| Box::new(row));
+@@ -1792,6 +1807,49 @@ fn native_grid_adherence_preserves_explicit_off_and_on() {
+     }
+ }
+ 
++/// Exact line height from a genuine native cell marker's complete grpprl. The
++/// generic formatter's fallback for other LSPD encodings is not source proof.
++fn checked_native_empty_cell_exact_line(papx: &[u8]) -> Option<f32> {
++    let mut seen = 0;
++    let mut exact = None;
++    for sprm in sprm::iter(papx) {
++        seen += 2 + sprm.operand.len();
++        if sprm.op == 0x6412 { // sprmPDyaLine: signed twips + fMultLinespace
++            exact = match sprm.operand {
++                [lo, hi, 0, 0] => {
++                    let twips = -i32::from(i16::from_le_bytes([*lo, *hi]));
++                    (14..=31680).contains(&twips).then_some(twips as f32 / 20.0)
++                }
++                _ => None,
++            };
++        }
++    }
++    // PAPX may have a single zero alignment byte, but no incomplete property.
++    if !matches!(papx.get(seen..)?, [] | [0]) {
++        return None;
++    }
++    exact
++}
++
++#[test]
++fn checked_native_empty_cell_line_requires_complete_exact_sprm() {
++    let exact = [0x12, 0x64, 0xd0, 0xfd, 0, 0]; // -560 twips, not multiple
++    assert_eq!(checked_native_empty_cell_exact_line(&exact), Some(28.0));
++    let other = [0x12, 0x64, 0xd4, 0xfe, 0, 0]; // -300 twips
++    assert_eq!(checked_native_empty_cell_exact_line(&other), Some(15.0));
++    let positive = [0x12, 0x64, 0x2c, 0x01, 0, 0];
++    assert_eq!(checked_native_empty_cell_exact_line(&positive), None);
++    for bad in [[1, 0], [2, 0], [0, 1]] {
++        let mut multiple = exact;
++        multiple[4..].copy_from_slice(&bad);
++        assert_eq!(checked_native_empty_cell_exact_line(&multiple), None);
++    }
++    assert_eq!(checked_native_empty_cell_exact_line(&exact[..5]), None);
++    assert_eq!(checked_native_empty_cell_exact_line(&[exact.as_slice(), &[0]].concat()), Some(28.0));
++    assert_eq!(checked_native_empty_cell_exact_line(&[exact.as_slice(), &[0x12, 0x64]].concat()), None);
++    assert_eq!(checked_native_empty_cell_exact_line(&[exact.as_slice(), &positive].concat()), None);
++}
++
+ /// Apply paragraph sprms from `papx`, including numbering and tracked formatting revisions
+ /// (`sprmPWall` + `sprmPPropRMark`).
+ fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], revs: &rmark::Revisions, native_wps_grid: bool) {
+diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
+index 8240380..2bdae9a 100644
+--- a/crates/doc-binary/src/table.rs
++++ b/crates/doc-binary/src/table.rs
+@@ -5,9 +5,9 @@ use std::sync::Arc;
+ 
+ use craft_wordmodel::Rgb;
+ use craft_wordmodel::para::Paragraph;
+-use craft_wordmodel::props::{Align, Borders, CellProps, HeightRule, PropChange, RowProps, TableProps, VAlign, VMerge};
++use craft_wordmodel::props::{Align, Borders, CellProps, HeightRule, LineSpacing, PropChange, RowProps, TableProps, VAlign, VMerge};
+ use craft_wordmodel::table::{Cell, Row, Table};
+-use craft_wordmodel::{Block, Blocks, para_block};
++use craft_wordmodel::{Block, Blocks, StyleKind, StyleSheet, para_block};
+ 
+ use crate::fmt;
+ use crate::rmark::{self, PropRMark, Revisions};
+@@ -57,6 +57,8 @@ pub(crate) struct RowInfo {
+     pub(crate) ttp: bool,
+     /// The mark itself was 0x07 (a cell end), set by the walker.
+     pub(crate) cell_mark: bool,
++    /// Verified exact line spacing in a checked native non-TTP blank cell mark.
++    pub(crate) native_empty_cell_exact_line: Option<f32>,
+     /// Table depth from `sprmPItap` (0 or 1 supported; deeper tables degrade to paragraphs).
+     pub(crate) depth: u32,
+     /// Cell-edge positions (points) from `sprmTDefTable` — [MS-DOC] defines them per row,
+@@ -465,10 +467,24 @@ pub(crate) struct ParaOut {
+ /// Rows that never close (or tables nested deeper than we model) degrade to paragraphs so
+ /// no text is lost.
+ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
+-    assemble_with_dxa_report(paras, false).0
++    assemble_with_dxa_report(paras, false, None).0
+ }
+ 
+-pub(crate) fn assemble_with_dxa_report(paras: Vec<ParaOut>, source_balance: bool) -> (Blocks, bool) {
++pub(crate) fn assemble_with_dxa_report(
++    paras: Vec<ParaOut>, source_balance: bool, native_blank_styles: Option<&StyleSheet>,
++) -> (Blocks, bool) {
++    // Model paragraph styles already include their raw STSH base chain. Copy
++    // only spacing values, with direct mark properties taking precedence, so
++    // its heading/numbering/character formatting cannot leak into a blank.
++    let mut native_style_spacing = std::collections::HashMap::new();
++    if let Some(styles) = native_blank_styles {
++        for st in &styles.styles {
++            let spaces = (st.kind == StyleKind::Paragraph).then_some((
++                st.para.space_before, st.para.space_after,
++            ));
++            native_style_spacing.entry(st.id.as_str()).or_insert(spaces);
++        }
++    }
+     let mut applied_dxa = false;
+     let mut out: Blocks = Vec::new();
+     let mut rows: Vec<Row> = Vec::new();
+@@ -796,6 +812,23 @@ pub(crate) fn assemble_with_dxa_report(paras: Vec<ParaOut>, source_balance: bool
+             let row_end_only = row_end_only && !cells.is_empty();
+             if !p.para.text.is_empty() {
+                 cell.push(para_block(p.para));
++            } else if native_blank_styles.is_some() && !info.ttp && info.in_table && info.depth <= 1
++                && cell.is_empty() && p.para.runs.is_empty() && p.para.objects.is_empty()
++                && p.para.section.is_none() && p.para.props.fmt_change.is_none()
++                && let Some(line) = info.native_empty_cell_exact_line
++            {
++                let mut blank = Paragraph::new();
++                let (before, after) = p.para.props.style.as_deref()
++                    .and_then(|id| native_style_spacing.get(id).copied().flatten())
++                    .unwrap_or_default();
++                blank.props.line_spacing = Some(LineSpacing::Exactly(line));
++                if p.para.props.space_before_auto != Some(true) {
++                    blank.props.space_before = p.para.props.space_before.or(before);
++                }
++                if p.para.props.space_after_auto != Some(true) {
++                    blank.props.space_after = p.para.props.space_after.or(after);
++                }
++                cell.push(para_block(blank));
+             }
+             if !row_end_only {
+                 flush_cell(&mut cells, &mut cell);
