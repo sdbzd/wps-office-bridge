@@ -10,7 +10,13 @@ from zipfile import ZipFile
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 SETTINGS = "word/settings.xml"
 SPLIT = re.compile(rb'<w:splitPgBreakAndParaMark(?: w:val="0")?/>')
-SAMPLES = ("zhuhai-03.wps", "yantai-03.wps", "hbut-01.wps")
+# Independently verified Dop2003 Copts bit 27 is On for these exact inputs.
+ON_SHA256 = {
+    "zhuhai-03.wps": "9b2c0c78e25ba45f092fe36b44cd57f8d49f134ba5eadcb145dd0c87e20ee099",
+    "yantai-03.wps": "e95fcf07f3b105173b15c350d393d426f5362dc1af2fc8946723145ef803a8ad",
+    "hbut-01.wps": "39b6f68b34d3b23795912a0f5726d5381ef15b9acfe8231336c631b570b1c488",
+}
+SAMPLES = tuple(ON_SHA256)
 
 
 def checked_parts(before, after, expected):
@@ -54,6 +60,8 @@ def run_pairs(lib, work, rows, output, local, fetch, checked, curl, alternate, o
                 _, error = fetch(row, work, False, curl, alternate)
                 if error:
                     raise RuntimeError(f"{source}: {error}")
+            if row[1] != ON_SHA256[source]:
+                raise ValueError(f"{source}: unverified split-page-break fixture SHA-256")
             checked(path, row[1])
             ledger.append(f"source {row[1]}  {source}\n")
         else:
@@ -64,9 +72,10 @@ def run_pairs(lib, work, rows, output, local, fetch, checked, curl, alternate, o
                      cwd=lib, env=env, check=True, capture_output=True, text=True)
         key = "source_split_page_break="
         found = [line[len(key):] for line in result.stdout.splitlines() if line.startswith(key)]
-        if len(found) != 1 or not real and found != ["None"]:
-            raise ValueError(f"{stem}: expected exactly one valid source tri-state")
-        checked_parts(before, after, found[0])
+        expected = "Some(true)" if real else "None"
+        if found != [expected]:
+            raise ValueError(f"{stem}: expected {expected}, got {found!r}")
+        checked_parts(before, after, expected)
         ledger.append(f"split {found[0]}  {stem}\n")
         print(f"{stem}: paired ZIP members verified; split state {found[0]}", flush=True)
     output.mkdir(exist_ok=False)
