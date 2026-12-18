@@ -8,7 +8,7 @@ on:
       - 'release/windows-rc1/wordcraft/**'
       - '.github/workflows/wordcraft-v3-windows.yml'
   push:
-    branches: [test/wordcraft-v3-integration-20261216]
+    branches: [test/wordcraft-v3-integration-20261216, test/windows-integration-20261218]
 permissions:
   contents: read
 jobs:
