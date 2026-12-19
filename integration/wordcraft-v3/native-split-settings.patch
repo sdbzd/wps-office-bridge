@@ -1,0 +1,46 @@
+diff --git a/crates/doc/src/settings.rs b/crates/doc/src/settings.rs
+--- a/crates/doc/src/settings.rs
++++ b/crates/doc/src/settings.rs
+@@ -111,2 +111,5 @@
+     pub character_spacing_control: Option<CharacterSpacingControl>,
++    /// Preserve an explicit legacy page-break setting through the shared model bridge.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub split_pg_break_and_para_mark: Option<bool>,
+     /// Whether the checked native WPS source balances single/double-byte character widths.
+@@ -372,2 +375,3 @@
+             character_spacing_control: None,
++            split_pg_break_and_para_mark: None,
+             balance_single_double_width: None,
+diff --git a/crates/docbin/src/model_bridge.rs b/crates/docbin/src/model_bridge.rs
+--- a/crates/docbin/src/model_bridge.rs
++++ b/crates/docbin/src/model_bridge.rs
+@@ -166,2 +166,12 @@
+     #[test]
++    fn preserves_explicit_and_absent_split_page_break() {
++        for state in [None, Some(false), Some(true)] {
++            let mut source = craft_wordmodel::Document::new();
++            source.settings.split_pg_break_and_para_mark = state;
++            let app = from_shared_model(source).expect("import model");
++            assert_eq!(app.settings.split_pg_break_and_para_mark, state);
++        }
++    }
++
++    #[test]
+     fn bridges_native_wps_typography_settings() {
+diff --git a/crates/docx/src/model_bridge.rs b/crates/docx/src/model_bridge.rs
+--- a/crates/docx/src/model_bridge.rs
++++ b/crates/docx/src/model_bridge.rs
+@@ -511,2 +511,13 @@
+     #[test]
++    fn preserves_explicit_and_absent_split_page_break() {
++        for state in [None, Some(false), Some(true)] {
++            let mut source = craft_wordmodel::Document::new();
++            source.settings.split_pg_break_and_para_mark = state;
++            let app = from_shared_model(source).expect("import model");
++            let output = to_shared_model(&app).expect("export model");
++            assert_eq!(output.settings.split_pg_break_and_para_mark, state);
++        }
++    }
++
++    #[test]
+     fn preserves_checked_native_wps_character_spacing_in_export_model() {
