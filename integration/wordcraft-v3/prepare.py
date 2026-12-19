@@ -49,6 +49,7 @@ env = dict(os.environ, GIT_AUTHOR_NAME="WPSIO CI", GIT_AUTHOR_EMAIL="ci@example.
 candidate = git(craft, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", craft_sha, "-m", "WPSIO checked V3 overlays", env=env)
 git(craft, "update-ref", "refs/heads/wpsio-v3-ci", candidate)
 patch(wc, "release/windows-rc1/wordcraft/0001-native-wps-import-2082c626.patch", ui_sha)
+patch(wc, "integration/wordcraft-v3/native-split-settings.patch", "6aa67d9ddd7ac91437b35593efdf5c3b636ca192ef6722082afb11369826dd43")
 old = b"https://github.com/storytold/craft-libs"
 url = craft.as_uri().encode("ascii")
 for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 105)]:
