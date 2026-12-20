@@ -30,7 +30,7 @@ diff --git a/crates/docbin/src/model_bridge.rs b/crates/docbin/src/model_bridge.
 diff --git a/crates/docx/src/model_bridge.rs b/crates/docx/src/model_bridge.rs
 --- a/crates/docx/src/model_bridge.rs
 +++ b/crates/docx/src/model_bridge.rs
-@@ -511,2 +511,13 @@
+@@ -511,2 +511,19 @@
      #[test]
 +    fn preserves_explicit_and_absent_split_page_break() {
 +        for state in [None, Some(false), Some(true)] {
@@ -39,6 +39,12 @@ diff --git a/crates/docx/src/model_bridge.rs b/crates/docx/src/model_bridge.rs
 +            let app = from_shared_model(source).expect("import model");
 +            let output = to_shared_model(&app).expect("export model");
 +            assert_eq!(output.settings.split_pg_break_and_para_mark, state);
++            let mut current = app;
++            for _ in 0..2 {
++                let bytes = crate::write(&current).expect("write DOCX");
++                current = crate::read(&bytes).expect("read DOCX");
++                assert_eq!(current.settings.split_pg_break_and_para_mark, state);
++            }
 +        }
 +    }
 +

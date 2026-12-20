@@ -32,9 +32,10 @@ for repo, rev in [(wc, word_sha), (craft, craft_sha)]:
     require(not git(repo, "status", "--porcelain"), f"dirty checkout {repo.name}")
 require(git(craft, "rev-parse", "HEAD^{tree}") == craft_tree, "wrong craft-libs base tree")
 rows = (base / "craft-libs.sha256").read_text(encoding="ascii").splitlines()
-require(len(rows) == 25, "expected 19 base overlays and six V3 supplemental patches")
+require(len(rows) == 26, "expected 19 base overlays and seven V3 supplemental patches")
 require(rows[23].startswith("2e74f3d37a4867b3f4d84c4926a102774fb7ea1d0cc8738a2dd46a34fbb307d5  "), "V3 checked width overlay missing")
 require(rows[24] == "b818fa9caca640d405b3c730061d2027bc41b45817757e37922e7c72bda5b308  integration/wordcraft-v3/native-autofit-dxa.patch", "V3 AutoFit width overlay missing")
+require(rows[25] == "0c4eb71cd67e463644b2f513e50bfa1f25f4328628aa8989e8246db6ae50a087  integration/wordcraft-v3/read-split-page-break.patch", "V3 DOCX split mark read overlay missing")
 seen = set()
 for row in rows:
     require(re.fullmatch(r"[0-9a-f]{64}  [A-Za-z0-9_/.-]+\.patch", row) is not None, "bad hash manifest row")
@@ -50,7 +51,7 @@ env = dict(os.environ, GIT_AUTHOR_NAME="WPSIO CI", GIT_AUTHOR_EMAIL="ci@example.
 candidate = git(craft, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", craft_sha, "-m", "WPSIO checked V3 overlays", env=env)
 git(craft, "update-ref", "refs/heads/wpsio-v3-ci", candidate)
 patch(wc, "release/windows-rc1/wordcraft/0001-native-wps-import-2082c626.patch", ui_sha)
-patch(wc, "integration/wordcraft-v3/native-split-settings.patch", "6aa67d9ddd7ac91437b35593efdf5c3b636ca192ef6722082afb11369826dd43")
+patch(wc, "integration/wordcraft-v3/native-split-settings.patch", "2bf09376ba2f27c1a60fe28751d804591667ced4d03ec1aab22785254275fc04")
 old = b"https://github.com/storytold/craft-libs"
 url = craft.as_uri().encode("ascii")
 for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 105)]:
