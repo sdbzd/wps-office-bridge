@@ -32,8 +32,9 @@ for repo, rev in [(wc, word_sha), (craft, craft_sha)]:
     require(not git(repo, "status", "--porcelain"), f"dirty checkout {repo.name}")
 require(git(craft, "rev-parse", "HEAD^{tree}") == craft_tree, "wrong craft-libs base tree")
 rows = (base / "craft-libs.sha256").read_text(encoding="ascii").splitlines()
-require(len(rows) == 24, "expected 19 base overlays and five V3 supplemental patches")
-require(rows[-1].startswith("2e74f3d37a4867b3f4d84c4926a102774fb7ea1d0cc8738a2dd46a34fbb307d5  "), "V3 final overlay missing")
+require(len(rows) == 25, "expected 19 base overlays and six V3 supplemental patches")
+require(rows[23].startswith("2e74f3d37a4867b3f4d84c4926a102774fb7ea1d0cc8738a2dd46a34fbb307d5  "), "V3 checked width overlay missing")
+require(rows[24] == "b818fa9caca640d405b3c730061d2027bc41b45817757e37922e7c72bda5b308  integration/wordcraft-v3/native-autofit-dxa.patch", "V3 AutoFit width overlay missing")
 seen = set()
 for row in rows:
     require(re.fullmatch(r"[0-9a-f]{64}  [A-Za-z0-9_/.-]+\.patch", row) is not None, "bad hash manifest row")
