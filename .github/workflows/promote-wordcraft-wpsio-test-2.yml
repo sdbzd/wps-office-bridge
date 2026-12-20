@@ -1,0 +1,136 @@
+name: Publish verified WordCraft WPSIO Windows test 2
+on:
+  push:
+    branches: ['release/wordcraft-wpsio-test-1']
+    paths: ['.github/workflows/promote-wordcraft-wpsio-test-2.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: wordcraft-wpsio-test-2-promotion
+  cancel-in-progress: false
+jobs:
+  promote:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_REPO: sdbzd/wps-office-bridge
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: '3029c2f3470776d235b374da268611644615cbe5'
+      RUN: '50599169265'
+      ARTIFACT_ID: '17357144723'
+      ARTIFACT_SHA: 'a734cd74dc59a22d6252178a2a779de07e2bfbf6ae5df83ed88a4677ac8a5782'
+      TAG: 'wordcraft-wpsio-test.2'
+      PACKAGE: 'wordcraft-wpsio-test.2-windows-x64.zip'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check identities and download exact artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $root = "https://api.github.com/repos/$env:GH_REPO"
+          $run = Invoke-RestMethod "$root/actions/runs/$env:RUN" -Headers $headers
+          if ($run.head_sha -ne $env:SOURCE -or $run.path -ne '.github/workflows/wordcraft-v3-windows.yml' -or $run.event -ne 'pull_request' -or $run.head_branch -ne 'test/windows-integration-20261218' -or $run.head_repository.full_name -ne $env:GH_REPO -or $run.conclusion -ne 'success' -or $run.status -ne 'completed') { throw 'Unexpected run' }
+          $jobs = (Invoke-RestMethod "$root/actions/runs/$env:RUN/jobs" -Headers $headers).jobs
+          if (@($jobs | Where-Object { $_.id -eq 156129962081 -and $_.name -eq 'windows-x64' -and $_.conclusion -eq 'success' }).Count -ne 1) { throw 'Unexpected job' }
+          $artifact = Invoke-RestMethod "$root/actions/artifacts/$env:ARTIFACT_ID" -Headers $headers
+          if ($artifact.name -ne 'wordcraft-wpsio-v3-windows-x64-candidate' -or $artifact.expired -ne $false -or $artifact.size_in_bytes -ne 111916995 -or $artifact.digest -ne "sha256:$env:ARTIFACT_SHA" -or $artifact.workflow_run.id -ne [long]$env:RUN -or $artifact.workflow_run.head_sha -ne $env:SOURCE) { throw 'Unexpected artifact' }
+          $ref = Invoke-WebRequest "$root/git/ref/tags/$env:TAG" -Headers $headers -SkipHttpErrorCheck
+          if ($ref.StatusCode -ne 404) { throw "Tag collision or lookup error: $($ref.StatusCode)" }
+          $inventory = gh api --paginate "repos/$env:GH_REPO/releases?per_page=100" --jq '.[] | [.tag_name,.id] | @tsv'
+          if ($LASTEXITCODE) { throw 'Release inventory unavailable' }
+          $matched = @($inventory | Where-Object { $_ -like "$env:TAG`t*" })
+          if ($LASTEXITCODE -or $matched) { throw 'Draft/release collision or lookup error' }
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --header "Authorization: Bearer $env:GH_TOKEN" --output artifact.zip "$root/actions/artifacts/$env:ARTIFACT_ID/zip"
+          if ($LASTEXITCODE -or (Get-FileHash artifact.zip -Algorithm SHA256).Hash -ne $env:ARTIFACT_SHA) { throw 'Artifact ZIP hash mismatch' }
+          $license = Invoke-RestMethod "$root/contents/LICENSE-MIT?ref=$env:SOURCE" -Headers $headers
+          [IO.File]::WriteAllBytes('LICENSE-WPSIO-MIT', [Convert]::FromBase64String($license.content))
+      - name: Validate the packaged files and make downloadable ZIP
+        shell: pwsh
+        run: |
+          @'
+          import hashlib, os, re, zipfile
+          from pathlib import Path
+          expected = {"wordcraft.exe","wordcraft-cli.exe","LICENSE-MIT","LICENSE-APACHE",
+                      "BUILD-PINS.txt","EVIDENCE-runner-local-Cargo.lock","SHA256SUMS.txt"}
+          with zipfile.ZipFile("artifact.zip") as z:
+              assert len(z.namelist()) == len(expected) and set(z.namelist()) == expected
+              assert z.testzip() is None
+              manifest = z.read("SHA256SUMS.txt").decode("utf-8-sig")
+              entries = {}
+              for line in manifest.splitlines():
+                  digest, name = line.split()
+                  assert re.fullmatch(r"[0-9a-f]{64}", digest) and name not in entries
+                  entries[name] = digest
+              assert set(entries) == {"wordcraft.exe", "wordcraft-cli.exe"}
+              for name, want in entries.items():
+                  with z.open(name) as f:
+                      assert f.read(2) == b"MZ"
+                  with z.open(name) as f:
+                      assert hashlib.file_digest(f, "sha256").hexdigest() == want, name
+              assert os.environ["SOURCE"] in z.read("BUILD-PINS.txt").decode("utf-8-sig")
+              lic = Path("LICENSE-WPSIO-MIT").read_bytes()
+              assert b"MIT License" in lic and b"wpsio contributors" in lic.lower()
+              package = os.environ["PACKAGE"]
+              with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as out:
+                  for name in sorted(expected):
+                      out.writestr(name, z.read(name))
+                  out.writestr("LICENSE-WPSIO-MIT", lic)
+              with zipfile.ZipFile(package) as out:
+                  assert set(out.namelist()) == expected | {"LICENSE-WPSIO-MIT"}
+                  assert out.testzip() is None
+                  for name, want in entries.items():
+                      with out.open(name) as f:
+                          assert hashlib.file_digest(f, "sha256").hexdigest() == want, name
+          print("Verified inner executable SHA-256:", entries)
+          '@ | Set-Content -Encoding utf8 validate.py
+          python validate.py
+          if ($LASTEXITCODE) { throw 'Portable archive validation failed' }
+          "$((Get-FileHash $env:PACKAGE -Algorithm SHA256).Hash.ToLowerInvariant())  $env:PACKAGE" | Set-Content -Encoding ascii SHA256SUMS.txt
+      - name: Make verified draft public as non-Latest prerelease
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $root = "https://api.github.com/repos/$env:GH_REPO"
+          function LatestId {
+            $response = Invoke-WebRequest "$root/releases/latest" -Headers $headers -SkipHttpErrorCheck
+            if ($response.StatusCode -eq 404) { return 'none' }
+            if ($response.StatusCode -ne 200) { throw "Latest lookup failed: $($response.StatusCode)" }
+            return [string](($response.Content | ConvertFrom-Json).id)
+          }
+          $before = LatestId
+          $notes = "Windows x64 portable WordCraft + WPSIO Bridge integration test, not an official WordCraft release. Extract the ZIP and run wordcraft.exe. Keep original documents; This build preserves the DOCX page-break compatibility setting through reopen and resave; WPS visual pagination has not been verified. Exact Windows CI: https://github.com/$env:GH_REPO/actions/runs/$env:RUN"
+          gh release create $env:TAG $env:PACKAGE SHA256SUMS.txt --target $env:SOURCE --draft --prerelease --latest=false --title 'WordCraft + WPSIO Windows test 2' --notes $notes
+          if ($LASTEXITCODE) { throw 'Draft creation failed' }
+          $inventory = gh api --paginate "repos/$env:GH_REPO/releases?per_page=100" --jq '.[] | [.tag_name,.id] | @tsv'
+          if ($LASTEXITCODE) { throw 'Release inventory unavailable' }
+          $matched = @($inventory | Where-Object { $_ -like "$env:TAG`t*" })
+          if ($matched.Count -ne 1) { throw 'Could not identify one exact draft' }
+          $rid = ($matched[0] -split "`t",2)[1]
+          if ($rid -notmatch '^[0-9]+$') { throw 'Invalid draft ID' }
+          function Assert-Release($rel, [bool]$draft) {
+            if ($rel.draft -ne $draft -or !$rel.prerelease -or $rel.tag_name -ne $env:TAG -or $rel.target_commitish -ne $env:SOURCE -or $rel.assets.Count -ne 2) { throw 'Wrong release state' }
+            foreach ($name in @($env:PACKAGE, 'SHA256SUMS.txt')) {
+              $asset = @($rel.assets | Where-Object { $_.name -eq $name })
+              $file = Get-Item -LiteralPath $name
+              $sum = (Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($asset.Count -ne 1 -or $asset[0].size -ne $file.Length -or $asset[0].digest -ne "sha256:$sum") { throw "Wrong asset: $name" }
+            }
+          }
+          Assert-Release (Invoke-RestMethod "$root/releases/$rid" -Headers $headers) $true
+          gh release edit $env:TAG --draft=false --prerelease --latest=false
+          if ($LASTEXITCODE) { throw 'Publication failed' }
+          Assert-Release (Invoke-RestMethod "$root/releases/tags/$env:TAG" -Headers $headers) $false
+          $ref = (Invoke-RestMethod "$root/git/ref/tags/$env:TAG" -Headers $headers).object
+          if ($ref.type -ne 'commit' -or $ref.sha -ne $env:SOURCE -or (LatestId) -ne $before) { throw 'Tag or Latest changed unexpectedly' }
+          $public = "https://github.com/$env:GH_REPO/releases/download/$env:TAG/$env:PACKAGE"
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 3 --output public.zip $public
+          $downloadCode = $LASTEXITCODE
+          $expected = (Get-FileHash -LiteralPath $env:PACKAGE -Algorithm SHA256).Hash
+          if ($downloadCode -ne 0 -or (Get-FileHash -LiteralPath public.zip -Algorithm SHA256).Hash -cne $expected) { throw 'Public re-download checksum did not verify; inspect before retrying' }
+          "Verified anonymous download: $public"
+          "Public ZIP SHA-256: $($expected.ToLowerInvariant())"
