@@ -24,3 +24,4 @@ bb6de138fd4845e7b769e09e7ff461964f2382ee5c5435d3437c70158676b0d8  release/window
 2e74f3d37a4867b3f4d84c4926a102774fb7ea1d0cc8738a2dd46a34fbb307d5  release/windows-rc1/overlays/native-checked-preferred-width-v2.patch
 b818fa9caca640d405b3c730061d2027bc41b45817757e37922e7c72bda5b308  integration/wordcraft-v3/native-autofit-dxa.patch
 0c4eb71cd67e463644b2f513e50bfa1f25f4328628aa8989e8246db6ae50a087  integration/wordcraft-v3/read-split-page-break.patch
+8fe94bd821ed500e76876cb9c449154c94d686bccf64f062ddb002bbe5cff181  integration/wordcraft-v3/read-character-spacing-control.patch
