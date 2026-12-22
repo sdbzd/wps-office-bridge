@@ -1,0 +1,118 @@
+name: WordCraft fast scroll edit Windows regression
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [release/windows-0.2.0-rc.1, test/wordcraft-v3-integration-20261216]
+    paths:
+      - 'integration/wordcraft-v3/fast-scroll-canvas.patch'
+      - 'integration/wordcraft-v3/fast-scroll-regression.patch'
+      - '.github/workflows/wordcraft-fast-scroll-windows.yml'
+  push:
+    branches: [test/wordcraft-v3-integration-20261216, test/windows-integration-20261218]
+    paths:
+      - 'integration/wordcraft-v3/fast-scroll-canvas.patch'
+      - 'integration/wordcraft-v3/fast-scroll-regression.patch'
+      - '.github/workflows/wordcraft-fast-scroll-windows.yml'
+permissions:
+  contents: read
+jobs:
+  windows-fast-scroll:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && ((github.event.pull_request.head.ref == 'test/wordcraft-v3-integration-20261216' && github.event.pull_request.base.ref == 'release/windows-0.2.0-rc.1') || (github.event.pull_request.head.ref == 'test/windows-integration-20261218' && github.event.pull_request.base.ref == 'test/wordcraft-v3-integration-20261216')))
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      PYTHONUTF8: '1'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: bridge
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/wordcraft
+          ref: 2082c6265a5bad3c2cf3db4d6f3678a48c75c9a5
+          path: wordcraft
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-libs
+          ref: 823197fcff9ec689f6e09abca9d6976f64f06f84
+          path: craft-libs
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-i18n
+          ref: 02f5956811881daad9ea25c87501671b1e140a97
+          path: craft-i18n
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+      - name: Reconstruct exact locked candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs
+      - name: Build only the UI library test executable
+        working-directory: wordcraft
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CRAFT_I18N_DIR = (Resolve-Path ../craft-i18n).Path
+          cargo test --locked -p wordcraft-ui-egui --lib --no-run --message-format=json > ../ui-test-artifacts.jsonl
+          if ($LASTEXITCODE -ne 0) { throw 'UI test build failed' }
+          $matches = @(Get-Content ../ui-test-artifacts.jsonl | ForEach-Object {
+            $_ | ConvertFrom-Json
+          } | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'wordcraft_ui_egui' -and $_.profile.test -eq $true -and $_.executable
+          })
+          if ($matches.Count -ne 1) { throw "Expected one UI test executable, found $($matches.Count)" }
+          $matches[0].executable | Set-Content ../ui-test-executable.txt
+      - name: Execute the single fast-scroll edit regression
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Get-Content ui-test-executable.txt -Raw).Trim()
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Missing UI test executable' }
+          # The test process links TaskDialogIndirect and needs Common Controls v6.
+          # Embed the resource in this disposable test executable, not a release binary.
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $mt = Get-ChildItem -LiteralPath $sdk -Directory | Sort-Object Name -Descending | ForEach-Object {
+            Join-Path $_.FullName 'x64\mt.exe'
+          } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $mt) { throw 'Missing Windows SDK manifest tool' }
+          @'
+          <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+          <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+            <assemblyIdentity type="win32" name="WordCraft.FastScrollRegression" version="1.0.0.0" processorArchitecture="amd64"/>
+            <dependency>
+              <dependentAssembly>
+                <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="amd64" publicKeyToken="6595b64144ccf1df" language="*"/>
+              </dependentAssembly>
+            </dependency>
+          </assembly>
+          '@ | Set-Content -Encoding utf8 ui-scroll-test.manifest
+          & $mt -nologo -manifest ui-scroll-test.manifest "-outputresource:$exe;#1"
+          if ($LASTEXITCODE -ne 0) { throw 'Test-only manifest failed' }
+          & $exe 'canvas::tests::fast_scroll_click_edits_the_page_actually_painted' --exact --nocapture 2>&1 | Tee-Object ui-scroll-test.log
+          $exit = $LASTEXITCODE
+          if ($exit -ne 0 -or -not (Select-String -Path ui-scroll-test.log -Pattern '1 passed; 0 failed' -Quiet)) {
+            throw "Fast-scroll edit regression did not pass exactly one test (exit $exit)"
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wordcraft-fast-scroll-windows-test-log
+          path: ui-scroll-test.log
+          if-no-files-found: ignore
+          retention-days: 14
