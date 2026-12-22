@@ -1,0 +1,292 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -1311,10 +1311,16 @@
+                 if ctx.native_wps_docx_preferred_dxa && ctx.native_wps_docx_padded_dxa
+                     && row.is_table() && !row.ttp
+                 {
+-                    row.native_padded_dxa_blocked = fc_mark.is_none()
++                    let vetoes = if fc_mark.is_none()
+                         || !matches!(ctx.pieces.piece_prm(cp), PrmRef::None)
+                         || !ctx.work.charge(papx.len() as u64, Cost::Formatting)
+-                        || native_table_layout::blocks_padded_dxa(papx);
++                    {
++                        (true, true)
++                    } else {
++                        native_table_layout::nonrow_dxa_vetoes(papx)
++                    };
++                    row.native_padded_dxa_blocked = vetoes.0;
++                    row.native_declared_dxa_blocked = vetoes.1;
+                 }
+                 row.cell_mark = c == '\u{7}';
+                 if ctx.native_wps_docx_blank_cell_spacing && fc_mark.is_some()
+--- a/crates/doc-binary/src/native_table_layout.rs
++++ b/crates/doc-binary/src/native_table_layout.rs
+@@ -89,7 +89,16 @@
+ // still verifies native origin, root Normal Table style, and absence of a
+ // piece override. Each cell hint must corroborate the raw TDefTable edge,
+ // not just the total width. One trailing zero is PAPX word alignment.
+-pub(crate) fn preferred_dxa_span(papx: &[u8], checked_padding: bool) -> Option<((i16, i16), bool, bool)> {
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(crate) struct PreferredDxa {
++    pub span: (i16, i16),
++    pub expanded_hint: bool,
++    pub checked_padding: bool,
++    /// Exact explicit sprmTTableWidth; the grid is corroboration, not the source.
++    pub checked_declared: Option<u16>,
++}
++
++pub(crate) fn preferred_dxa_span(papx: &[u8], checked_main: bool) -> Option<PreferredDxa> {
+     const CELL_CAP: usize = 63;
+     let mut parsed = 0usize;
+     let mut style = false;
+@@ -100,6 +109,7 @@
+     let mut has_range = false;
+     let mut padding_limit = 0;
+     let mut used_checked_padding = false;
++    let mut width_follows_root_style = false;
+     for prop in sprm::iter(papx) {
+         let b = prop.operand;
+         parsed += 2 + b.len();
+@@ -108,6 +118,8 @@
+             T_DEF if def.is_none() => def = Some(b),
+             0xf614 if total.is_none() && b.len() == 3 && b[0] == 3 => {
+                 total = Some(u16_at(b, 1)?);
++                // sprmTIstd resets the preferred width; a prior width is not active.
++                width_follows_root_style = style;
+             }
+             0xd635 if b.len() == 6 && b[0] == 5 && b[3] == 3 && b[1] < b[2] => {
+                 let width = u16_at(b, 4)?;
+@@ -123,7 +135,7 @@
+                 let [6, first, limit, side, 3, lo, hi] = *b else { return None; };
+                 let twips = i16::from_le_bytes([lo, hi]);
+                 let legacy = matches!(side, 2 | 8) && twips == 0;
+-                if first >= limit || (!legacy && !(checked_padding
++                if first >= limit || (!legacy && !(checked_main
+                     && matches!(side, 1 | 2 | 4 | 8) && (0..=31_680).contains(&twips)))
+                 {
+                     return None;
+@@ -164,20 +176,28 @@
+         left = right;
+     }
+     (i32::from(left) - i32::from(first) == i32::from(total))
+-        .then_some(((first, left), has_range, used_checked_padding))
++        .then_some(PreferredDxa {
++            span: (first, left),
++            expanded_hint: has_range,
++            checked_padding: used_checked_padding,
++            checked_declared: (checked_main && width_follows_root_style).then_some(total),
++        })
+ }
+ 
+ // A checked padded table requires that non-terminal table marks neither
+ // carry alternate AutoFit nor lose part of the relevant source evidence.
+-pub(crate) fn blocks_padded_dxa(papx: &[u8]) -> bool {
++pub(crate) fn nonrow_dxa_vetoes(papx: &[u8]) -> (bool, bool) {
+     let mut parsed = 0usize;
++    let mut alternate_width = false;
+     for prop in sprm::iter(papx) {
+         parsed += 2 + prop.operand.len();
+         if matches!(prop.op, T_AUTOFIT | 0x6646 | 0x646b) {
+-            return true;
++            return (true, true);
+         }
++        alternate_width |= matches!(prop.op, 0xf614 | 0xf617 | 0xf618);
+     }
+-    !matches!(papx.get(parsed..), Some([] | [0]))
++    let uncertain = !matches!(papx.get(parsed..), Some([] | [0]));
++    (uncertain, uncertain || alternate_width)
+ }
+ 
+ #[cfg(test)]
+@@ -193,7 +213,7 @@
+         ]
+     }
+     let correctly_sized = row();
+-    assert_eq!(preferred_dxa_span(&correctly_sized, false), Some(((-57, 8874), false, false)));
++    assert_eq!(preferred_dxa_span(&correctly_sized, false), Some(PreferredDxa { span: (-57, 8874), expanded_hint: false, checked_padding: false, checked_declared: None }));
+     let range = vec![
+         0x3a, 0x56, 11, 0,
+         0x14, 0xf6, 3, 0x20, 3,
+@@ -201,7 +221,7 @@
+         0x35, 0xd6, 5, 0, 2, 3, 0x90, 1,
+         0x32, 0xd6, 6, 0, 2, 2, 3, 0, 0,
+     ];
+-    assert_eq!(preferred_dxa_span(&range, false), Some(((0, 800), true, false)));
++    assert_eq!(preferred_dxa_span(&range, false), Some(PreferredDxa { span: (0, 800), expanded_hint: true, checked_padding: false, checked_declared: None }));
+     let mut overshoot = range.clone();
+     overshoot[24] = 3;
+     assert_eq!(preferred_dxa_span(&overshoot, false), None);
+@@ -210,7 +230,7 @@
+     assert_eq!(preferred_dxa_span(&overlap, false), None);
+     let mut padded = row();
+     padded.push(0);
+-    assert_eq!(preferred_dxa_span(&padded, false), Some(((-57, 8874), false, false)));
++    assert_eq!(preferred_dxa_span(&padded, false), Some(PreferredDxa { span: (-57, 8874), expanded_hint: false, checked_padding: false, checked_declared: None }));
+     assert!(!row_unset(&padded)); // do not change the existing no-preference guard
+     for (idx, value) in [(6, 2), (7, 0xe4), (20, 2), (21, 2), (22, 0x7c), (28, 0)] {
+         let mut invalid = row();
+@@ -240,12 +260,12 @@
+             let mut padded = row.to_vec();
+             padded.extend([0x32, 0xd6, 6, 0, 2, side, 3, lo, hi]);
+             assert_eq!(preferred_dxa_span(&padded, false), None);
+-            assert_eq!(preferred_dxa_span(&padded, true), Some(((0, 800), false, true)));
++            assert_eq!(preferred_dxa_span(&padded, true), Some(PreferredDxa { span: (0, 800), expanded_hint: false, checked_padding: true, checked_declared: Some(800) }));
+             for af in [0, 1, 2] {
+                 let mut explicit = padded.clone();
+                 explicit.extend([0x15, 0x36, af]);
+                 assert_eq!(preferred_dxa_span(&explicit, true), None);
+-                assert!(blocks_padded_dxa(&[0x15, 0x36, af]));
++                assert_eq!(nonrow_dxa_vetoes(&[0x15, 0x36, af]), (true, true));
+             }
+         }
+     }
+@@ -262,9 +282,38 @@
+         invalid.extend(bad_padding);
+         assert_eq!(preferred_dxa_span(&invalid, true), None, "{bad_padding:?}");
+     }
+-    assert!(!blocks_padded_dxa(&[0]));
+-    assert!(blocks_padded_dxa(&[0x15, 0x36]));
+-    assert!(blocks_padded_dxa(&[0x46, 0x66, 0, 0, 0, 0]));
++    assert_eq!(nonrow_dxa_vetoes(&[0]), (false, false));
++    assert_eq!(nonrow_dxa_vetoes(&[0x15, 0x36]), (true, true));
++    assert_eq!(nonrow_dxa_vetoes(&[0x46, 0x66, 0, 0, 0, 0]), (true, true));
++}
++
++#[test]
++fn checked_native_declared_width_requires_post_style_source_agreement() {
++    let style = [0x3a, 0x56, 11, 0];
++    let width = [0x14, 0xf6, 3, 0x20, 3];
++    let grid = [
++        0x08, 0xd6, 8, 0, 2, 0, 0, 0x90, 1, 0x20, 3,
++        0x35, 0xd6, 5, 0, 1, 3, 0x90, 1,
++        0x35, 0xd6, 5, 1, 2, 3, 0x90, 1,
++    ];
++    let native = [&style[..], &width, &grid].concat();
++    let source = |b: &[u8]| preferred_dxa_span(b, true).and_then(|e| e.checked_declared);
++    assert_eq!(source(&native), Some(800));
++    assert_eq!(preferred_dxa_span(&native, false).unwrap().checked_declared, None);
++    let before_style = [&width[..], &style, &grid].concat();
++    assert!(preferred_dxa_span(&before_style, true).is_some());
++    assert_eq!(source(&before_style), None);
++    assert_eq!(source(&[&style[..], &grid].concat()), None);
++    assert_eq!(source(&[&native[..], &width].concat()), None);
++    for mut_state in [[1, 0, 0], [2, 0x20, 3], [3, 0x21, 3], [3, 0xff, 0xff]] {
++        let mut changed = native.clone();
++        changed[6..9].copy_from_slice(&mut_state);
++        assert_eq!(source(&changed), None);
++    }
++    assert_eq!(nonrow_dxa_vetoes(&width), (false, true));
++    for op in [0x17, 0x18] {
++        assert_eq!(nonrow_dxa_vetoes(&[op, 0xf6, 3, 0, 0]), (false, true));
++    }
+ }
+ 
+ // Each accepted geometry originates in one complete TDefTable. Require two
+--- a/crates/doc-binary/src/table.rs
++++ b/crates/doc-binary/src/table.rs
+@@ -68,8 +68,9 @@
+     grid_edges_complete: bool,
+     /// This row has independently proven source defaults for the isolated DOCX route.
+     pub(crate) native_layout_unset: bool,
+-    pub(crate) native_preferred_dxa: Option<((i16, i16), bool, bool)>,
++    pub(crate) native_preferred_dxa: Option<crate::native_table_layout::PreferredDxa>,
+     pub(crate) native_padded_dxa_blocked: bool,
++    pub(crate) native_declared_dxa_blocked: bool,
+     cell_padding: Vec<[Option<f32>; 4]>,
+     tc_vmerge: Vec<VMerge>,
+     tc_valign: Vec<Option<VAlign>>,
+@@ -506,6 +507,8 @@
+     let mut dxa_has_range = false;
+     let mut dxa_has_checked_padding = false;
+     let mut dxa_padded_blocked = false;
++    let mut dxa_declared = None;
++    let mut dxa_declared_blocked = false;
+ 
+     // A table taking the new lane may only change tblLayout. Do not let
+     // these newly admitted padding records activate #75's expanded-width rule.
+@@ -700,7 +703,8 @@
+     #[allow(clippy::too_many_arguments)]
+     fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, row_grids: &mut Vec<(Vec<f32>, Vec<VMerge>, u64)>,
+                    cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool,
+-                   native_layout_unset: bool, preferred_dxa: Option<(i16, i16)>, has_expanded_width_hint: bool, applied_dxa: &mut bool) {
++                   native_layout_unset: bool, preferred_dxa: Option<(i16, i16)>, has_expanded_width_hint: bool,
++                   checked_declared: Option<u16>, applied_dxa: &mut bool) {
+         if !cells.is_empty() || !cell.is_empty() {
+             flush_cell(cells, cell);
+             // A stray trailing row (no TTP of its own): size its cells from the grid.
+@@ -732,10 +736,13 @@
+             let mut props = props.clone();
+             if (legacy_grid || preferred_grid) && common.is_some() {
+                 *applied_dxa |= preferred_grid && !legacy_grid && !props.fixed && !has_expanded_width_hint;
+-                if preferred_grid && has_expanded_width_hint && props.width.is_none()
+-                    && props.width_pct.is_none() && let Some((left, right)) = preferred_dxa
+-                {
+-                    props.width = Some((i32::from(right) - i32::from(left)) as f32 / 20.0);
++                if preferred_grid && props.width.is_none() && props.width_pct.is_none() {
++                    if let Some(twips) = checked_declared {
++                        props.width = Some(f32::from(twips) / 20.0);
++                    } else if has_expanded_width_hint && let Some((left, right)) = preferred_dxa {
++                        // Existing #75 path; unchanged for non-checked and prior positives.
++                        props.width = Some((i32::from(right) - i32::from(left)) as f32 / 20.0);
++                    }
+                 }
+                 props.fixed = true;
+             }
+@@ -754,7 +761,7 @@
+         let Some(info) = p.row else {
+             if open {
+                 finalize_table_change(&mut props, tbl_rev.take(), old_borders.take(), old_align.take(), old_indent.take());
+-                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, preferred_grid(dxa_span, dxa_consistent, dxa_has_range, dxa_has_checked_padding, dxa_padded_blocked, depth_seen), dxa_has_range, &mut applied_dxa);
++                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, preferred_grid(dxa_span, dxa_consistent, dxa_has_range, dxa_has_checked_padding, dxa_padded_blocked, depth_seen), dxa_has_range, dxa_declared.filter(|_| !dxa_declared_blocked && depth_seen == 1), &mut applied_dxa);
+                 grid.clear();
+                 // Table props are per-table (first row carrying the sprm wins within the
+                 // table): reset the accumulator so one table's borders, align, indent and
+@@ -770,6 +777,8 @@
+                 dxa_has_range = false;
+                 dxa_has_checked_padding = false;
+                 dxa_padded_blocked = false;
++                dxa_declared = None;
++                dxa_declared_blocked = false;
+             }
+             out.push(para_block(p.para));
+             continue;
+@@ -779,6 +788,7 @@
+         }
+         depth_seen = depth_seen.max(info.depth);
+         dxa_padded_blocked |= info.native_padded_dxa_blocked || info.fmt_rev.is_some();
++        dxa_declared_blocked |= info.native_declared_dxa_blocked || info.fmt_rev.is_some();
+         if grid.is_empty() {
+             // Column widths from the table's first `sprmTDefTable`.
+             grid = info.edges.windows(2).take(MAX_COLS).map(|w| (w[1] - w[0]).max(0.0)).collect();
+@@ -849,12 +859,18 @@
+             }
+             if info.ttp {
+                 native_layout_unset &= info.native_layout_unset && info.depth <= 1;
+-                if let Some((span, has_range, checked_padding)) = info.native_preferred_dxa.filter(|_| info.depth <= 1) {
+-                    dxa_has_range |= has_range;
+-                    dxa_has_checked_padding |= checked_padding;
+-                    dxa_consistent &= *dxa_span.get_or_insert(span) == span;
++                if let Some(e) = info.native_preferred_dxa.filter(|_| info.depth <= 1) {
++                    dxa_has_range |= e.expanded_hint;
++                    dxa_has_checked_padding |= e.checked_padding;
++                    dxa_consistent &= *dxa_span.get_or_insert(e.span) == e.span;
++                    if let Some(w) = e.checked_declared {
++                        dxa_declared_blocked |= *dxa_declared.get_or_insert(w) != w;
++                    } else {
++                        dxa_declared_blocked = true;
++                    }
+                 } else {
+                     dxa_consistent = false;
++                    dxa_declared_blocked = true;
+                 }
+                 let row = build_row(std::mem::take(&mut cells), &info);
+                 rows.push(row);
+@@ -866,7 +882,7 @@
+     }
+     if open {
+         finalize_table_change(&mut props, tbl_rev, old_borders, old_align, old_indent);
+-        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, preferred_grid(dxa_span, dxa_consistent, dxa_has_range, dxa_has_checked_padding, dxa_padded_blocked, depth_seen), dxa_has_range, &mut applied_dxa);
++        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, preferred_grid(dxa_span, dxa_consistent, dxa_has_range, dxa_has_checked_padding, dxa_padded_blocked, depth_seen), dxa_has_range, dxa_declared.filter(|_| !dxa_declared_blocked && depth_seen == 1), &mut applied_dxa);
+     }
+     (out, applied_dxa)
+ }
