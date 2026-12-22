@@ -32,7 +32,7 @@ for repo, rev in [(wc, word_sha), (craft, craft_sha)]:
     require(not git(repo, "status", "--porcelain"), f"dirty checkout {repo.name}")
 require(git(craft, "rev-parse", "HEAD^{tree}") == craft_tree, "wrong craft-libs base tree")
 rows = (base / "craft-libs.sha256").read_text(encoding="ascii").splitlines()
-require(len(rows) == 30, "expected 19 base overlays and eleven V3 supplemental patches")
+require(len(rows) == 32, "expected 19 base overlays and thirteen V3 supplemental patches")
 require(rows[23].startswith("2e74f3d37a4867b3f4d84c4926a102774fb7ea1d0cc8738a2dd46a34fbb307d5  "), "V3 checked width overlay missing")
 require(rows[24] == "b818fa9caca640d405b3c730061d2027bc41b45817757e37922e7c72bda5b308  integration/wordcraft-v3/native-autofit-dxa.patch", "V3 AutoFit width overlay missing")
 require(rows[25] == "0c4eb71cd67e463644b2f513e50bfa1f25f4328628aa8989e8246db6ae50a087  integration/wordcraft-v3/read-split-page-break.patch", "V3 DOCX split mark read overlay missing")
@@ -40,6 +40,8 @@ require(rows[26] == "8fe94bd821ed500e76876cb9c449154c94d686bccf64f062ddb002bbe5c
 require(rows[27] == "76d11308a9318b454e08aa5395481257d2180384ec27bd48a52ba7f137b9b1cb  integration/wordcraft-v3/direct-table-indent.patch", "V3 direct table indent overlay missing")
 require(rows[28] == "f56ae93bfb212b7ef4541b16f1018c6e45224b3aa74844e942eefbbe7cf9e48d  integration/wordcraft-v3/native-common-textbox-page-format.patch", "V3 native textbox overflow and section page format overlay missing")
 require(rows[29] == "140a53d9690f8c993d59466de44c6122bc5dde4cf3e3da7eb8e8b0f6867dca51  integration/wordcraft-v3/fast-scroll-canvas.patch", "V3 fast-scroll text press overlay missing")
+require(rows[30] == "b321c69b866957d2e5164e41edeb4bb801519ebeb35144588c40778d09452f14  integration/wordcraft-v3/native-default-tab.patch", "V3 native default tab stop overlay missing")
+require(rows[31] == "37c2cfb740b9742eefe077bf9a9c132824300387fb5fe358c4abc2a2c7abc6cc  integration/wordcraft-v3/native-list-declarations.patch", "V3 list declaration bounds overlay missing")
 seen = set()
 for row in rows:
     require(re.fullmatch(r"[0-9a-f]{64}  [A-Za-z0-9_/.-]+\.patch", row) is not None, "bad hash manifest row")

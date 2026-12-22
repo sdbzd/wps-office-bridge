@@ -1,0 +1,153 @@
+diff --git a/crates/doc-binary/src/list.rs b/crates/doc-binary/src/list.rs
+--- a/crates/doc-binary/src/list.rs
++++ b/crates/doc-binary/src/list.rs
+@@ -76,10 +76,24 @@
+
+ /// Read the lists of a document; empty when the FIB carries none (or they are unreadable).
+ pub(crate) fn parse(table: &[u8], fib: &Fib, fonts: &[String]) -> Numbering {
+-    let defs = match fib.pair(pair::PLF_LST) {
+-        Some((fc, _)) => parse_plf_lst(table, fc),
+-        None => Vec::new(),
+-    };
++    // MS-DOC FibRgFcLcb97: lcbPlfLst == 0 means fcPlfLst is undefined.
++    // In native WPS documents that don't use lists, fc is often zero, pointing
++    // at unrelated data (e.g. a style table) rather than a list count.
++    let Some((fc, lcb)) = fib.pair(pair::PLF_LST) else { return Numbering::default() };
++    let Some(lst) = declared_span(table, fc, lcb) else { return Numbering::default() };
++    let lst_end = (fc as usize) + lst.len();
++    let lfo = fib.pair(pair::PLF_LFO)
++        .and_then(|(fc, lcb)| declared_span(table, fc, lcb).map(|data| (fc as usize, data)));
++    // lcbPlfLst covers only the LSTF header array, not the appended LVLs.
++    // A following, separately declared LFO limits that array; otherwise the
++    // Table stream itself is the upper bound. Never read the LFO as LVLs.
++    if let Some((lfo_start, lfo_data)) = lfo
++        && lfo_start < lst_end && lfo_start + lfo_data.len() > fc as usize
++    {
++        return Numbering::default();
++    }
++    let lvl_end = lfo.map_or(table.len(), |(start, _)| if start >= lst_end { start } else { table.len() });
++    let defs = parse_plf_lst(lst, &table[lst_end..lvl_end]);
+     if defs.is_empty() {
+         return Numbering::default();
+     }
+@@ -92,43 +106,48 @@
+             ..Default::default()
+         });
+     }
+-    if let Some((fc, lcb)) = fib.pair(pair::PLF_LFO)
+-        && lcb > 0
+-    {
+-        parse_plf_lfo(table, fc, &defs, &mut numbering, fonts);
++    if let Some((_, data)) = lfo {
++        parse_plf_lfo(data, 0, &defs, &mut numbering, fonts);
+     }
+     numbering
++}
++
++/// Return a nonempty, fully present FIB table span without integer wraparound.
++fn declared_span(table: &[u8], fc: u32, lcb: u32) -> Option<&[u8]> {
++    if lcb == 0 { return None; }
++    let fc = usize::try_from(fc).ok()?;
++    let end = fc.checked_add(usize::try_from(lcb).ok()?)?;
++    table.get(fc..end)
+ }
+
+ /// `PlfLst`: cLst u16, then cLst × LSTF (28 bytes each); the LVLs follow the whole array,
+ /// one per simple list and nine per multi-level list, in LSTF order. `lcbPlfLst` covers only
+ /// the LSTFs, so the LVLs are read past it, bounded by the stream.
+-fn parse_plf_lst(table: &[u8], fc: u32) -> Vec<ListDef> {
+-    let at = fc as usize;
+-    let Some(c_lst) = table.get(at..at.saturating_add(2)).map(|b| u16::from_le_bytes([b[0], b[1]])) else { return Vec::new() };
++fn parse_plf_lst(header: &[u8], levels: &[u8]) -> Vec<ListDef> {
++    let Some(c_lst) = header.first_chunk::<2>().copied().map(u16::from_le_bytes) else { return Vec::new() };
+     let c_lst = c_lst as usize;
+-    if c_lst == 0 || c_lst > MAX_LISTS {
++    if c_lst == 0 || c_lst > MAX_LISTS || header.len() != 2 + c_lst * 28 {
+         return Vec::new();
+     }
+     let mut defs = Vec::with_capacity(c_lst);
+     // LSTF: lsid i32, tplc, rgistdPara[9], flags byte (bit 0 = fSimpleList), grfhic.
+     let mut counts = Vec::with_capacity(c_lst);
+     for i in 0..c_lst {
+-        let f = at.saturating_add(2).saturating_add(i.saturating_mul(28));
+-        let lsid = table.get(f..f.saturating_add(4)).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(-1);
+-        let simple = table.get(f.saturating_add(26)).copied().unwrap_or(0) & 1 != 0;
++        let f = 2 + i * 28;
++        let lsid = i32::from_le_bytes([header[f], header[f + 1], header[f + 2], header[f + 3]]);
++        let simple = header[f + 26] & 1 != 0;
+         defs.push(ListDef { lsid, levels: Vec::new() });
+         counts.push(if simple { 1 } else { 9 });
+     }
+-    let mut off = at.saturating_add(2).saturating_add(c_lst.saturating_mul(28));
++    let mut off = 0usize;
+     for (def, n) in defs.iter_mut().zip(counts) {
+         for _ in 0..n {
+-            match parse_lvl(table, off) {
++            match parse_lvl(levels, off) {
+                 Some((lvl, len)) => {
+                     def.levels.push(lvl);
+                     off = off.saturating_add(len);
+                 }
+-                None => return defs,
++                None => return Vec::new(),
+             }
+         }
+     }
+@@ -167,7 +186,12 @@
+ fn parse_plf_lfo(table: &[u8], fc: u32, defs: &[ListDef], numbering: &mut Numbering, fonts: &[String]) {
+     let at = fc as usize;
+     let Some(lfo_mac) = table.get(at..at.saturating_add(4)).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) else { return };
+-    let lfo_mac = lfo_mac.min(MAX_LISTS as u32) as usize;
++    let lfo_mac = lfo_mac as usize;
++    // Each LFO contributes a 16-byte header and at least its 4-byte LFOData CP.
++    // A short declaration is invalid; do not fabricate LFO headers.
++    if lfo_mac > MAX_LISTS || table.len().saturating_sub(at) < 4 + lfo_mac * 20 {
++        return;
++    }
+     let mut lsids = Vec::with_capacity(lfo_mac);
+     let mut clfolvls = Vec::with_capacity(lfo_mac);
+     for i in 0..lfo_mac {
+@@ -304,3 +328,43 @@
+         ..Level::default()
+     }
+ }
++
++#[test]
++fn list_declarations_are_bounded_and_zero_means_absent() {
++    use crate::fib::SubDocs;
++    let mut fib = Fib { which_tbl_stm: false, ccp: SubDocs::default(), pairs: vec![0; 150] };
++    let mut table = vec![0u8; 84];
++    // One valid simple list. The first 30 bytes are the declared PlfLst header.
++    table[0..2].copy_from_slice(&1u16.to_le_bytes());
++    table[2..6].copy_from_slice(&123i32.to_le_bytes());
++    table[28] = 1;
++    // One LVL (28-byte fixed header and empty Xst), followed by an LFO.
++    table[30..34].copy_from_slice(&1u32.to_le_bytes());
++    table[60..64].copy_from_slice(&1u32.to_le_bytes());
++    table[64..68].copy_from_slice(&123i32.to_le_bytes());
++    let parse = |fib: &Fib| parse(&table, fib, &[]);
++    let counts = |fib: &Fib| { let n = parse(fib); (n.abstracts.len(), n.nums.len()) };
++    assert_eq!(counts(&fib), (0, 0)); // nonempty bytes at undefined fcPlfLst
++    fib.pairs[pair::PLF_LST * 2 + 1] = 30;
++    fib.pairs[pair::PLF_LFO * 2] = 60;
++    fib.pairs[pair::PLF_LFO * 2 + 1] = 24;
++    assert_eq!(counts(&fib), (1, 1));
++    assert_eq!(parse(&fib).abstracts[0].levels.len(), 1);
++    for (fc, lcb) in [(0, 0), (0, 2), (0, 29), (0, 31), (1, 30), (u32::MAX, 30), (0, u32::MAX)] {
++        let mut invalid = fib.clone();
++        invalid.pairs[pair::PLF_LST * 2] = fc;
++        invalid.pairs[pair::PLF_LST * 2 + 1] = lcb;
++        assert_eq!(counts(&invalid), (0, 0));
++    }
++    // Truncated LFO preserves the valid abstract definition, not a fake instance.
++    let mut invalid = fib.clone();
++    invalid.pairs[pair::PLF_LFO * 2 + 1] = 20;
++    assert_eq!(counts(&invalid), (1, 0));
++    // A following LFO that starts inside the LVL limits the LVL read.
++    invalid.pairs[pair::PLF_LFO * 2] = 59;
++    invalid.pairs[pair::PLF_LFO * 2 + 1] = 24;
++    assert_eq!(counts(&invalid), (0, 0));
++    // A genuinely overlapping PlfLst and PlfLfo is not a valid declaration.
++    invalid.pairs[pair::PLF_LFO * 2] = 20;
++    assert_eq!(counts(&invalid), (0, 0));
++}
