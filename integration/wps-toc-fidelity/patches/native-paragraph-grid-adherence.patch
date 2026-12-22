@@ -1,0 +1,53 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -744,6 +744,6 @@
+                 // Only table marks keep their table context; a plain paragraph would carry
+                 // a `RowInfo` (about 300 bytes) it never uses.
+                 let row = row.is_table().then(|| Box::new(row));
+-                apply_para_sprms(&mut pb.props, papx, ctx.revs);
++                apply_para_sprms(&mut pb.props, papx, ctx.revs, ctx.native_wps_docx_grid_adherence);
+                 if ctx.native_wps_docx_widow {
+                     // Do not inject the current setting into old tracked-property snapshots.
+@@ -1110,8 +1110,25 @@
+ }
+ 
+-/// Apply paragraph sprms from `papx`, including numbering and tracked formatting revisions
+-/// (`sprmPWall` + `sprmPPropRMark`).
+-fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], revs: &rmark::Revisions) {
++// MS-DOC sprmPFUsePgsuSettings (0x2447): direct paragraph vertical-grid adherence.
++/* Accessed only by the native WPS East-Asian export profile until corpus verification. */
++fn native_wps_grid_adherence(bytes: &[u8]) -> Option<bool> {
++    match bytes {
++        [0] => Some(false),
++        [1] => Some(true),
++        _ => None,
++    }
++}
++#[cfg(test)]
++#[test]
++fn native_grid_adherence_preserves_explicit_off_and_on() {
++    for (bytes, expected) in [(&[0][..], Some(false)), (&[1][..], Some(true)), (&[2][..], None), (&[][..], None)] {
++        assert_eq!(native_wps_grid_adherence(bytes), expected);
++    }
++}
++
++/// Apply paragraph sprms from `papx`, including numbering and tracked formatting revisions
++/// (`sprmPWall` + `sprmPPropRMark`).
++fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], revs: &rmark::Revisions, native_wps_grid: bool) {
+     let mut ilvl = 0u8;
+     let mut ilfo = 0i32;
+     let mut old_para: Option<craft_wordmodel::props::ParaProps> = None;
+@@ -1137,7 +1154,12 @@
+                 };
+             }
+             rmark::P_PROP_RMARK | rmark::P_PROP_RMARK_90 => para_rmark.apply(prl.operand),
+-            _ if prl.sgc() == 1 => fmt::apply_para(props, &prl),
++            0x2447 if native_wps_grid => {
++                if let Some(value) = native_wps_grid_adherence(prl.operand) {
++                    props.snap_to_grid = Some(value);
++                }
++            }
++            _ if prl.sgc() == 1 => fmt::apply_para(props, &prl),
+             _ => {}
+         }
+     }

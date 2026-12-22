@@ -1,0 +1,198 @@
+--- a/crates/doc-binary/src/tests.rs
++++ b/crates/doc-binary/src/tests.rs
+@@ -3388,3 +3388,195 @@
+     assert_eq!(tbl.rows[0].cells[0].props.width, Some(90.0));
+     assert_eq!(tbl.rows[0].cells[0].props.fmt_change.as_deref().and_then(|c| c.old.width), Some(72.0));
+ }
++
++
++fn scalar_toc(d: &craft_wordmodel::Document) -> bool {
++    use craft_wordmodel::{Block, InlineObject};
++    fn has(b: &Block) -> bool {
++        if let Some(p)=b.as_para() {
++            return p.objects.iter().any(|o| matches!(o,InlineObject::Field{instr,..} if instr.trim_start().starts_with("TOC ")))
++        }
++        if let Some(t)=b.as_table() {
++            return t.rows.iter().flat_map(|r|&r.cells).flat_map(|c|c.blocks.iter()).any(|b| has(b));
++        }
++        false
++    }
++    d.body.iter().any(|b| has(b))
++}
++
++#[test]
++fn recognized_unterminated_toc_keeps_surrounding_text() {
++    use craft_wordmodel::StoryRef;
++    let text = "before\r\x13TOC \\h\x14list\rkeep_after\r";
++    let d=read(&struct_doc(&structured_spec(text,text.len() as u32))).unwrap();
++    assert!(!scalar_toc(&d));
++    assert!(d.field_ranges(StoryRef::Body).is_empty());
++    let out=d.plain_text(StoryRef::Body);
++    assert!(out.contains("before") && out.contains("list") && out.contains("keep_after"),"{out:?}");
++}
++
++#[test]
++fn complete_unsupported_toc_retains_legacy_scalar_field() {
++    use craft_wordmodel::StoryRef;
++    for text in [
++        "before\r\x13TOC \\h\x14\x13PAGEREF _existing\x144\x15\x15\rkeep_after\r",
++        "before\r\x13TOC \\h\x14\x13HYPERLINK \\l _stale\x14item\x15\x15\rkeep_after\r",
++        "before\r\x13TOC \\h\x14\x13HYPERLINK \\l OrdinaryMark\x14item\x15\x15\rkeep_after\r",
++        "before\r\x13TOC \\h\x14\x13PAGE\x14\x13PAGE\x14\x13PAGE\x141\x15\x15\x15\x15\rkeep_after\r",
++    ] {
++        let count=text.len() as u32;
++        let mut spec=structured_spec(text,count);
++        spec.extra_pairs=vec![(21,sttbf_bkmk(&["_existing","OrdinaryMark"])),
++            (22,plc(&[1,3,count],&[0,0,0,0,1,0,0,0])),(23,plc(&[2,4,count],&[]))];
++        let d=read(&struct_doc(&spec)).unwrap();
++        assert!(d.field_ranges(StoryRef::Body).is_empty(), "{text:?}");
++        assert!(!d.has_unbalanced_field_ranges(), "{text:?}");
++        assert!(scalar_toc(&d), "{text:?}");
++        assert!(d.plain_text(StoryRef::Body).contains("keep_after"), "{text:?}");
++    }
++}
++
++#[test]
++fn overlong_toc_is_not_materialized_as_a_range() {
++    use craft_wordmodel::StoryRef;
++    let text: &'static str=Box::leak(format!("before\r\x13TOC \\h\x14{}\x15\rkeep_after\r","T".repeat(33000)).into_boxed_str());
++    let d=read(&struct_doc(&structured_spec(text,text.len() as u32))).unwrap();
++    assert!(d.field_ranges(StoryRef::Body).is_empty());
++    assert!(scalar_toc(&d));
++    assert!(!d.has_unbalanced_field_ranges());
++    assert!(d.plain_text(StoryRef::Body).contains("keep_after"));
++}
++
++#[test]
++fn toc_checks_closing_paragraph_ownership() {
++    use craft_wordmodel::StoryRef;
++    let text = "\x13TOC \\h\x14body\rclosing\x15\rkeep_after\r";
++    let start = text.find("closing").unwrap() as u32;
++    let out = text.find("keep_after").unwrap() as u32;
++    let mut spec = structured_spec(text,text.len() as u32);
++    let plain = read(&struct_doc(&spec)).unwrap();
++    assert_eq!(plain.field_ranges(StoryRef::Body).len(),1);
++    spec.papx_entries = vec![(0,0,vec![]),(start,0,grpprl(&[(0x2416,&[1])])),(out,0,vec![])];
++    let crossing = read(&struct_doc(&spec)).unwrap();
++    assert!(crossing.body.iter().any(|b| b.as_table().is_some()));
++    assert!(crossing.field_ranges(StoryRef::Body).is_empty());
++    assert!(!crossing.has_unbalanced_field_ranges());
++    assert!(scalar_toc(&crossing));
++    assert!(crossing.plain_text(StoryRef::Body).contains("keep_after"));
++}
++
++#[test]
++fn toc_checks_effective_piece_prm_table_ownership() {
++    use craft_wordmodel::StoryRef;
++    let spec = RichSpec {
++        text:"\x13TOC \\h\x14item\x15\rkeep_after\r",
++        styles:vec![(1,0x0FFF,"Normal",Vec::new(),Vec::new())],
++        fonts:vec!["Times New Roman"], chpx_runs:vec![(0,Vec::new())],
++        papx_entries:vec![(0,0,Vec::new())],
++    };
++    let plain=read(&rich_doc(&spec)).unwrap();
++    assert_eq!(plain.field_ranges(StoryRef::Body).len(),1);
++    let effective=read(&rich_doc_with(&spec,&RichExtra {
++        prm:1,prcs:vec![grpprl(&[(0x2416,&[1])])],..Default::default()
++    })).unwrap();
++    assert!(effective.body.iter().any(|b| b.as_table().is_some()));
++    assert!(effective.field_ranges(StoryRef::Body).is_empty());
++    assert!(!effective.has_unbalanced_field_ranges());
++    assert!(scalar_toc(&effective));
++}
++
++#[test]
++fn indexed_bookmarks_retain_distinct_end_offsets_and_reject_invalid_rows() {
++    use craft_wordmodel::InlineObject;
++    let text="abcde\r";
++    let count=text.len() as u32;
++    let fixtures=[
++        ((1,0),0,vec![("A",true,1),("B",true,2),("B",false,3),("A",false,4)]),
++        ((0,0),0,vec![]),
++        ((2,0),0,vec![("B",true,2),("B",false,3)]),
++        ((1,0),1,vec![]),
++        ((1,0),4,vec![("A",true,1),("B",true,2),("A",false,3),("B",false,4)]),
++    ];
++    for ((i,j),extra,want) in fixtures {
++        let mut spec=structured_spec(text,count);
++        let starts=plc(&[1,2,count], &[i,0,0,0,j,0,0,0]);
++        let ends=plc(&[3,4,count], &[0,0,0,0][..extra]);
++        spec.extra_pairs=vec![(21,sttbf_bkmk(&["A","B"])),(22,starts),(23,ends)];
++        let doc=read(&struct_doc(&spec)).unwrap();
++        let p=para0(&doc);
++        let mut offset=0;
++        let mut actual=vec![];
++        let mut objs=p.objects.iter();
++        for ch in p.text.chars() {
++            if ch=='\u{FFFC}' {
++                match objs.next().unwrap() {
++                    InlineObject::BookmarkStart{name} => actual.push((name.as_str(),true,offset)),
++                    InlineObject::BookmarkEnd{name} => actual.push((name.as_str(),false,offset)),
++                    _ => panic!("unexpected object"),
++                }
++            } else {
++                offset+=1;
++            }
++        }
++        assert_eq!(actual,want);
++    }
++}
++
++#[test]
++fn a_canonical_bookmark_at_story_end_does_not_emit_an_orphan() {
++    use craft_wordmodel::InlineObject;
++    let text = "abcde\r";
++    let end = text.len() as u32;
++    let mut spec = structured_spec(text, end);
++    // A's canonical indexed end is after the terminal paragraph mark, where
++    // the model cannot place it exactly. B's ordinary match must remain.
++    spec.extra_pairs = vec![
++        (21, sttbf_bkmk(&["A", "B"])),
++        (22, plc(&[1, 2, end], &[1, 0, 0, 0, 0, 0, 0, 0])),
++        (23, plc(&[3, end, end], &[])),
++    ];
++    let doc = read(&struct_doc(&spec)).unwrap();
++    let p = para0(&doc);
++    let mut position = 0;
++    let mut objects = p.objects.iter();
++    let mut marks = vec![];
++    for ch in p.text.chars() {
++        if ch == '\u{FFFC}' {
++            match objects.next().unwrap() {
++                InlineObject::BookmarkStart { name } => marks.push((name.as_str(), true, position)),
++                InlineObject::BookmarkEnd { name } => marks.push((name.as_str(), false, position)),
++                _ => panic!("unexpected object"),
++            }
++        } else {
++            position += 1;
++        }
++    }
++    assert_eq!(marks, [("B", true, 2), ("B", false, 3)]);
++    assert_eq!(p.text.replace('\u{FFFC}', ""), "abcde");
++    assert_eq!(doc.body.len(), 1);
++}
++
++
++#[test]
++fn toc_pointing_to_declined_terminal_bookmark_uses_legacy_fallback() {
++    use craft_wordmodel::{InlineObject, StoryRef};
++    let text = "\x13TOC \\h\x14\x13HYPERLINK \\l _terminal\x14item\x15\x15\rheading\r";
++    let end = text.len() as u32;
++    let start = text.find("heading").unwrap() as u32;
++    let mut spec = structured_spec(text, end);
++    spec.extra_pairs = vec![
++        (21, sttbf_bkmk(&["_terminal"])),
++        (22, plc(&[start, end], &[0, 0, 0, 0])),
++        (23, plc(&[end, end], &[])),
++    ];
++    let d = read(&struct_doc(&spec)).unwrap();
++    assert!(scalar_toc(&d));
++    assert!(d.field_ranges(StoryRef::Body).is_empty());
++    assert!(!d.has_unbalanced_field_ranges());
++    for para in d.body.iter().filter_map(|b| b.as_para()) {
++        assert!(!para.runs.iter().any(|r| r.props.link.as_deref() == Some("#_terminal")));
++        assert!(!para.objects.iter().any(|o| matches!(o,
++            InlineObject::BookmarkStart { name } | InlineObject::BookmarkEnd { name } if name == "_terminal")));
++    }
++    assert!(d.plain_text(StoryRef::Body).contains("heading"));
++}

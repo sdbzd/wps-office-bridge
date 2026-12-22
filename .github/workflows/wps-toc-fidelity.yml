@@ -1,0 +1,130 @@
+name: WordCraft native WPS contents (tests only)
+
+on:
+  pull_request:
+    paths:
+      - 'integration/wps-toc-fidelity/**'
+      - 'integration/wps-table-fidelity/**'
+      - 'scripts/prepare_writer_samples.py'
+      - 'tests/native_wps_samples.tsv'
+      - '.github/workflows/wps-toc-fidelity.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-toc-regression:
+    name: Windows native WPS (${{ matrix.mode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [standalone, joint, joint-pagination, joint-linked-docx, joint-native-spacing, joint-native-widow, joint-native-table-layout, joint-native-split-page-break]
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+      - name: Test the pinned native DOP spacing candidate
+        if: matrix.mode == 'joint-native-spacing'
+        run: python integration/wps-toc-fidelity/run.py --joint --wps-docx-linked-toc --wps-docx-spacing-artifacts native-spacing-review
+      - name: Keep the verified matching-source spacing pair for real WPS
+        if: matrix.mode == 'joint-native-spacing'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wps-native-dop-spacing-review
+          path: native-spacing-review/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Test source-native widow controls
+        if: matrix.mode == 'joint-native-widow'
+        run: python integration/wps-toc-fidelity/run.py --joint --wps-docx-linked-toc --wps-docx-spacing-artifacts native-spacing-review --wps-docx-widow-artifacts native-widow-review
+      - name: Keep the verified widow pair for Windows WPS
+        if: matrix.mode == 'joint-native-widow'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wps-native-widow-review
+          path: native-widow-review/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Test isolated source-backed native table layout
+        if: matrix.mode == 'joint-native-table-layout'
+        run: python integration/wps-toc-fidelity/run.py --joint --wps-docx-linked-toc --wps-docx-spacing-artifacts native-spacing-review --wps-docx-widow-artifacts native-widow-review --wps-docx-table-layout-artifacts native-table-layout-review
+      - name: Keep the verified table layout pair for real WPS
+        if: matrix.mode == 'joint-native-table-layout'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wps-native-table-layout-review
+          path: native-table-layout-review/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Test isolated source-backed split page break
+        if: matrix.mode == 'joint-native-split-page-break'
+        run: python integration/wps-toc-fidelity/run.py --joint --wps-docx-linked-toc --wps-docx-spacing-artifacts native-spacing-review --wps-docx-widow-artifacts native-widow-review --wps-docx-table-layout-artifacts native-table-layout-review --wps-docx-split-page-break-artifacts native-split-page-break-review
+      - name: Keep the verified split-page-break pair for real WPS
+        if: matrix.mode == 'joint-native-split-page-break'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wps-native-split-page-break-review
+          path: native-split-page-break-review/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Test the pinned native TOC candidate
+        if: matrix.mode != 'joint-native-spacing' && matrix.mode != 'joint-native-widow' && matrix.mode != 'joint-native-table-layout' && matrix.mode != 'joint-native-split-page-break'
+        run: python integration/wps-toc-fidelity/run.py ${{ matrix.mode == 'joint-pagination' && '--joint --page-break-off' || (matrix.mode == 'joint-linked-docx' && '--joint --wps-docx-linked-toc --linked-docx-artifacts native-docx-review' || (matrix.mode == 'joint' && '--joint' || '')) }}
+      - name: Keep the verified comparison pair for real WPS
+        if: matrix.mode == 'joint-linked-docx'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wps-native-toc-docx-review
+          path: native-docx-review/
+          if-no-files-found: error
+          retention-days: 7
+
+  native-corpus-pairs:
+    name: Windows native WPS (independent corpus pairs)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+      - name: Validate isolated conversions outside the NDRC positive fixture
+        env:
+          WPSIO_WINDOWS_DXA_PREVIEW: "1"
+        run: python integration/wps-toc-fidelity/run.py --joint --wps-docx-native-corpus-artifacts native-corpus-review
+      - name: Keep only the verified DOCX pairs for WPS visual testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: wps-native-corpus-docx-review
+          path: native-corpus-review/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep isolated Windows native WPS to DOCX converter preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: wpsio-native-wps-docx-windows-x64-preview
+          path: wpsio-native-wps-docx-windows-x64-preview/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep public tracking diagnostic pair if validation fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tracking-diagnostic-not-accepted
+          path: tracking-diagnostic/
+          if-no-files-found: ignore
+          retention-days: 3

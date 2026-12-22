@@ -1,0 +1,101 @@
+import argparse, hashlib, os, pathlib, re, subprocess
+
+p = argparse.ArgumentParser()
+p.add_argument("bridge", type=pathlib.Path)
+p.add_argument("wordcraft", type=pathlib.Path)
+p.add_argument("craft", type=pathlib.Path)
+args = p.parse_args()
+bridge, wc, craft = [x.resolve() for x in (args.bridge, args.wordcraft, args.craft)]
+base = bridge / "integration/wordcraft-v3"
+word_sha = "2082c6265a5bad3c2cf3db4d6f3678a48c75c9a5"
+craft_sha = "823197fcff9ec689f6e09abca9d6976f64f06f84"
+craft_tree = "9b1a3e203f7e0acc67338901f9186f1b33c38258"
+ui_sha = "bd1c4c7073c3f59d3c02f5608dca387fb2d8ae98eb2bcba97838bf53e067291a"
+
+def git(repo, *args, env=None, data=None):
+    return subprocess.check_output(["git", "-C", str(repo), *args], input=data, env=env).decode().strip()
+
+def require(ok, msg):
+    if not ok:
+        raise SystemExit(msg)
+
+def patch(repo, rel, digest):
+    path = (bridge / rel).resolve()
+    require(path.is_relative_to(bridge) and path.is_file(), f"bad patch path {rel}")
+    data = path.read_bytes().replace(b"\r\n", b"\n")
+    require(hashlib.sha256(data).hexdigest() == digest, f"hash mismatch {rel}")
+    git(repo, "apply", "--check", "-", data=data)
+    git(repo, "apply", "--index", "-", data=data)
+
+for repo, rev in [(wc, word_sha), (craft, craft_sha)]:
+    require(git(repo, "rev-parse", "HEAD") == rev, f"unexpected checkout {repo.name}")
+    require(not git(repo, "status", "--porcelain"), f"dirty checkout {repo.name}")
+require(git(craft, "rev-parse", "HEAD^{tree}") == craft_tree, "wrong craft-libs base tree")
+rows = (base / "craft-libs.sha256").read_text(encoding="ascii").splitlines()
+require(len(rows) == 28, "expected 19 base overlays and nine V3 supplemental patches")
+require(rows[23].startswith("2e74f3d37a4867b3f4d84c4926a102774fb7ea1d0cc8738a2dd46a34fbb307d5  "), "V3 checked width overlay missing")
+require(rows[24] == "b818fa9caca640d405b3c730061d2027bc41b45817757e37922e7c72bda5b308  integration/wordcraft-v3/native-autofit-dxa.patch", "V3 AutoFit width overlay missing")
+require(rows[25] == "0c4eb71cd67e463644b2f513e50bfa1f25f4328628aa8989e8246db6ae50a087  integration/wordcraft-v3/read-split-page-break.patch", "V3 DOCX split mark read overlay missing")
+require(rows[26] == "8fe94bd821ed500e76876cb9c449154c94d686bccf64f062ddb002bbe5cff181  integration/wordcraft-v3/read-character-spacing-control.patch", "V3 DOCX character spacing read overlay missing")
+require(rows[27] == "76d11308a9318b454e08aa5395481257d2180384ec27bd48a52ba7f137b9b1cb  integration/wordcraft-v3/direct-table-indent.patch", "V3 direct table indent overlay missing")
+seen = set()
+for row in rows:
+    require(re.fullmatch(r"[0-9a-f]{64}  [A-Za-z0-9_/.-]+\.patch", row) is not None, "bad hash manifest row")
+    digest, rel = row.split("  ")
+    require(rel not in seen, f"duplicate overlay {rel}")
+    seen.add(rel)
+    patch(craft, rel, digest)
+git(craft, "diff", "--cached", "--check")
+tree = git(craft, "write-tree")
+env = dict(os.environ, GIT_AUTHOR_NAME="WPSIO CI", GIT_AUTHOR_EMAIL="ci@example.invalid",
+           GIT_COMMITTER_NAME="WPSIO CI", GIT_COMMITTER_EMAIL="ci@example.invalid",
+           GIT_AUTHOR_DATE="2026-12-16T00:00:00Z", GIT_COMMITTER_DATE="2026-12-16T00:00:00Z")
+candidate = git(craft, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", craft_sha, "-m", "WPSIO checked V3 overlays", env=env)
+git(craft, "update-ref", "refs/heads/wpsio-v3-ci", candidate)
+patch(wc, "release/windows-rc1/wordcraft/0001-native-wps-import-2082c626.patch", ui_sha)
+patch(wc, "integration/wordcraft-v3/native-split-settings.patch", "59c80f412c2a045f05af686957c678ea9f6592ab6ea9de213e1312ed274d7373")
+patch(wc, "integration/wordcraft-v3/preserve-native-trailing-underline.patch", "a0d59f05e4c1f049a7193ed3952beb1d860dc09d19a948b3156f2e0694bae503")
+patch(wc, "integration/wordcraft-v3/preserve-table-style-indent.patch", "2d2d3a3ce5cbfc53cdafade6911167377b5f7686d8a259b4c895684fdd4c8d97")
+patch(wc, "integration/wordcraft-v3/layout-table-style-indent.patch", "95ae65ba8f72eb770d4102daffbe0386c79600ef1647a2776ae05161bf3c8d10")
+patch(wc, "integration/wordcraft-v3/compression.patch", "f1d3c2d906a6e01d2c7c112f2f3f225fd889e407832e60feb0289a4e16b5d403")
+patch(wc, "integration/wordcraft-v3/leading-break.patch", "2a503fa90e35d125ec89f67d426298022078b39ae37f047252399bf04528064e")
+old = b"https://github.com/storytold/craft-libs"
+url = craft.as_uri().encode("ascii")
+for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 105)]:
+    path = wc / fname
+    lines = path.read_bytes().splitlines(keepends=True)
+    hits = [line for line in lines if old in line and craft_sha.encode() in line]
+    require(len(hits) == expected, f"unexpected pinned source count in {fname}: {len(hits)}")
+    path.write_bytes(b"".join(line.replace(old, url).replace(craft_sha.encode(), candidate.encode())
+        if line in hits else line for line in lines))
+git(wc, "diff", "--check")
+print(f"wordcraft={word_sha}\ncraft-libs-base={craft_sha}\ncraft-libs-tree={tree}\ncraft-libs-candidate={candidate}")
+print("combined-lock-sha256=" + hashlib.sha256((wc / "Cargo.lock").read_bytes()).hexdigest())
+
+# Cargo can canonicalize Git source IDs and resolve edges differently after a
+# runner-local source substitution. Seed it with the pinned lock and allow
+# only representation changes of the exact craft-libs source, never upgrades.
+import tomllib
+lock = wc / "Cargo.lock"
+def identities():
+    doc = tomllib.loads(lock.read_text(encoding="utf-8"))
+    ids = set()
+    for row in doc["package"]:
+        source = row.get("source", "")
+        if source.startswith("git+" + craft.as_uri() + "?"):
+            require(source == f"git+{craft.as_uri()}?rev={candidate}#{candidate}",
+                    "unexpected runner-local craft-libs revision")
+            source = "craft-libs-pinned"
+        elif source == f"git+{old.decode()}?rev={craft_sha}#{craft_sha}":
+            source = "craft-libs-pinned"
+        ids.add((row["name"], row["version"], source, row.get("checksum", "")))
+    return ids
+
+before = identities()
+subprocess.run(["cargo", "metadata", "--format-version", "1"], cwd=wc,
+               stdout=subprocess.DEVNULL, check=True)
+after = identities()
+added, removed = after - before, before - after
+require(not added and not removed,
+        f"pinned package identities changed: added={sorted(added)!r}; removed={sorted(removed)!r}")
+print("normalized-lock-sha256=" + hashlib.sha256(lock.read_bytes()).hexdigest())

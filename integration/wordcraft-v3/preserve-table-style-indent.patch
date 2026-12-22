@@ -1,0 +1,116 @@
+diff --git a/crates/doc/src/styles.rs b/crates/doc/src/styles.rs
+--- a/crates/doc/src/styles.rs
++++ b/crates/doc/src/styles.rs
+@@ -79,6 +79,9 @@
+     pub fill: Option<Rgb>,
+     /// Cell margins, points: [top, left, bottom, right] (`w:tblCellMar`).
+     pub cell_margins: Option<[f32; 4]>,
++    /// Authored left table indent in points; absent inherits, while zero overrides.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub indent: Option<f32>,
+     pub header_fill: Option<Rgb>,
+     pub header_chr: CharProps,
+     /// Cell borders of the header row (`firstRow` region's `w:tcBorders`): `between` is the
+@@ -336,6 +339,7 @@
+         self.band_chr.overlay(&patch.band_chr);
+         self.fill = patch.fill.or(self.fill);
+         self.cell_margins = patch.cell_margins.or(self.cell_margins);
++        self.indent = patch.indent.or(self.indent);
+         self.header_fill = patch.header_fill.or(self.header_fill);
+         self.header_chr.overlay(&patch.header_chr);
+         self.band_fill = patch.band_fill.or(self.band_fill);
+diff --git a/crates/docx/src/model_bridge.rs b/crates/docx/src/model_bridge.rs
+--- a/crates/docx/src/model_bridge.rs
++++ b/crates/docx/src/model_bridge.rs
+@@ -650,6 +650,91 @@
+         }
+     }
+
++    #[test]
++    fn preserves_table_style_indent_inheritance_and_explicit_zero_in_docx() {
++        use craft_zip::{Compression, Writer};
++
++        const WML: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
++        const TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#;
++        const ROOT_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
++        const DOC_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
++        let styles = format!(r#"<w:styles xmlns:w="{WML}">
++<w:style w:type="table" w:styleId="IndentBase" w:customStyle="1"><w:name w:val="Indent Base"/><w:tblPr><w:tblInd w:w="720" w:type="dxa"/></w:tblPr></w:style>
++<w:style w:type="table" w:styleId="IndentInherit" w:customStyle="1"><w:name w:val="Indent Inherit"/><w:basedOn w:val="IndentBase"/></w:style>
++<w:style w:type="table" w:styleId="IndentZero" w:customStyle="1"><w:name w:val="Indent Zero"/><w:basedOn w:val="IndentBase"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/></w:tblPr></w:style></w:styles>"#);
++        // Direct indents must remain distinct from the resolved style, including an authored zero.
++        let cases = [
++            ("IndentBase", "", None, "parent"),
++            ("IndentInherit", "", None, "inherited"),
++            ("IndentZero", "", None, "style-zero"),
++            ("IndentInherit", r#"<w:tblInd w:type="dxa"/>"#, Some(0.0), "default-width"),
++            ("IndentInherit", r#"<w:tblInd w:w="0" w:type="dxa"/>"#, Some(0.0), "direct-zero"),
++            ("IndentInherit", "<w:tblInd/>", Some(0.0), "default-type"),
++        ];
++        let body: String = cases.iter().map(|(style, direct, _, label)| format!(
++            r#"<w:tbl><w:tblPr><w:tblStyle w:val="{style}"/><w:tblW w:w="1440" w:type="dxa"/>{direct}</w:tblPr>
++<w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>{label}</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#
++        )).collect();
++        let document = format!(r#"<w:document xmlns:w="{WML}"><w:body>{body}<w:sectPr/></w:body></w:document>"#);
++        let mut zip = Writer::new();
++        for (name, xml) in [
++            ("[Content_Types].xml", TYPES),
++            ("_rels/.rels", ROOT_RELS),
++            ("word/_rels/document.xml.rels", DOC_RELS),
++            ("word/document.xml", document.as_str()),
++            ("word/styles.xml", styles.as_str()),
++        ] {
++            zip.add(name, xml.as_bytes(), Compression::Stored).expect("fixture part");
++        }
++        let mut bytes = zip.finish().expect("fixture OPC");
++        for pass in 0..=2 {
++            let doc = crate::read(&bytes).expect("fresh DOCX read");
++            for (id, own, resolved) in [
++                ("IndentBase", Some(36.0), Some(36.0)),
++                ("IndentInherit", None, Some(36.0)),
++                ("IndentZero", Some(0.0), Some(0.0)),
++            ] {
++                let style = doc.styles.get(id).expect("authored style");
++                assert_eq!(style.based_on.as_deref(), (id != "IndentBase").then_some("IndentBase"));
++                assert_eq!(style.table.as_ref().and_then(|p| p.indent), own, "{id} pass {pass}");
++                assert_eq!(doc.styles.table_style(id).expect("resolved style").parts.indent, resolved, "{id} pass {pass}");
++            }
++            let tables: Vec<_> = doc.body.iter().filter_map(|b| b.as_table()).collect();
++            assert_eq!(tables.len(), cases.len());
++            for (table, (style, _, indent, label)) in tables.iter().zip(cases) {
++                assert_eq!(table.props.style.as_deref(), Some(style));
++                assert_eq!(table.props.indent, indent, "{label} pass {pass}");
++                assert_eq!((table.props.width, table.props.width_pct), (Some(72.0), None));
++                assert_eq!(table.rows.len(), 1);
++                assert_eq!(table.rows[0].cells.len(), 1);
++                assert_eq!(table.rows[0].cells[0].blocks[0].as_para().expect("cell").text, label);
++            }
++            if pass == 2 {
++                break;
++            }
++            bytes = crate::write(&doc).expect("save DOCX");
++            // Check the saved parts directly: a grid column is not a table width.
++            let mut zip = craft_zip::Archive::open(&bytes, craft_zip::Limits { max_entries: 128, max_total_bytes: 4 << 20 }).unwrap();
++            let mut xml = |part| craft_xml::parse(&zip.read(part, 1 << 20).unwrap().unwrap()).unwrap();
++            let saved = xml("word/document.xml");
++            let mut output = saved.child("w:body").unwrap().children("w:tbl");
++            for (_, _, indent, label) in cases {
++                let props = output.next().unwrap().child("w:tblPr").unwrap();
++                let width = props.child("w:tblW").expect("authored width");
++                assert_eq!((width.attr("w:type"), width.attr("w:w")), (Some("dxa"), Some("1440")), "{label}");
++                let direct: Vec<_> = props.children("w:tblInd").map(|i| (i.attr("w:type"), i.attr("w:w"))).collect();
++                assert_eq!(direct, indent.map(|_| (Some("dxa"), Some("0"))).as_slice(), "{label}");
++            }
++            assert!(output.next().is_none());
++            let saved = xml("word/styles.xml");
++            for (id, want) in [("IndentBase", Some("720")), ("IndentInherit", None), ("IndentZero", Some("0"))] {
++                let style = saved.children("w:style").find(|s| s.attr("w:styleId") == Some(id)).expect("saved style");
++                let ind = style.child("w:tblPr").and_then(|p| p.child("w:tblInd"));
++                assert_eq!(ind.map(|i| (i.attr("w:type"), i.attr("w:w"))), want.map(|v| (Some("dxa"), Some(v))));
++            }
++        }
++    }
++
+     fn doc_with(objects: Vec<craft_wordmodel::para::InlineObject>) -> craft_wordmodel::Document {
+         let mut source = craft_wordmodel::Document::new();
+         let mut para = craft_wordmodel::para::Paragraph::new();

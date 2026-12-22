@@ -1,0 +1,194 @@
+diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -1292,8 +1292,8 @@
+                 // Paragraph mark: its PAPX covers the FC range of the paragraph it ends, so
+                 // querying at the mark's own FC finds that paragraph's properties.
+                 let fc_mark = ctx.pieces.fc_of_cp(cp);
+-                let (istd, papx) = ctx.papx_bins.papx(ctx.word, fc_mark.unwrap_or(0));
+-                let papx = paragraph_papx_with_budget(papx, ctx.data, ctx.work);
++                let (istd, raw_papx) = ctx.papx_bins.papx(ctx.word, fc_mark.unwrap_or(0));
++                let papx = paragraph_papx_with_budget(raw_papx, ctx.data, ctx.work);
+                 let papx = overlay_paragraph(papx, ctx.pieces.piece_prm(cp), ctx.work);
+                 let papx = papx.as_ref();
+                 if let Some(st) = ctx.raw_styles.get(istd as usize).filter(|s| !s.name.is_empty()) {
+@@ -1303,9 +1303,14 @@
+                 if ctx.native_wps_docx_table_layout && row.ttp && matches!(ctx.pieces.piece_prm(cp), PrmRef::None) {
+                     row.native_layout_unset = native_table_layout::row_unset(papx);
+                     if ctx.native_wps_docx_preferred_dxa {
+-                        row.native_preferred_dxa = native_table_layout::preferred_dxa_span(
+-                            papx, ctx.native_wps_docx_padded_dxa && fc_mark.is_some(),
+-                        );
++                        let checked_main = ctx.native_wps_docx_padded_dxa && fc_mark.is_some();
++                        row.native_preferred_dxa = native_table_layout::preferred_dxa_span(papx, checked_main);
++                        if checked_main && row.native_preferred_dxa.is_none() && row.in_table
++                            && row.depth == 1 && c == '\u{7}'
++                            && !raw_papx.starts_with(&[0x46, 0x66])
++                        {
++                            row.native_autofit_dxa = native_table_layout::autofit_dxa_width(papx);
++                        }
+                     }
+                 }
+                 if ctx.native_wps_docx_preferred_dxa && ctx.native_wps_docx_padded_dxa
+diff --git a/crates/doc-binary/src/native_table_layout.rs b/crates/doc-binary/src/native_table_layout.rs
+--- a/crates/doc-binary/src/native_table_layout.rs
++++ b/crates/doc-binary/src/native_table_layout.rs
+@@ -87,7 +87,7 @@
+
+ // Separate opt-in for a narrower WPS width-hint pattern. The caller
+ // still verifies native origin, root Normal Table style, and absence of a
+-// piece override. Each cell hint must corroborate the raw TDefTable edge,
++// piece override. For fixed layout each hint must corroborate its TDefTable edge,
+ // not just the total width. One trailing zero is PAPX word alignment.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub(crate) struct PreferredDxa {
+@@ -99,7 +99,28 @@
+ }
+
+ pub(crate) fn preferred_dxa_span(papx: &[u8], checked_main: bool) -> Option<PreferredDxa> {
++    dxa_span(papx, WidthRule::Fixed { checked_main })
++}
++
++// An explicit AutoFit row may carry independent cell preferences. Only its
++// own post-style DXA declaration can supply tblW. Never promote this to fixed.
++pub(crate) fn autofit_dxa_width(papx: &[u8]) -> Option<u16> {
++    dxa_span(papx, WidthRule::AutoFit)?.checked_declared
++}
++
++enum WidthRule {
++    Fixed { checked_main: bool },
++    AutoFit,
++}
++
++fn dxa_span(papx: &[u8], rule: WidthRule) -> Option<PreferredDxa> {
+     const CELL_CAP: usize = 63;
++    let (checked_main, autofit) = match rule {
++        WidthRule::Fixed { checked_main } => (checked_main, false),
++        WidthRule::AutoFit => (true, true),
++    };
++    let mut explicit_on = false;
++    let mut zero_after = false;
+     let mut parsed = 0usize;
+     let mut style = false;
+     let mut total: Option<u16> = None;
+@@ -113,8 +134,11 @@
+     for prop in sprm::iter(papx) {
+         let b = prop.operand;
+         parsed += 2 + b.len();
++        if autofit && !style && prop.sgc() == 5 && prop.op != T_STYLE { return None; }
+         match prop.op {
+             T_STYLE if !style && b == [11, 0] => style = true,
++            T_AUTOFIT if autofit && !explicit_on && b == [1] => explicit_on = true,
++            0xf618 if autofit && !zero_after && b == [3, 0, 0] => zero_after = true,
+             T_DEF if def.is_none() => def = Some(b),
+             0xf614 if total.is_none() && b.len() == 3 && b[0] == 3 => {
+                 total = Some(u16_at(b, 1)?);
+@@ -131,7 +155,7 @@
+             }
+             // Direct single-side DXA padding is already serialized separately.
+             // Its exact value must not become a table-width override.
+-            0xd632 => {
++            0xd632 if !autofit => {
+                 let [6, first, limit, side, 3, lo, hi] = *b else { return None; };
+                 let twips = i16::from_le_bytes([lo, hi]);
+                 let legacy = matches!(side, 2 | 8) && twips == 0;
+@@ -156,8 +180,10 @@
+         }
+     }
+     if !style || !matches!(papx.get(parsed..)?, [] | [0]) { return None; }
++    if autofit && !(explicit_on && width_follows_root_style) { return None; }
+     let def = def?;
+     let count = usize::from(*def.get(2)?);
++    if autofit && (count < 2 || def.len() != 5 + 22 * count) { return None; }
+     if count == 0 || count > CELL_CAP || padding_limit > count || extension.is_some_and(|n| n != count)
+         || hints[count..].iter().any(Option::is_some)
+     {
+@@ -170,7 +196,10 @@
+     for (i, hint) in hints[..count].iter().enumerate() {
+         let at = 5 + 2 * i;
+         let right = i16::from_le_bytes(def.get(at..at + 2)?.try_into().ok()?);
+-        if right <= left || i32::from(right) - i32::from(left) != i32::from((*hint)?) {
++        let width = (*hint)?;
++        if right <= left || (autofit && !(1..=31_680).contains(&width))
++            || (!autofit && i32::from(right) - i32::from(left) != i32::from(width))
++        {
+             return None;
+         }
+         left = right;
+diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
+--- a/crates/doc-binary/src/table.rs
++++ b/crates/doc-binary/src/table.rs
+@@ -71,6 +71,7 @@
+     pub(crate) native_preferred_dxa: Option<crate::native_table_layout::PreferredDxa>,
+     pub(crate) native_padded_dxa_blocked: bool,
+     pub(crate) native_declared_dxa_blocked: bool,
++    pub(crate) native_autofit_dxa: Option<u16>,
+     cell_padding: Vec<[Option<f32>; 4]>,
+     tc_vmerge: Vec<VMerge>,
+     tc_valign: Vec<Option<VAlign>>,
+@@ -507,6 +508,8 @@
+     let mut dxa_has_range = false;
+     let mut dxa_has_checked_padding = false;
+     let mut dxa_padded_blocked = false;
++    #[derive(Clone, Copy, PartialEq)]
++    enum DeclaredWidth { Fixed(u16), AutoFit(u16) }
+     let mut dxa_declared = None;
+     let mut dxa_declared_blocked = false;
+
+@@ -704,7 +707,7 @@
+     fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, row_grids: &mut Vec<(Vec<f32>, Vec<VMerge>, u64)>,
+                    cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool,
+                    native_layout_unset: bool, preferred_dxa: Option<(i16, i16)>, has_expanded_width_hint: bool,
+-                   checked_declared: Option<u16>, applied_dxa: &mut bool) {
++                   checked_declared: Option<DeclaredWidth>, applied_dxa: &mut bool) {
+         if !cells.is_empty() || !cell.is_empty() {
+             flush_cell(cells, cell);
+             // A stray trailing row (no TTP of its own): size its cells from the grid.
+@@ -737,7 +740,7 @@
+             if (legacy_grid || preferred_grid) && common.is_some() {
+                 *applied_dxa |= preferred_grid && !legacy_grid && !props.fixed && !has_expanded_width_hint;
+                 if preferred_grid && props.width.is_none() && props.width_pct.is_none() {
+-                    if let Some(twips) = checked_declared {
++                    if let Some(DeclaredWidth::Fixed(twips)) = checked_declared {
+                         props.width = Some(f32::from(twips) / 20.0);
+                     } else if has_expanded_width_hint && let Some((left, right)) = preferred_dxa {
+                         // Existing #75 path; unchanged for non-checked and prior positives.
+@@ -745,6 +748,13 @@
+                     }
+                 }
+                 props.fixed = true;
++            } else if let Some(DeclaredWidth::AutoFit(twips)) = checked_declared
++                && !props.fixed && props.width.is_none() && props.width_pct.is_none()
++                && complete_rows && common.is_some()
++                && crate::native_table_layout::constant_grid(row_grids.iter().map(|(e, _, _)| e.as_slice()))
++            {
++                // No grid, cell, layout or document balance changes on this path.
++                props.width = Some(f32::from(twips) / 20.0);
+             }
+             out.push(Arc::new(Block::Table(Table {
+                 props,
+@@ -859,17 +869,18 @@
+             }
+             if info.ttp {
+                 native_layout_unset &= info.native_layout_unset && info.depth <= 1;
+-                if let Some(e) = info.native_preferred_dxa.filter(|_| info.depth <= 1) {
++                let declared = if let Some(e) = info.native_preferred_dxa.filter(|_| info.depth <= 1) {
+                     dxa_has_range |= e.expanded_hint;
+                     dxa_has_checked_padding |= e.checked_padding;
+                     dxa_consistent &= *dxa_span.get_or_insert(e.span) == e.span;
+-                    if let Some(w) = e.checked_declared {
+-                        dxa_declared_blocked |= *dxa_declared.get_or_insert(w) != w;
+-                    } else {
+-                        dxa_declared_blocked = true;
+-                    }
++                    e.checked_declared.map(DeclaredWidth::Fixed)
+                 } else {
+                     dxa_consistent = false;
++                    info.native_autofit_dxa.map(DeclaredWidth::AutoFit)
++                };
++                if let Some(w) = declared {
++                    dxa_declared_blocked |= *dxa_declared.get_or_insert(w) != w;
++                } else {
+                     dxa_declared_blocked = true;
+                 }
+                 let row = build_row(std::mem::take(&mut cells), &info);

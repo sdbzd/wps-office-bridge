@@ -1,0 +1,351 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -294,7 +294,7 @@
+ }
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+-enum NativeTypography { Disabled, Full, TrackingOnly, TrackingAndHeaderInsets, TrackingHeaderInsetsAndPage }
++enum NativeTypography { Disabled, Full, TrackingOnly, TrackingAndHeaderInsets, TrackingHeaderInsetsAndPage, TrackingHeaderPageAndDxaBalance }
+ 
+ /// Test-only native export: preserve directly formatted PAGE results in header text boxes.
+ #[doc(hidden)]
+@@ -302,6 +302,12 @@
+     read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::TrackingHeaderInsetsAndPage)
+ }
+ 
++/// Isolated native WPS output for corroborated absolute-width tables and DOP balancing.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_dxa_balance(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::TrackingHeaderPageAndDxaBalance)
++}
++
+ #[allow(clippy::too_many_arguments)]
+ fn read_limited_with_docx_toc(
+     bytes: &[u8], password: Option<&str>, max_paragraphs: usize, native_wps_docx_toc: bool, native_wps_docx_spacing: bool,
+@@ -396,9 +402,12 @@
+         && comp.has_stream("WpsCustomData") && comp.has_stream(named);
+     let native_layout = native_typography_source && native_typography == NativeTypography::Full;
+     let native_tracking = native_typography_source;
++    let balance_mode = native_typography_source && native_typography == NativeTypography::TrackingHeaderPageAndDxaBalance;
++    let source_balance = (native_layout || balance_mode)
++        .then(|| native_dop_balance_single_double(&table, fib.pair(fib::pair::DOP), fib.dop_version(&word)))
++        .flatten();
+     if native_layout {
+-        doc.settings.balance_single_double_width =
+-            native_dop_balance_single_double(&table, fib.pair(fib::pair::DOP), fib.dop_version(&word));
++        doc.settings.balance_single_double_width = source_balance;
+     }
+     let sects = sections::parse(&word, &table, &fib, &revs, native_layout);
+     let stories = sections::header_stories(&table, &fib);
+@@ -435,6 +444,7 @@
+         native_wps_docx_toc: false,
+         native_wps_docx_widow,
+         native_wps_docx_table_layout,
++        native_wps_docx_preferred_dxa: false,
+         native_wps_docx_tracking: native_tracking,
+         native_header_page: false,
+         native_wps_docx_grid_adherence: native_layout,
+@@ -469,13 +479,13 @@
+                     });
+             let story_ctx = WalkCtx {
+                 native_header_page: native_tracking && header_text_shape.is_some()
+-                    && native_typography == NativeTypography::TrackingHeaderInsetsAndPage,
++                    && matches!(native_typography, NativeTypography::TrackingHeaderInsetsAndPage | NativeTypography::TrackingHeaderPageAndDxaBalance),
+                 ..ctx
+             };
+             let blocks = story_blocks(&story_ctx, a, b, &mut pics, max_paragraphs)?;
+             let id = doc.add_part(PartKind::TextBox, blocks);
+             if native_tracking && matches!(native_typography,
+-                NativeTypography::TrackingAndHeaderInsets | NativeTypography::TrackingHeaderInsetsAndPage)
++                NativeTypography::TrackingAndHeaderInsets | NativeTypography::TrackingHeaderInsetsAndPage | NativeTypography::TrackingHeaderPageAndDxaBalance)
+                 && let (Some(part), Some(shape)) = (doc.parts.get_mut(&id), header_text_shape)
+             {
+                 part.body.inset = shape.props.explicit_text_insets();
+@@ -540,7 +550,11 @@
+ 
+     // Sections: each section's properties attach to the paragraph that ends it (its story of
+     // header/footer parts included); the section reaching the end of the text is the final one.
+-    let mut paras = walk(&ctx, 0, fib.ccp.text, &mut pics);
++    let main_ctx = WalkCtx {
++        native_wps_docx_preferred_dxa: native_wps_docx_table_layout && balance_mode,
++        ..ctx
++    };
++    let mut paras = walk(&main_ctx, 0, fib.ccp.text, &mut pics);
+     // The first paragraph ending at each CP, found once rather than by a scan per section.
+     let mut ending: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+     for (i, p) in paras.iter().enumerate() {
+@@ -573,7 +587,11 @@
+     }
+     doc.media.extend(pics.media);
+     doc.revisions = revs.take();
+-    doc.body = table::assemble(paras);
++    let (body, applied_dxa) = table::assemble_with_dxa_report(paras, source_balance == Some(true));
++    doc.body = body;
++    if applied_dxa && source_balance == Some(true) {
++        doc.settings.balance_single_double_width = source_balance;
++    }
+     doc.ensure_nonempty();
+     work.log();
+     Ok(doc)
+@@ -618,6 +636,7 @@
+         native_wps_docx_toc: false,
+         native_wps_docx_widow: false,
+         native_wps_docx_table_layout: false,
++        native_wps_docx_preferred_dxa: false,
+         native_wps_docx_tracking: false,
+         native_header_page: false,
+         native_wps_docx_grid_adherence: false,
+@@ -721,6 +740,7 @@
+     native_wps_docx_widow: bool,
+     /// Fresh native-WPS proof and unmodified root table style, only for DOCX.
+     native_wps_docx_table_layout: bool,
++    native_wps_docx_preferred_dxa: bool,
+     /// Only direct native WPS CHPX/PRM tracking in the independent export profile.
+     native_wps_docx_tracking: bool,
+     native_header_page: bool,
+@@ -1236,6 +1256,9 @@
+                 let mut row = table::decode_with_revs(papx, Some(ctx.revs));
+                 if ctx.native_wps_docx_table_layout && row.ttp && matches!(ctx.pieces.piece_prm(cp), PrmRef::None) {
+                     row.native_layout_unset = native_table_layout::row_unset(papx);
++                    if ctx.native_wps_docx_preferred_dxa {
++                        row.native_preferred_dxa = native_table_layout::preferred_dxa_span(papx);
++                    }
+                 }
+                 row.cell_mark = c == '\u{7}';
+                 // Only table marks keep their table context; a plain paragraph would carry
+--- a/crates/doc-binary/src/table.rs
++++ b/crates/doc-binary/src/table.rs
+@@ -66,6 +66,7 @@
+     grid_edges_complete: bool,
+     /// This row has independently proven source defaults for the isolated DOCX route.
+     pub(crate) native_layout_unset: bool,
++    pub(crate) native_preferred_dxa: Option<((i16, i16), bool)>,
+     cell_padding: Vec<[Option<f32>; 4]>,
+     tc_vmerge: Vec<VMerge>,
+     tc_valign: Vec<Option<VAlign>>,
+@@ -464,6 +465,11 @@
+ /// Rows that never close (or tables nested deeper than we model) degrade to paragraphs so
+ /// no text is lost.
+ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
++    assemble_with_dxa_report(paras, false).0
++}
++
++pub(crate) fn assemble_with_dxa_report(paras: Vec<ParaOut>, source_balance: bool) -> (Blocks, bool) {
++    let mut applied_dxa = false;
+     let mut out: Blocks = Vec::new();
+     let mut rows: Vec<Row> = Vec::new();
+     let mut row_grids: Vec<(Vec<f32>, Vec<VMerge>, u64)> = Vec::new();
+@@ -478,6 +484,9 @@
+     let mut open = false;
+     let mut depth_seen = 0u32;
+     let mut native_layout_unset = true;
++    let mut dxa_consistent = true;
++    let mut dxa_span = None;
++    let mut dxa_has_range = false;
+ 
+     fn flush_cell(cells: &mut Vec<Cell>, cell: &mut Blocks) {
+         let mut blocks = std::mem::take(cell);
+@@ -664,7 +673,7 @@
+     #[allow(clippy::too_many_arguments)]
+     fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, row_grids: &mut Vec<(Vec<f32>, Vec<VMerge>, u64)>,
+                    cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool,
+-                   native_layout_unset: bool) {
++                   native_layout_unset: bool, preferred_dxa: Option<(i16, i16)>, has_expanded_width_hint: bool, applied_dxa: &mut bool) {
+         if !cells.is_empty() || !cell.is_empty() {
+             flush_cell(cells, cell);
+             // A stray trailing row (no TTP of its own): size its cells from the grid.
+@@ -687,12 +696,20 @@
+                 }
+             }
+         } else {
+-            let corroborated_grid = native_layout_unset
+-                && rows.len() == row_grids.len()
++            let complete_rows = rows.len() == row_grids.len();
++            let legacy_grid = complete_rows && native_layout_unset
+                 && crate::native_table_layout::constant_grid(row_grids.iter().map(|(edges, _, _)| edges.as_slice()));
++            let preferred_grid = complete_rows && preferred_dxa.is_some() && rows.len() >= 2
++                && row_grids.iter().all(|(edges, _, _)| !edges.is_empty());
+             let common = shared_grid(rows, row_grids);
+             let mut props = props.clone();
+-            if corroborated_grid && common.is_some() {
++            if (legacy_grid || preferred_grid) && common.is_some() {
++                *applied_dxa |= preferred_grid && !legacy_grid && !props.fixed && !has_expanded_width_hint;
++                if preferred_grid && has_expanded_width_hint && props.width.is_none()
++                    && props.width_pct.is_none() && let Some((left, right)) = preferred_dxa
++                {
++                    props.width = Some((i32::from(right) - i32::from(left)) as f32 / 20.0);
++                }
+                 props.fixed = true;
+             }
+             out.push(Arc::new(Block::Table(Table {
+@@ -710,7 +727,7 @@
+         let Some(info) = p.row else {
+             if open {
+                 finalize_table_change(&mut props, tbl_rev.take(), old_borders.take(), old_align.take(), old_indent.take());
+-                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset);
++                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, dxa_span.filter(|_| dxa_consistent && (source_balance || dxa_has_range)), dxa_has_range, &mut applied_dxa);
+                 grid.clear();
+                 // Table props are per-table (first row carrying the sprm wins within the
+                 // table): reset the accumulator so one table's borders, align, indent and
+@@ -721,6 +738,9 @@
+                 open = false;
+                 depth_seen = 0;
+                 native_layout_unset = true;
++                dxa_consistent = true;
++                dxa_span = None;
++                dxa_has_range = false;
+             }
+             out.push(para_block(p.para));
+             continue;
+@@ -782,6 +802,12 @@
+             }
+             if info.ttp {
+                 native_layout_unset &= info.native_layout_unset && info.depth <= 1;
++                if let Some((span, has_range)) = info.native_preferred_dxa.filter(|_| info.depth <= 1) {
++                    dxa_has_range |= has_range;
++                    dxa_consistent &= *dxa_span.get_or_insert(span) == span;
++                } else {
++                    dxa_consistent = false;
++                }
+                 let row = build_row(std::mem::take(&mut cells), &info);
+                 rows.push(row);
+                 row_grids.push(if info.grid_edges_complete && info.merges.is_empty() && info.fmt_rev.is_none() { (info.edges, info.tc_vmerge, info.vmerge_direct) } else { Default::default() });
+@@ -792,9 +818,9 @@
+     }
+     if open {
+         finalize_table_change(&mut props, tbl_rev, old_borders, old_align, old_indent);
+-        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset);
++        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, dxa_span.filter(|_| dxa_consistent && (source_balance || dxa_has_range)), dxa_has_range, &mut applied_dxa);
+     }
+-    out
++    (out, applied_dxa)
+ }
+ 
+ /// Cell-edge positions (points) from a `sprmTDefTable` operand: cb u16, itcMac u8, then
+--- a/crates/doc-binary/src/native_table_layout.rs
++++ b/crates/doc-binary/src/native_table_layout.rs
+@@ -85,6 +85,123 @@
+     parsed == papx.len() && def && style
+ }
+ 
++// Separate opt-in for a narrower WPS width-hint pattern. The caller
++// still verifies native origin, root Normal Table style, and absence of a
++// piece override. Each cell hint must corroborate the raw TDefTable edge,
++// not just the total width. One trailing zero is PAPX word alignment.
++pub(crate) fn preferred_dxa_span(papx: &[u8]) -> Option<((i16, i16), bool)> {
++    const CELL_CAP: usize = 63;
++    let mut parsed = 0usize;
++    let mut style = false;
++    let mut total: Option<u16> = None;
++    let mut def: Option<&[u8]> = None;
++    let mut hints = [None::<u16>; CELL_CAP];
++    let mut extension: Option<usize> = None;
++    let mut has_range = false;
++    let mut padding_limit = 0;
++    for prop in sprm::iter(papx) {
++        let b = prop.operand;
++        parsed += 2 + b.len();
++        match prop.op {
++            T_STYLE if !style && b == [11, 0] => style = true,
++            T_DEF if def.is_none() => def = Some(b),
++            0xf614 if total.is_none() && b.len() == 3 && b[0] == 3 => {
++                total = Some(u16_at(b, 1)?);
++            }
++            0xd635 if b.len() == 6 && b[0] == 5 && b[3] == 3 && b[1] < b[2] => {
++                let width = u16_at(b, 4)?;
++                let slots = hints.get_mut(usize::from(b[1])..usize::from(b[2]))?;
++                has_range |= slots.len() > 1;
++                for slot in slots {
++                    if slot.replace(width).is_some() { return None; }
++                }
++            }
++            // Observed zero left/right padding does not override width hints.
++            0xd632 if b.len() == 7 && b[0] == 6 && b[1] < b[2]
++                && matches!(b[3], 2 | 8) && b[4] == 3 && b[5..7] == [0, 0] =>
++            {
++                padding_limit = padding_limit.max(usize::from(b[2]));
++            }
++            0xd5ff if b.len() == 5 && b[..3] == [4, 1, 0] && b[4] == 0 && extension.is_none() => {
++                extension = Some(usize::from(b[3]));
++            }
++            // These verified row properties do not override the layout
++            // rule or the edge grid: alignment, height, borders, shading, padding.
++            0x5400 | 0x548a | 0x9407 | 0x9601 | 0x3403 | 0x3466 | 0xd605 | 0xd613
++                | 0xd61a | 0xd61b | 0xd61c | 0xd61d | 0xd634 => {}
++            0x6646 | 0x646b => return None, // indirect properties / revision
++            _ if prop.sgc() != 5 => {}
++            _ => return None, // includes AutoFit, alternate widths, unknown properties
++        }
++    }
++    if !style || !matches!(papx.get(parsed..)?, [] | [0]) { return None; }
++    let def = def?;
++    let count = usize::from(*def.get(2)?);
++    if count == 0 || count > CELL_CAP || padding_limit > count || extension.is_some_and(|n| n != count)
++        || hints[count..].iter().any(Option::is_some)
++    {
++        return None;
++    }
++    let total = total?;
++    if !(1..=31_680).contains(&total) { return None; }
++    let first = i16::from_le_bytes(def.get(3..5)?.try_into().ok()?);
++    let mut left = first;
++    for (i, hint) in hints[..count].iter().enumerate() {
++        let at = 5 + 2 * i;
++        let right = i16::from_le_bytes(def.get(at..at + 2)?.try_into().ok()?);
++        if right <= left || i32::from(right) - i32::from(left) != i32::from((*hint)?) {
++            return None;
++        }
++        left = right;
++    }
++    (i32::from(left) - i32::from(first) == i32::from(total)).then_some(((first, left), has_range))
++}
++
++#[cfg(test)]
++#[test]
++fn native_preferred_dxa_requires_exact_complete_grid() {
++    fn row() -> Vec<u8> {
++        vec![
++            0x3a, 0x56, 11, 0, // Normal Table
++            0x14, 0xf6, 3, 0xe3, 0x22, // 8931 twips
++            0x08, 0xd6, 8, 0, 2, 0xc7, 0xff, 0x44, 0x06, 0xaa, 0x22,
++            0x35, 0xd6, 5, 0, 1, 3, 0x7d, 0x06, // 1661 twips
++            0x35, 0xd6, 5, 1, 2, 3, 0x66, 0x1c, // 7270 twips
++        ]
++    }
++    let correctly_sized = row();
++    assert_eq!(preferred_dxa_span(&correctly_sized), Some(((-57, 8874), false)));
++    let range = vec![
++        0x3a, 0x56, 11, 0,
++        0x14, 0xf6, 3, 0x20, 3,
++        0x08, 0xd6, 8, 0, 2, 0, 0, 0x90, 1, 0x20, 3,
++        0x35, 0xd6, 5, 0, 2, 3, 0x90, 1,
++        0x32, 0xd6, 6, 0, 2, 2, 3, 0, 0,
++    ];
++    assert_eq!(preferred_dxa_span(&range), Some(((0, 800), true)));
++    let mut overshoot = range.clone();
++    overshoot[24] = 3;
++    assert_eq!(preferred_dxa_span(&overshoot), None);
++    let mut overlap = range.clone();
++    overlap.extend([0x35, 0xd6, 5, 1, 2, 3, 0x90, 1]);
++    assert_eq!(preferred_dxa_span(&overlap), None);
++    let mut padded = row();
++    padded.push(0);
++    assert_eq!(preferred_dxa_span(&padded), Some(((-57, 8874), false)));
++    assert!(!row_unset(&padded)); // do not change the existing no-preference guard
++    for (idx, value) in [(6, 2), (7, 0xe4), (20, 2), (21, 2), (22, 0x7c), (28, 0)] {
++        let mut invalid = row();
++        invalid[idx] = value;
++        assert_eq!(preferred_dxa_span(&invalid), None, "{idx}");
++    }
++    assert_eq!(preferred_dxa_span(&correctly_sized[..correctly_sized.len()-1]), None);
++    for autofit in [0, 1, 2] {
++        let mut invalid = row();
++        invalid.extend([0x15, 0x36, autofit]);
++        assert_eq!(preferred_dxa_span(&invalid), None);
++    }
++}
++
+ // Each accepted geometry originates in one complete TDefTable. Require two
+ // real, identical multicell rows and identical extents on every row. A row
+ // covering that same extent in one cell is an ordinary full-width band.
+

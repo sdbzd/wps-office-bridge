@@ -1,0 +1,62 @@
+--- a/crates/doc-binary/src/notes.rs
++++ b/crates/doc-binary/src/notes.rs
+@@ -68,13 +68,54 @@
+ /// walk. Hidden bookmarks (leading `_`) are kept: the engine can decide.
+ pub(crate) fn parse_bookmarks(table: &[u8], fib: &crate::fib::Fib) -> Vec<(u32, Mark)> {
+     let names = fib.pair(crate::fib::pair::STTBF_BKMK).and_then(|(fc, lcb)| sttb_strings(table, fc, lcb)).unwrap_or_default();
+-    let starts = fib.pair(crate::fib::pair::PLCF_BKF).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 4)).unwrap_or_default();
+-    let ends = fib.pair(crate::fib::pair::PLCF_BKL).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 2)).unwrap_or_default();
+-    let n = starts.len().saturating_sub(1).min(ends.len().saturating_sub(1)).min(names.len()).min(MAX);
++    let starts_pair = fib.pair(crate::fib::pair::PLCF_BKF);
++    let ends_pair = fib.pair(crate::fib::pair::PLCF_BKL);
++    let starts = starts_pair.and_then(|(fc, lcb)| plc_of(table, fc, lcb, 4)).unwrap_or_default();
++    let count = names.len().min(MAX);
++    let cp_bytes = (count + 1) * 4;
++    // A canonical PlcfBkl stores only CPs. PlcfBkf owns the references to
++    // those ends, and can legitimately refer to them out of name order.
++    let Some((fc, start_lcb)) = starts_pair else { return Vec::new() };
++    let Some((_, end_lcb)) = ends_pair else { return Vec::new() };
++    if start_lcb as usize != cp_bytes + count * 4 { return Vec::new(); }
++    let indexed = if end_lcb as usize == cp_bytes {
++        let at = fc as usize;
++        let Some(records) = at.checked_add(cp_bytes).and_then(|first|
++            at.checked_add(start_lcb as usize).and_then(|last| table.get(first..last)))
++        else { return Vec::new(); };
++        Some(records)
++    } else if end_lcb as usize == cp_bytes + count * 2 {
++        None // The historical two-byte-row representation in its exact shape.
++    } else {
++        return Vec::new();
++    };
++    let mut uses = vec![0u8; count];
++    if let Some(records) = indexed {
++        for r in records.chunks_exact(4) {
++            let i = usize::from(u16::from_le_bytes([r[0], r[1]]));
++            if let Some(n) = uses.get_mut(i) { *n = n.saturating_add(1); }
++        }
++    }
++    let ends = ends_pair.and_then(|(fc, lcb)| plc_of(table, fc, lcb, if indexed.is_some() { 0 } else { 2 })).unwrap_or_default();
++    let n = starts.len().saturating_sub(1).min(ends.len().saturating_sub(1)).min(count);
+     let mut out = Vec::with_capacity(n * 2);
+     for i in 0..n {
+-        let (Some(&a), Some(&b)) = (starts.get(i), ends.get(i)) else { break };
+-        if b < a {
++        let idx = if let Some(records) = indexed {
++            let Some(bytes) = records.get(i * 4..i * 4 + 2) else { continue };
++            usize::from(u16::from_le_bytes([bytes[0], bytes[1]]))
++        } else {
++            i
++        };
++        // Drop every start claiming an ambiguous/out-of-range canonical end.
++        if idx >= ends.len().saturating_sub(1)
++            || (indexed.is_some() && uses.get(idx) != Some(&1))
++        { continue; }
++        let (Some(&a), Some(&b)) = (starts.get(i), ends.get(idx)) else { continue };
++        // The main story walk consumes only CPs below ccp.text. An
++        // indexed bookmark ending exactly at the terminal boundary cannot
++        // be represented without moving its end or adding a paragraph.
++        // Omit both markers rather than importing a dangling start.
++        if b < a || (indexed.is_some() && b >= fib.ccp.text) {
+             continue;
+         }
+         if let Some(name) = names.get(i) {

@@ -1,0 +1,23 @@
+diff --git a/crates/docx/src/read/meta.rs b/crates/docx/src/read/meta.rs
+--- a/crates/docx/src/read/meta.rs
++++ b/crates/docx/src/read/meta.rs
+@@ -71,6 +71,19 @@
+                 "m:mathPr" => s.math = Some(math::read_math_pr(k)),
+                 "w:mirrorMargins" => s.mirror_margins = on_off(k),
+                 "w:gutterAtTop" => s.gutter_at_top = on_off(k),
++                "w:characterSpacingControl" => {
++                    use craft_wordmodel::CharacterSpacingControl as Spacing;
++                    let mode = match k.attr("w:val") {
++                        Some("doNotCompress") => Some(Spacing::DoNotCompress),
++                        Some("compressPunctuation") => Some(Spacing::CompressPunctuation),
++                        Some("compressPunctuationAndJapaneseKana") => Some(Spacing::CompressPunctuationAndJapaneseKana),
++                        _ => None,
++                    };
++                    // A later recognised value wins; unknown markup cannot erase one.
++                    if let Some(mode) = mode {
++                        s.character_spacing_control = Some(mode);
++                    }
++                }
+                 "w:autoHyphenation" => s.auto_hyphenation = on_off(k),
+                 "w:doNotHyphenateCaps" => s.hyphenate_caps = !on_off(k),
+                 "w:hyphenationZone" => {

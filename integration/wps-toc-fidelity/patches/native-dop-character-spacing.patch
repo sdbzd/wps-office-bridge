@@ -1,0 +1,214 @@
+diff --git a/crates/doc-binary/src/fib.rs b/crates/doc-binary/src/fib.rs
+index 4224f69..83f479a 100644
+--- a/crates/doc-binary/src/fib.rs
++++ b/crates/doc-binary/src/fib.rs
+@@ -32,6 +32,7 @@ pub(crate) mod pair {
+     pub(crate) const STTBF_BKMK: usize = 21;
+     pub(crate) const PLCF_BKF: usize = 22;
+     pub(crate) const PLCF_BKL: usize = 23;
++    pub(crate) const DOP: usize = 31;
+     pub(crate) const CLX: usize = 33;
+     /// `fcPlcSpaMom` / `fcPlcSpaHdr`: floating shape anchors of the main document / headers.
+     pub(crate) const PLC_SPA_MOM: usize = 40;
+@@ -122,6 +123,18 @@ impl Fib {
+         Some((fc, lcb))
+     }
+ 
++    /// Exact FIB versions for which the WPS DOCX-spacing lane knows the DOP layout.
++    pub(crate) fn dop_version(&self, word: &[u8]) -> Option<u16> {
++        let at = (OFF_CB_RG_FCLCB + 2).checked_add(self.pairs.len().checked_mul(4)?)?;
++        let tail = word.get(at..)?;
++        let u16le = |s: &[u8]| Some(u16::from_le_bytes(s.first_chunk::<2>().copied()?));
++        match (self.pairs.len(), u16le(word.get(2..)?)?, u16le(tail)?) {
++            (186, 0x00C1, 0) => Some(0x00C1),
++            (328, 0x00C1, 2) if tail.len() >= 6 && u16le(tail.get(2..)?)? == 0x010C => Some(0x010C),
++            _ => None,
++        }
++    }
++
+     /// Parse the FIB from the head of the WordDocument stream.
+     pub(crate) fn parse(word: &[u8]) -> Result<Fib, DocbinError> {
+         let u16le = |at: usize| -> u16 { u16::from_le_bytes([word.get(at).copied().unwrap_or(0), word.get(at + 1).copied().unwrap_or(0)]) };
+diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
+index 6107864..9faa942 100644
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -224,7 +224,7 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<Docume
+ /// [`read_with_password`] with the paragraph cap as a parameter, so tests need not build a
+ /// file of [`MAX_PARAGRAPHS`] marks.
+ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, password, max_paragraphs, false)
++    read_limited_with_docx_toc(bytes, password, max_paragraphs, false, false)
+ }
+ 
+ /// Decode an independently identified native WPS binary solely for immediate
+@@ -232,11 +232,21 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) ->
+ /// The normal read and DOCX-read paths never opt into the compatibility switch.
+ #[doc(hidden)]
+ pub fn read_native_wps_for_docx_export(bytes: &[u8]) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, false)
++}
++
++/// Preserve the native DOP spacing mode on a fresh, independently identified
++/// WPS binary for immediate DOCX export. Do not use this model for binary save.
++///
++/// # Errors
++/// Returns the normal binary import errors.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_spacing(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true)
+ }
+ 
+ fn read_limited_with_docx_toc(
+-    bytes: &[u8], password: Option<&str>, max_paragraphs: usize, native_wps_docx_toc: bool,
++    bytes: &[u8], password: Option<&str>, max_paragraphs: usize, native_wps_docx_toc: bool, native_wps_docx_spacing: bool,
+ ) -> Result<Document, DocbinError> {
+     let comp = open_container(bytes)?;
+     let mut word = stream(&comp, "WordDocument")?.ok_or_else(|| DocbinError::NotWord("no WordDocument stream".into()))?;
+@@ -298,6 +308,11 @@ fn read_limited_with_docx_toc(
+     // Word opens Word 97-2003 files in compatibility mode 11 (Word 2003); the model's default
+     // 15 would apply Word 2013+ justification and line-breaking rules to them.
+     doc.settings.compat_mode = Some(11);
++    // A caller-proven native import plus a root WPS stream, never a filename
++    // inference. Use only the table named by the successfully parsed FIB.
++    if native_wps_docx_spacing && comp.has_stream("WpsCustomData") && comp.has_stream(named) {
++        doc.settings.character_spacing_control = native_dop_character_spacing(&table, fib.pair(fib::pair::DOP), fib.dop_version(&word));
++    }
+     if let Some(core) = metadata::read(&comp) {
+         doc.core = core;
+     }
+@@ -1596,6 +1611,64 @@ fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base:
+     p
+ }
+ 
++// MS-DOC: Dop97 starts with an 88-byte Dop95 and a 2-byte adt.
++// DopTypography.iJustification is bits 1..=2 of its little-endian flag word.
++fn native_dop_character_spacing(table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>) -> Option<craft_wordmodel::CharacterSpacingControl> {
++    use craft_wordmodel::CharacterSpacingControl;
++    let (fc, lcb) = pair?;
++    // Admit only exact Dop97 and Dop2003 structures; do not guess from length alone.
++    if !matches!((version?, lcb), (0x00C1, 500) | (0x010C, 616)) { return None; }
++    let start = usize::try_from(fc).ok()?;
++    let end = start.checked_add(usize::try_from(lcb).ok()?)?;
++    let flags = u16::from_le_bytes(table.get(start..end)?.get(90..92)?.try_into().ok()?);
++    match (flags >> 1) & 3 {
++        0 => Some(CharacterSpacingControl::DoNotCompress),
++        1 => Some(CharacterSpacingControl::CompressPunctuation),
++        2 => Some(CharacterSpacingControl::CompressPunctuationAndJapaneseKana),
++        _ => None,
++    }
++}
++
++#[cfg(test)]
++#[test]
++#[allow(clippy::expect_used)]
++fn native_dop_spacing_is_opt_in_and_preserves_explicit_off() {
++    use craft_wordmodel::CharacterSpacingControl;
++    // Generate a normal readable .doc, then vary precisely the DOP flag and
++    // presence of the WPS stream. With no marker even mode 1 must not transfer.
++    let stock = write(&Document::from_text("标点，测试。")).expect("DOC fixture");
++    let comp = open_container(&stock).expect("CFB");
++    let word = stream(&comp, "WordDocument").expect("WordDocument").expect("required");
++    let fib = fib::Fib::parse(&word).expect("FIB");
++    let named = if fib.which_tbl_stm { "1Table" } else { "0Table" };
++    let mut table = stream(&comp, named).expect("Table").expect("required");
++    let data = stream(&comp, "Data").expect("Data").unwrap_or_default();
++    let (start, size) = fib.pair(fib::pair::DOP).expect("DOP pair");
++    let at = usize::try_from(start).expect("offset") + 90;
++    let make = |bytes: &[u8], wps: bool| {
++        let mut parts = vec![("WordDocument", word.as_slice()), (named, bytes), ("Data", data.as_slice())];
++        if wps { parts.push(("WpsCustomData", b"test stream")); }
++        craft_cfb::write_streams(craft_cfb::Version::V3, &parts).expect("synthetic CFB")
++    };
++    for (bits, expected) in [
++        (0u8, Some(CharacterSpacingControl::DoNotCompress)),
++        (2, Some(CharacterSpacingControl::CompressPunctuation)),
++        (4, Some(CharacterSpacingControl::CompressPunctuationAndJapaneseKana)),
++        (6, None),
++    ] {
++        table[at] = (table[at] & !6) | bits;
++        let native = make(&table, true);
++        let doc = make(&table, false);
++        assert_eq!(read_native_wps_for_docx_export_with_spacing(&native).expect("native").settings.character_spacing_control, expected);
++        assert_eq!(read_native_wps_for_docx_export_with_spacing(&doc).expect("DOC").settings.character_spacing_control, None);
++        assert_eq!(read_native_wps_for_docx_export(&native).expect("opt out").settings.character_spacing_control, None);
++        assert_eq!(read(&native).expect("binary read").settings.character_spacing_control, None);
++    }
++    assert_eq!(native_dop_character_spacing(&table[..at + 1], Some((start, size)), Some(0x00C1)), None);
++    assert_eq!(native_dop_character_spacing(&table, Some((start, size)), Some(0x010C)), None);
++    assert_eq!(native_dop_character_spacing(&table, Some((start, size)), None), None);
++}
++
+ /// Read a root-level stream fully; `None` if it is absent or cannot be read. A stream larger than
+ /// [`MAX_STREAM`] is [`DocbinError::Limit`], and nothing is allocated for it.
+ fn stream(comp: &craft_cfb::CompoundFile<'_>, name: &str) -> Result<Option<Vec<u8>>, DocbinError> {
+diff --git a/crates/wordmodel/src/settings.rs b/crates/wordmodel/src/settings.rs
+index 6a2ba92..b6a60cd 100644
+--- a/crates/wordmodel/src/settings.rs
++++ b/crates/wordmodel/src/settings.rs
+@@ -68,6 +68,15 @@ pub struct CoreProps {
+     pub revision: u32,
+ }
+ 
++/// East Asian character-level whitespace compression in WordprocessingML.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "camelCase")]
++pub enum CharacterSpacingControl {
++    DoNotCompress,
++    CompressPunctuation,
++    CompressPunctuationAndJapaneseKana,
++}
++
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+ #[serde(default, rename_all = "camelCase")]
+ pub struct Settings {
+@@ -84,6 +93,9 @@ pub struct Settings {
+     /// the left one (`w:gutterAtTop`; Page Setup › Gutter position › Top). A document-wide
+     /// setting: Word keeps it in `settings.xml`, not per section.
+     pub gutter_at_top: bool,
++    /// An explicit source character compression mode, not inferred from locale.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub character_spacing_control: Option<CharacterSpacingControl>,
+     pub auto_hyphenation: bool,
+     /// Hyphenation zone (`w:hyphenationZone`), points: a line is hyphenated only when breaking
+     /// it at a word boundary would leave more than this empty at its end.
+@@ -313,6 +325,7 @@ impl Default for Settings {
+             even_odd_headers: false,
+             mirror_margins: false,
+             gutter_at_top: false,
++            character_spacing_control: None,
+             auto_hyphenation: false,
+             hyphenation_zone: DEFAULT_HYPHENATION_ZONE,
+             hyphenate_caps: true,
+diff --git a/crates/wordmodel/src/lib.rs b/crates/wordmodel/src/lib.rs
+index fbe28bb..09462c9 100644
+--- a/crates/wordmodel/src/lib.rs
++++ b/crates/wordmodel/src/lib.rs
+@@ -89,7 +89,7 @@ pub use missing::{MAX_MISSING_PICTURES, MissingPicture, MissingPictureReason, Mi
+ pub use parts::{MAX_LINKED_BOXES, MAX_TEXT_BOX_INSET, NoteSeparators, Part, PartKind, PermRange, TEXT_BOX_INSET, TextBody, free_id};
+ pub use position::{Path, Pos, StoryRef};
+ pub use settings::{
+-    COMPAT_MODE_CURRENT, CoreProps, CustomProp, DEFAULT_GRID, DEFAULT_HYPHENATION_ZONE, LEGACY_COMPAT_MODE, OdfLayout, PagePicture, Settings, Source,
++    COMPAT_MODE_CURRENT, CharacterSpacingControl, CoreProps, CustomProp, DEFAULT_GRID, DEFAULT_HYPHENATION_ZONE, LEGACY_COMPAT_MODE, OdfLayout, PagePicture, Settings, Source,
+     THEME_COLORS, Watermark, Zoom, ZoomFit,
+ };
+ pub use text_walk::{PARA_WALK_DEPTH, walk_between};
+diff --git a/crates/docx/src/write/settings.rs b/crates/docx/src/write/settings.rs
+index b895353..5ed1d8f 100644
+--- a/crates/docx/src/write/settings.rs
++++ b/crates/docx/src/write/settings.rs
+@@ -115,7 +115,12 @@ pub(super) fn settings_xml(doc: &Document, footnotes: bool, endnotes: bool, temp
+             w.val(tag, &crate::units::twips(v.clamp(0.5, 1584.0)));
+         }
+     }
+-    w.val("w:characterSpacingControl", "doNotCompress");
++    use craft_wordmodel::CharacterSpacingControl as Spacing;
++    w.val("w:characterSpacingControl", match s.character_spacing_control {
++        None | Some(Spacing::DoNotCompress) => "doNotCompress",
++        Some(Spacing::CompressPunctuation) => "compressPunctuation",
++        Some(Spacing::CompressPunctuationAndJapaneseKana) => "compressPunctuationAndJapaneseKana",
++    });
+     write_note_settings(&mut w, s, s_notes, footnotes, endnotes);
+     write_compatibility_settings(&mut w, doc);
+     if let Some(m) = &s.math {
