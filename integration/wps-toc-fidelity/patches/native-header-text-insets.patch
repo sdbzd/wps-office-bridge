@@ -1,0 +1,100 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -285,8 +285,14 @@
+     read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::TrackingOnly)
+ }
+ 
++/// Test-only native export: preserve explicit header/footer text-box insets.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_header_insets(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::TrackingAndHeaderInsets)
++}
++
+ #[derive(Clone, Copy, PartialEq, Eq)]
+-enum NativeTypography { Disabled, Full, TrackingOnly }
++enum NativeTypography { Disabled, Full, TrackingOnly, TrackingAndHeaderInsets }
+ 
+ #[allow(clippy::too_many_arguments)]
+ fn read_limited_with_docx_toc(
+@@ -395,8 +401,21 @@
+             if doc.parts.len() >= MAX_PARTS || tb_stories.contains_key(&spid) {
+                 continue;
+             }
+             let blocks = story_blocks(&ctx, a, b, &mut pics, max_paragraphs)?;
+-            tb_stories.insert(spid, doc.add_part(PartKind::TextBox, blocks));
++            let id = doc.add_part(PartKind::TextBox, blocks);
++            if native_tracking && native_typography == NativeTypography::TrackingAndHeaderInsets
++                && pair == fib::pair::PLCF_HDR_TXBX_TXT
++                && !art.main.contains_key(&spid)
++            {
++                if let (Some(part), Some(officeart::Node::Shape(shape))) =
++                    (doc.parts.get_mut(&id), art.header.get(&spid))
++                {
++                    if shape.props.pib.is_none() && (shape.textbox || shape.spt == 202) {
++                        part.body.inset = shape.props.explicit_text_insets();
++                    }
++                }
++            }
++            tb_stories.insert(spid, id);
+         }
+     }
+     let build = drawing::Build { bstore: &art.bstore, delay: &word, stories: &tb_stories };
+--- a/crates/doc-binary/src/officeart.rs
++++ b/crates/doc-binary/src/officeart.rs
+@@ -339,6 +339,8 @@
+     pub(crate) posrelv: Option<u32>,
+     /// Distance from wrapped text (left, top, right, bottom), EMUs.
+     pub(crate) wrap_dist: [Option<u32>; 4],
++    /// Explicit text insets: left, top, right, bottom, in EMUs.
++    text_insets: [Option<u32>; 4],
+     /// `fLayoutInCell` of the Group Shape Boolean Properties, when its use bit is set: Layout in
+     /// table cell (None = the default, on).
+     pub(crate) layout_in_cell: Option<bool>,
+@@ -347,6 +349,12 @@
+ }
+ 
+ impl Props {
++    pub(crate) fn explicit_text_insets(&self) -> Option<[u32; 4]> {
++        let [Some(l), Some(t), Some(r), Some(b)] = self.text_insets else { return None };
++        let values = [l, t, r, b];
++        values.iter().all(|&v| v <= craft_wordmodel::MAX_TEXT_BOX_INSET).then_some(values)
++    }
++
+     /// Apply one property table (`OfficeArtFOPT` or a secondary/tertiary one): `count` 6-byte
+     /// entries, then the complex data of the entries flagged complex, in order.
+     pub(crate) fn apply(&mut self, body: &[u8], count: u16) {
+@@ -378,6 +386,7 @@
+                     let v = fixed(op);
+                     self.crop[slot] = if v.is_finite() { v.clamp(0.0, 0.99) } else { 0.0 };
+                 }
++                0x0081..=0x0084 => self.text_insets[(pid - 0x0081) as usize] = Some(op),
+                 0x0104 => self.pib = Some(op),
+                 0x0181 => self.fill_color = color(op),
+                 // fFilled (bit 4) is valid when fUsefFilled (bit 20) is set.
+@@ -556,3 +565,26 @@
+     }
+     out
+ }
++
++#[cfg(test)]
++#[test]
++fn native_header_insets_require_four_credible_explicit_values() {
++    fn fopt(values: &[(u16, u32)]) -> Props {
++        let bytes: Vec<u8> = values.iter().flat_map(|(id, value)| {
++            id.to_le_bytes().into_iter().chain(value.to_le_bytes())
++        }).collect();
++        let mut p = Props::default();
++        p.apply(&bytes, values.len() as u16);
++        p
++    }
++    let mut props = [(0x81, 0), (0x82, 0), (0x83, 0), (0x84, 0)];
++    assert_eq!(fopt(&props).explicit_text_insets(), Some([0; 4]));
++    assert_eq!(fopt(&props[..3]).explicit_text_insets(), None);
++    assert_eq!(fopt(&[]).explicit_text_insets(), None);
++    props = [(0x84, 12), (0x82, 14), (0x83, 16), (0x81, 18)];
++    assert_eq!(fopt(&props).explicit_text_insets(), Some([18, 14, 16, 12]));
++    props[3].1 = u32::MAX;
++    assert_eq!(fopt(&props).explicit_text_insets(), None);
++    props[3] = (0x8081, 0);
++    assert_eq!(fopt(&props).explicit_text_insets(), None);
++}

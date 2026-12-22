@@ -290,3 +290,71 @@ def run_tracking_only(lib, work, output, sources, opt, env):
         ledger.append(f"{sha256(candidate.read_bytes()).hexdigest()}  {candidate.name}\n")
     with (output / "VERIFICATION.txt").open("a", encoding="ascii", newline="\n") as log:
         log.write("".join(ledger))
+
+WPS_SHAPE = "{http://schemas.microsoft.com/office/word/2010/wordprocessingShape}"
+VML = "{urn:schemas-microsoft-com:vml}"
+DML_INSETS = ("lIns", "tIns", "rIns", "bIns")
+
+
+def check_header_insets(before, after):
+    """Prove exact addition only on text-box margins, not other footer XML."""
+    added = []
+    a, b = list(ET.fromstring(before).iter()), list(ET.fromstring(after).iter())
+    assert len(a) == len(b)
+    for old, new in zip(a, b, strict=True):
+        assert (old.tag, old.text, old.tail, len(old)) == (new.tag, new.text, new.tail, len(new))
+        if old.attrib == new.attrib:
+            continue
+        attrs = dict(new.attrib)
+        if new.tag == WPS_SHAPE+"bodyPr":
+            assert all(k not in old.attrib and k in attrs for k in DML_INSETS)
+            vals = tuple(int(attrs.pop(k)) for k in DML_INSETS)
+            assert all(0 <= x <= 20_116_800 for x in vals)
+            added.append(("dml", vals))
+        elif new.tag == VML+"textbox":
+            assert "inset" not in old.attrib and "inset" in attrs
+            vals = tuple(float(x.removesuffix("pt")) for x in attrs.pop("inset").split(","))
+            assert len(vals) == 4 and all(0 <= x <= 1584 for x in vals)
+            added.append(("vml", vals))
+        else:
+            raise AssertionError(("unexpected changed node", new.tag))
+        assert old.attrib == attrs
+    return added
+
+
+def run_header_insets(lib, work, output, sources, opt, env):
+    output = output.resolve(strict=True)
+    cmd = ["cargo", "run", "--locked", *opt, "-p", "craft-docx", "--example",
+           "native_corpus_pair", "--"]
+    ledger = []
+    for source in [*sources, "--ordinary"]:
+        ordinary = source == "--ordinary"
+        stem = "ordinary-doc" if ordinary else source.stem
+        baseline = work / f"{stem}-inset.internal-baseline.docx"
+        candidate = work / f"{stem}-header-insets.docx"
+        run([*cmd, str(source), str(baseline), str(candidate), "--header-insets"],
+            cwd=lib, env=env, check=True)
+        changes = []
+        if ordinary:
+            assert baseline.read_bytes() == candidate.read_bytes()
+        else:
+            with ZipFile(baseline) as left, ZipFile(candidate) as right:
+                a, b = left.namelist(), right.namelist()
+                assert len(a) == len(set(a)) and len(b) == len(set(b)) and set(a) == set(b)
+                for name in a:
+                    old, new = left.read(name), right.read(name)
+                    if old == new:
+                        continue
+                    assert re.fullmatch(r"word/(?:header|footer)[0-9]+\.xml", name), (stem, name)
+                    changes.extend((name, kind, values) for kind, values in check_header_insets(old, new))
+        if stem == "yantai-03":
+            assert len(changes) == 2, changes
+            assert {k for _, k, _ in changes} == {"dml", "vml"}, changes
+            assert all(n.startswith("word/footer") and values == (0, 0, 0, 0)
+                       for n, _, values in changes), changes
+            published = output / candidate.name
+            shutil.copyfile(candidate, published)
+            ledger.append(f"{sha256(published.read_bytes()).hexdigest()}  {published.name}\n")
+        print(f"{stem}: {len(changes)} native header/footer inset declarations, no other package changes", flush=True)
+    with (output / "VERIFICATION.txt").open("a", encoding="ascii", newline="\n") as log:
+        log.write("".join(ledger))
