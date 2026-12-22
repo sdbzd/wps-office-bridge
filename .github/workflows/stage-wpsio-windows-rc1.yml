@@ -49,7 +49,7 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'rc-windows-stage'
           New-Item -ItemType Directory -Path $dir,$out | Out-Null
           Copy-Item craft/target/release/examples/checked_native_wps_export.exe $dir
-          Copy-Item bridge/LICENSE-MIT,bridge/LICENSE-APACHE $dir
+          Copy-Item bridge/LICENSE-MIT $dir
           Copy-Item craft/LICENSE-MIT (Join-Path $dir 'CRAFT-LICENSE-MIT')
           Copy-Item craft/LICENSE-APACHE (Join-Path $dir 'CRAFT-LICENSE-APACHE')
           @'
