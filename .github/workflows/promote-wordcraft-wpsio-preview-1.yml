@@ -1,0 +1,192 @@
+name: Publish verified WordCraft WPSIO Windows Preview 1
+on:
+  push:
+    branches: ['release/wordcraft-wpsio-test-1']
+    paths: ['.github/workflows/promote-wordcraft-wpsio-preview-1.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: wordcraft-wpsio-preview-1-promotion
+  cancel-in-progress: false
+jobs:
+  promote:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_REPO: sdbzd/wps-office-bridge
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: 'aad9274ae6d40e242d2c82dce201a6f468b74f0d'
+      MERGED_MAIN: 'c605eae0aa0c9e683e78f88e7ca491ebd8f30d8d'
+      RUNTIME_SOURCE: 'a3e660f3c2475ebf9022f872b05f9a224e409243'
+      ORIGINAL_TAG: 'wordcraft-wpsio-test.4'
+      ORIGINAL_PACKAGE: 'wordcraft-wpsio-test.4-windows-x64.zip'
+      TAG: 'wordcraft-wpsio-preview.1'
+      PACKAGE: 'wordcraft-wpsio-preview.1-windows-x64.zip'
+      PACKAGE_SHA: '0ca6aa8fd7f5d95b548e33f43be3da6a8b00a63801ec68b96ac5f505c0f884d9'
+      PACKAGE_BYTES: '114609391'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify original public release and download unchanged ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $root = "https://api.github.com/repos/$env:GH_REPO"
+          $oldRun = Invoke-RestMethod "$root/actions/runs/50998646051" -Headers $headers
+          if ($oldRun.head_sha -ne 'cfd8589f949420baac8b1cd5c2640e52da0fe24b' -or $oldRun.path -ne '.github/workflows/promote-wordcraft-wpsio-test-4.yml' -or $oldRun.head_repository.full_name -ne $env:GH_REPO -or $oldRun.status -ne 'completed' -or $oldRun.conclusion -ne 'success') { throw 'Prior verified publication not found' }
+          $oldJobs = (Invoke-RestMethod "$root/actions/runs/50998646051/jobs?filter=all&per_page=100" -Headers $headers).jobs
+          $oldJob = @($oldJobs | Where-Object { $_.id -eq 157446133629 -and $_.name -eq 'promote' -and $_.conclusion -eq 'success' })
+          if ($oldJob.Count -ne 1 -or @($oldJob[0].steps | Where-Object { $_.name -eq 'Make verified draft public as non-Latest prerelease' -and $_.conclusion -eq 'success' }).Count -ne 1) { throw 'Prior anonymous download was not verified' }
+          $main = (Invoke-RestMethod "$root/git/ref/heads/main" -Headers $headers).object
+          if ($main.type -ne 'commit' -or $main.sha -ne $env:MERGED_MAIN) { throw 'Unexpected main source' }
+          $cmp = Invoke-RestMethod "$root/compare/$($env:SOURCE)...$($env:MERGED_MAIN)" -Headers $headers
+          if ($cmp.behind_by -ne 0 -or $cmp.merge_base_commit.sha -ne $env:SOURCE -or @($cmp.files).Count -ne 0) { throw 'Main is not the exact tested tree' }
+          $original = Invoke-RestMethod "$root/releases/tags/$env:ORIGINAL_TAG" -Headers $headers
+          $originalRef = (Invoke-RestMethod "$root/git/ref/tags/$env:ORIGINAL_TAG" -Headers $headers).object
+          if ($original.draft -or !$original.prerelease -or $original.target_commitish -ne $env:SOURCE -or $original.tag_name -ne $env:ORIGINAL_TAG -or $originalRef.type -ne 'commit' -or $originalRef.sha -ne $env:SOURCE -or $original.assets.Count -ne 2) { throw 'Unexpected original Test.4 release' }
+          $originalAsset = @($original.assets | Where-Object { $_.name -eq $env:ORIGINAL_PACKAGE -and $_.size -eq [long]$env:PACKAGE_BYTES -and $_.digest -eq "sha256:$env:PACKAGE_SHA" })
+          if ($originalAsset.Count -ne 1) { throw 'Original public asset identity changed' }
+          $newRef = Invoke-WebRequest "$root/git/ref/tags/$env:TAG" -Headers $headers -SkipHttpErrorCheck
+          if ($newRef.StatusCode -ne 404) { throw 'Preview tag collision or lookup error' }
+          $inventory = gh api --paginate "repos/$env:GH_REPO/releases?per_page=100" --jq '.[] | [.tag_name,.id] | @tsv'
+          if ($LASTEXITCODE) { throw 'Release inventory unavailable' }
+          if (@($inventory | Where-Object { $_ -like "$env:TAG`t*" }).Count -ne 0) { throw 'Preview draft/release collision' }
+          $oldUrl = "https://github.com/$env:GH_REPO/releases/download/$env:ORIGINAL_TAG/$env:ORIGINAL_PACKAGE"
+          # Save the public original bytes under the new external name; no repackaging.
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --retry-all-errors --retry-delay 3 --retry-max-time 420 --connect-timeout 20 --max-time 180 --output $env:PACKAGE $oldUrl
+          if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $env:PACKAGE).Length -ne [long]$env:PACKAGE_BYTES -or (Get-FileHash -LiteralPath $env:PACKAGE -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:PACKAGE_SHA) { throw 'Original public ZIP did not verify' }
+      - name: Validate unchanged ZIP, x64 executables, license and pins
+        shell: pwsh
+        run: |
+          @'
+          import hashlib, os, re, struct, zipfile
+          from pathlib import Path
+          expected = {"wordcraft.exe","wordcraft-cli.exe","LICENSE-MIT","LICENSE-APACHE",
+                      "BUILD-PINS.txt","EVIDENCE-runner-local-Cargo.lock","SHA256SUMS.txt","LICENSE-WPSIO-MIT"}
+          exe = {
+              "wordcraft.exe": "495d9e7a3a74c5d9c3e1e13cd533a7ae60ca2453f1e848cdede4d210e94089bb",
+              "wordcraft-cli.exe": "b3374449db824fcc59a85a601081d1183b9eec9d7113d341562a6503c626827e",
+          }
+          package = Path(os.environ["PACKAGE"])
+          assert package.stat().st_size == int(os.environ["PACKAGE_BYTES"])
+          with package.open("rb") as f:
+              assert hashlib.file_digest(f, "sha256").hexdigest() == os.environ["PACKAGE_SHA"]
+          with zipfile.ZipFile(package) as z:
+              assert len(z.namelist()) == len(expected) and set(z.namelist()) == expected
+              assert z.testzip() is None
+              rows = {}
+              for line in z.read("SHA256SUMS.txt").decode("utf-8-sig").splitlines():
+                  digest, name = line.split()
+                  assert re.fullmatch(r"[0-9a-f]{64}", digest) and name not in rows
+                  rows[name] = digest
+              assert rows == exe, "Executable manifest differs from Test.4"
+              for name, digest in exe.items():
+                  with z.open(name) as f:
+                      header = f.read(64)
+                      assert len(header) == 64 and header[:2] == b"MZ"
+                      pe = struct.unpack_from("<I", header, 60)[0]
+                      assert 64 <= pe <= z.getinfo(name).file_size - 26
+                      f.seek(pe)
+                      assert f.read(6) == b"PE\0\0\x64\x86"
+                      f.seek(pe + 24)
+                      assert f.read(2) == b"\x0b\x02"
+                  with z.open(name) as f:
+                      assert hashlib.file_digest(f,"sha256").hexdigest() == digest
+              pins = z.read("BUILD-PINS.txt").decode("utf-8-sig").splitlines()
+              required = {
+                  os.environ["SOURCE"], "tested-runtime-source=" + os.environ["RUNTIME_SOURCE"],
+                  "engine-docbin-docx-tests-run=50976662979/job/157374684718/step9",
+                  "fast-scroll-ui-tests-run=50976663116/job/157374684714",
+                  "wordcraft=2082c6265a5bad3c2cf3db4d6f3678a48c75c9a5",
+                  "craft-libs-base=823197fcff9ec689f6e09abca9d6976f64f06f84",
+                  "02f5956811881daad9ea25c87501671b1e140a97",
+              }
+              assert all(pins.count(line) == 1 for line in required)
+              root_mit = z.read("LICENSE-WPSIO-MIT")
+              assert hashlib.sha1(b"blob " + str(len(root_mit)).encode("ascii") + b"\0" + root_mit).hexdigest() == "1dea29ab7cff4d8d80b1a8e31c9432ef8fb99f79"
+              assert b"MIT License" in root_mit and b"wpsio contributors" in root_mit.lower()
+              assert z.read("LICENSE-MIT") and z.read("LICENSE-APACHE")
+          print("Preview.1 is the identical verified Test.4 archive and executables:", exe)
+          '@ | Set-Content -Encoding utf8 validate.py
+          python validate.py
+          if ($LASTEXITCODE) { throw 'Verified-public-ZIP validation failed' }
+          "$env:PACKAGE_SHA  $env:PACKAGE" | Set-Content -Encoding ascii SHA256SUMS.txt
+      - name: Publish separate non-Latest Preview and verify anonymous download
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $root = "https://api.github.com/repos/$env:GH_REPO"
+          function LatestId {
+            $response = Invoke-WebRequest "$root/releases/latest" -Headers $headers -SkipHttpErrorCheck
+            if ($response.StatusCode -eq 404) { return 'none' }
+            if ($response.StatusCode -ne 200) { throw "Latest lookup failed: $($response.StatusCode)" }
+            return [string](($response.Content | ConvertFrom-Json).id)
+          }
+          function PreviousTestState {
+            $tag = $env:ORIGINAL_TAG
+            $ref = (Invoke-RestMethod "$root/git/ref/tags/$tag" -Headers $headers).object
+            $rel = Invoke-RestMethod "$root/releases/tags/$tag" -Headers $headers
+            if ($rel.draft -or !$rel.prerelease -or $rel.tag_name -ne $tag -or $rel.target_commitish -ne $env:SOURCE -or $ref.type -ne 'commit' -or $ref.sha -ne $env:SOURCE -or $rel.assets.Count -ne 2) { throw 'Original public Test.4 not verified' }
+            if (@($rel.assets | Where-Object { $_.name -eq $env:ORIGINAL_PACKAGE -and $_.size -eq [long]$env:PACKAGE_BYTES -and $_.digest -eq "sha256:$env:PACKAGE_SHA" }).Count -ne 1) { throw 'Original Test.4 asset changed' }
+            $assets = @($rel.assets | Sort-Object name | ForEach-Object { "$($_.id):$($_.name):$($_.size):$($_.digest)" })
+            return ([ordered]@{ refType = $ref.type; refSha = $ref.sha; releaseId = $rel.id; target = $rel.target_commitish; prerelease = $rel.prerelease; assets = $assets } | ConvertTo-Json -Depth 4 -Compress)
+          }
+          $before = LatestId
+          $previousTest = PreviousTestState
+          $notes = @'
+          ## WordCraft + WPSIO Preview.1 / 集成预览版
+
+          Windows x64 portable preview for common legacy word-processing documents. This is an independently maintained integration, not an official vendor product or a standalone Rust crate release.
+
+          **Preview.1 与 Test.4 使用同一份已验证的程序与 ZIP 字节。** 本次仅设立独立预览发布渠道，无新增代码或重新编译；原 Test.4 保留不变。
+
+          下载 ZIP，解压到独立目录，运行 wordcraft.exe。请先备份重要文档，打开副本并另存为 DOCX。常见原生文字文档导入、表格版式和快速滚动后编辑已通过对应 Windows 验证。并非所有格式或像素级 100% 兼容，也不承诺任意修改后写回原生 .wps。
+
+          WPSIO 自研代码采用 MIT；保留集成组件的第三方许可证。
+
+          原 Test.4 验证：https://github.com/sdbzd/wps-office-bridge/releases/tag/wordcraft-wpsio-test.4
+          实际 Windows 构建与原生 CLI 验收：https://github.com/sdbzd/wps-office-bridge/actions/runs/50991546580
+          原包公开下载校验：https://github.com/sdbzd/wps-office-bridge/actions/runs/50998646051
+          ZIP SHA-256: 0ca6aa8fd7f5d95b548e33f43be3da6a8b00a63801ec68b96ac5f505c0f884d9
+          '@
+          $newRef = Invoke-WebRequest "$root/git/ref/tags/$env:TAG" -Headers $headers -SkipHttpErrorCheck
+          if ($newRef.StatusCode -ne 404) { throw 'New tag no longer absent before draft creation' }
+          gh release create $env:TAG $env:PACKAGE SHA256SUMS.txt --target $env:SOURCE --draft --prerelease --latest=false --title 'WordCraft + WPSIO Preview.1' --notes $notes
+          if ($LASTEXITCODE) { throw 'Draft creation failed' }
+          $inventory = gh api --paginate "repos/$env:GH_REPO/releases?per_page=100" --jq '.[] | [.tag_name,.id] | @tsv'
+          if ($LASTEXITCODE) { throw 'Release inventory unavailable' }
+          $matched = @($inventory | Where-Object { $_ -like "$env:TAG`t*" })
+          if ($matched.Count -ne 1) { throw 'Could not identify one exact draft' }
+          $rid = ($matched[0] -split "`t",2)[1]
+          if ($rid -notmatch '^[0-9]+$') { throw 'Invalid draft ID' }
+          function Assert-Release($rel, [bool]$draft) {
+            if ($rel.draft -ne $draft -or !$rel.prerelease -or $rel.tag_name -ne $env:TAG -or $rel.target_commitish -ne $env:SOURCE -or $rel.assets.Count -ne 2) { throw 'Wrong release state' }
+            foreach ($name in @($env:PACKAGE, 'SHA256SUMS.txt')) {
+              $asset = @($rel.assets | Where-Object { $_.name -eq $name })
+              $file = Get-Item -LiteralPath $name
+              $sum = (Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($asset.Count -ne 1 -or $asset[0].size -ne $file.Length -or $asset[0].digest -ne "sha256:$sum") { throw "Wrong asset: $name" }
+            }
+          }
+          Assert-Release (Invoke-RestMethod "$root/releases/$rid" -Headers $headers) $true
+          if ((LatestId) -ne $before -or (PreviousTestState) -ne $previousTest) { throw 'Previous public release changed before publication' }
+          $draftRef = Invoke-WebRequest "$root/git/ref/tags/$env:TAG" -Headers $headers -SkipHttpErrorCheck
+          if ($draftRef.StatusCode -eq 200) {
+            $target = ($draftRef.Content | ConvertFrom-Json).object
+            if ($target.type -ne 'commit' -or $target.sha -ne $env:SOURCE) { throw 'Draft tag points at unexpected source' }
+          } elseif ($draftRef.StatusCode -ne 404) { throw 'Draft tag lookup failed before publication' }
+          gh release edit $env:TAG --draft=false --prerelease --latest=false
+          if ($LASTEXITCODE) { throw 'Publication failed' }
+          Assert-Release (Invoke-RestMethod "$root/releases/tags/$env:TAG" -Headers $headers) $false
+          $ref = (Invoke-RestMethod "$root/git/ref/tags/$env:TAG" -Headers $headers).object
+          if ($ref.type -ne 'commit' -or $ref.sha -ne $env:SOURCE -or (LatestId) -ne $before -or (PreviousTestState) -ne $previousTest) { throw 'Tag, Latest, or original public Test.4 changed unexpectedly' }
+          $public = "https://github.com/$env:GH_REPO/releases/download/$env:TAG/$env:PACKAGE"
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --retry-all-errors --retry-delay 3 --retry-max-time 420 --connect-timeout 20 --max-time 180 --output public.zip $public
+          $downloadCode = $LASTEXITCODE
+          if ($downloadCode -ne 0 -or (Get-Item -LiteralPath public.zip).Length -ne [long]$env:PACKAGE_BYTES -or (Get-FileHash -LiteralPath public.zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:PACKAGE_SHA) { throw 'Published preview download checksum failed; inspect before retrying' }
+          "Verified anonymous download: $public"
+          "Identical public ZIP SHA-256: $env:PACKAGE_SHA"
