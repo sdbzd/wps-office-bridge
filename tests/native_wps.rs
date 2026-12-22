@@ -1,4 +1,4 @@
-//! Opt-in tests of genuine Kingsoft WPS Writer files from public sources.
+//! Opt-in tests of native WPS Writer files from public sources.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::{env, fs, path::Path};
