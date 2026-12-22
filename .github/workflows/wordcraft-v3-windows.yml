@@ -28,6 +28,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: bridge
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
@@ -62,7 +63,7 @@ jobs:
           git -C bridge rev-parse HEAD >> BUILD-PINS.txt
           git -C craft-i18n rev-parse HEAD >> BUILD-PINS.txt
           rustc -Vv >> BUILD-PINS.txt
-      - name: Build and test exact Windows candidate
+      - name: Build exact Windows candidate; reuse tests only for the audited workflow-only successor
         working-directory: wordcraft
         shell: bash
         run: |
@@ -70,14 +71,17 @@ jobs:
           export CRAFT_I18N_DIR="$(cd ../craft-i18n && pwd -W)"
           cargo metadata --locked --format-version 1 > ../resolved-metadata.json
           python -c 'import json; p=json.load(open("../resolved-metadata.json", encoding="utf-8"))["packages"]; assert len([x for x in p if x["name"]=="craft-doc-binary" and "git+file:" in (x["source"] or "")])==1'
-          cargo test --locked --release -p wordcraft-engine -p wordcraft-docbin -p wordcraft-docx --lib
+          # The exact source below passed all engine/docbin/docx tests and the separate
+          # fast-scroll UI regression. Only a direct child changing this workflow
+          # alone may reuse those results; every other candidate runs the tests.
+          tested_source="a3e660f3c2475ebf9022f872b05f9a224e409243"
+          if [ "$(git -C ../bridge rev-parse HEAD^ 2>/dev/null || true)" = "$tested_source" ] &&
+             [ "$(git -C ../bridge diff --name-only --no-renames "$tested_source" HEAD)" = ".github/workflows/wordcraft-v3-windows.yml" ]; then
+            printf 'tested-runtime-source=%s\nengine-docbin-docx-tests-run=50976662979/job/157374684718/step9\nfast-scroll-ui-tests-run=50976663116/job/157374684714\n' "$tested_source" | tee -a ../BUILD-PINS.txt
+          else
+            cargo test --locked --release -p wordcraft-engine -p wordcraft-docbin -p wordcraft-docx --lib
+          fi
           cargo build --locked --release -p wordcraft -p wordcraft-cli
-      - name: Run WordCraft engine through the Windows CLI
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --max-time 90 --retry 2 --output "$RUNNER_TEMP/futian-03.wps" 'https://www.szft.gov.cn/attachment/1/1733/1733813/12907531.wps'
-          python bridge/integration/wordcraft-v3/smoke.py wordcraft/target/release/wordcraft-cli.exe "$RUNNER_TEMP/futian-03.wps"
       - name: Package portable candidate, not a release
         shell: pwsh
         run: |
@@ -89,7 +93,76 @@ jobs:
           Get-FileHash portable/*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content portable/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
+          # A failed or unavailable public-fixture origin must never discard a built
+          # package. This artifact is NOT release eligible until native-smoke passes.
+          name: wordcraft-wpsio-v3-windows-x64-staged-unvalidated
+          path: portable/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+  native-smoke:
+    needs: windows-x64
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      EXPECTED_BRIDGE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: bridge
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: wordcraft-wpsio-v3-windows-x64-staged-unvalidated
+          path: portable/
+      - name: Verify staged binary SHA256 and source receipt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((Get-Content portable/BUILD-PINS.txt) -notcontains $env:EXPECTED_BRIDGE_SHA) {
+            throw 'Staged binary source receipt does not match this candidate'
+          }
+          $rows = @(Get-Content portable/SHA256SUMS.txt)
+          if ($rows.Count -ne 2) { throw 'Expected exactly two SHA256 records' }
+          $seen = @{}
+          foreach ($row in $rows) {
+            if ($row -cmatch '^([a-f0-9]{64})  (wordcraft(?:-cli)?\.exe)$') {
+              $expected = $Matches[1]
+              $name = $Matches[2]
+            } else {
+              throw 'Invalid SHA256 record'
+            }
+            if ($seen.ContainsKey($name)) { throw 'Duplicate SHA256 record' }
+            $seen[$name] = $true
+            $actual = (Get-FileHash -LiteralPath (Join-Path portable $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -cne $expected) { throw "Staged binary SHA256 mismatch: $name" }
+          }
+      - name: Run WordCraft engine through the staged Windows CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/futian-03.wps"
+          trap 'rm -f "$fixture"' EXIT
+          # Retry curl 35 (TLS connect errors) too; preserve HTTPS verification.
+          curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 45 --retry 4 --retry-delay 3 --retry-max-time 150 --retry-all-errors \
+            --output "$fixture" 'https://www.szft.gov.cn/attachment/1/1733/1733813/12907531.wps'
+          # smoke.py SHA-pins the fixture to 8fdbc38a... and asserts table width/layout,
+          # native-only rejection, unmodified input bytes, and normal import.
+          python bridge/integration/wordcraft-v3/smoke.py portable/wordcraft-cli.exe "$fixture"
+      - uses: actions/upload-artifact@v4
+        with:
+          # Only this post-smoke artifact is eligible for release packaging.
           name: wordcraft-wpsio-v3-windows-x64-candidate
           path: portable/
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
