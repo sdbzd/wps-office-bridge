@@ -1,0 +1,187 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -437,7 +437,7 @@
+     if native_layout {
+         doc.settings.balance_single_double_width = source_balance;
+     }
+-    let sects = sections::parse(&word, &table, &fib, &revs, native_layout);
++    let sects = sections::parse(&word, &table, &fib, &revs, native_layout, native_typography_source);
+     let stories = sections::header_stories(&table, &fib);
+     // Subdocument layout in the CP space: main document, footnotes, headers, comments,
+     // endnotes, text boxes, header text boxes.
+@@ -476,6 +476,7 @@
+         native_wps_docx_padded_dxa: false,
+         native_wps_docx_blank_cell_spacing: false,
+         native_wps_docx_tracking: native_tracking,
++        native_main_textbox_overflow: false,
+         native_header_page: false,
+         native_wps_docx_grid_adherence: native_layout,
+         budget: &budget,
+@@ -508,6 +509,9 @@
+                         _ => None,
+                     });
+             let story_ctx = WalkCtx {
++                // Only the checked native importer and the main-story textbox PLC.
++                // Grouped textbox stories are independently linked by SPID.
++                native_main_textbox_overflow: require_native && native_origin && pair == fib::pair::PLCF_TXBX_TXT,
+                 native_header_page: native_tracking && header_text_shape.is_some()
+                     && matches!(native_typography, NativeTypography::TrackingHeaderInsetsAndPage | NativeTypography::TrackingHeaderPageAndDxaBalance),
+                 ..ctx
+@@ -680,6 +684,7 @@
+         native_wps_docx_padded_dxa: false,
+         native_wps_docx_blank_cell_spacing: false,
+         native_wps_docx_tracking: false,
++        native_main_textbox_overflow: false,
+         native_header_page: false,
+         native_wps_docx_grid_adherence: false,
+         budget: &budget,
+@@ -789,6 +794,8 @@
+     native_wps_docx_blank_cell_spacing: bool,
+     /// Only direct native WPS CHPX/PRM tracking in the independent export profile.
+     native_wps_docx_tracking: bool,
++    /// Checked native main-story textbox direct PAPX; never a generic DOC default.
++    native_main_textbox_overflow: bool,
+     native_header_page: bool,
+     /// Keep vertical-grid adherence independent of signed character spacing.
+     native_wps_docx_grid_adherence: bool,
+@@ -1340,6 +1347,13 @@
+                 // a `RowInfo` (about 300 bytes) it never uses.
+                 let row = row.is_table().then(|| Box::new(row));
+                 apply_para_sprms(&mut pb.props, papx, ctx.revs, ctx.native_wps_docx_grid_adherence);
++                if ctx.native_main_textbox_overflow && c == '\r' && row.is_none() && fc_mark.is_some()
++                    && matches!(ctx.pieces.piece_prm(cp), PrmRef::None)
++                    && ctx.work.charge(papx.len() as u64, Cost::Formatting)
++                    && let Some(value) = native_direct_textbox_overflow(papx)
++                {
++                    pb.props.overflow_punct = Some(value);
++                }
+                 if ctx.native_wps_docx_widow {
+                     // Do not inject the current setting into old tracked-property snapshots.
+                     let direct = fmt::native_widow_control(papx, None);
+@@ -1887,6 +1901,51 @@
+     assert_eq!(checked_native_empty_cell_exact_line(&[exact.as_slice(), &positive].concat()), None);
+ }
+ 
++// Decode direct PAPX only. The legacy short-PRM map aliases 0x33 to 0x2435
++// even though 0x33 denotes widow control, not overflow punctuation.
++fn native_direct_textbox_overflow(papx: &[u8]) -> Option<bool> {
++    let mut value = None;
++    let mut consumed = 0;
++    for prl in sprm::iter(papx) {
++        consumed += 2 + prl.operand.len();
++        match prl.op {
++            rmark::P_WALL | rmark::P_PROP_RMARK | rmark::P_PROP_RMARK_90 => return None,
++            0x2435 if value.is_none() => value = Some(match prl.operand {
++                [0] => false,
++                [1] => true,
++                _ => return None,
++            }),
++            0x2435 => return None,
++            _ => {}
++        }
++    }
++    // The generic iterator drops malformed tails. Accept only complete Prls
++    // and the single zero PAPX alignment byte already accepted by the reader.
++    if !matches!(papx.get(consumed..)?, [] | [0]) {
++        return None;
++    }
++    value
++}
++
++#[test]
++fn native_direct_textbox_overflow_keeps_on_off_and_rejects_ambiguity() {
++    for (raw, expect) in [
++        (&[0x35, 0x24, 1][..], Some(true)),
++        (&[0x35, 0x24, 0][..], Some(false)),
++        (&[0x35, 0x24, 1, 0][..], Some(true)),
++        (&[0x35, 0x24, 2][..], None),
++        (&[0x35, 0x24][..], None),
++        (&[0x31, 0x24, 1][..], None),
++        (&[0x35, 0x24, 1, 0x35, 0x24, 0][..], None),
++        (&[0x35, 0x24, 1, 0x35, 0x24][..], None),
++        (&[0x35, 0x24, 1, 0x35][..], None),
++        (&[0x35, 0x24, 1, 0x64, 0x26, 1][..], None),
++        (&[][..], None),
++    ] {
++        assert_eq!(native_direct_textbox_overflow(raw), expect);
++    }
++}
++
+ /// Apply paragraph sprms from `papx`, including numbering and tracked formatting revisions
+ /// (`sprmPWall` + `sprmPPropRMark`).
+ fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], revs: &rmark::Revisions, native_wps_grid: bool) {
+--- a/crates/doc-binary/src/sections.rs
++++ b/crates/doc-binary/src/sections.rs
+@@ -2,7 +2,7 @@
+ //! the `Plcfhdd` stories of the header subdocument ([MS-DOC] §2.8.25, §2.9.244).
+ 
+ use craft_wordmodel::props::PropChange;
+-use craft_wordmodel::section::{Columns, DocGrid, DocGridType, MAX_CHAR_SPACE, SectionProps, SectionStart};
++use craft_wordmodel::section::{Columns, DocGrid, DocGridType, MAX_CHAR_SPACE, NumFormat, SectionProps, SectionStart};
+ 
+ use crate::fib::{Fib, pair};
+ use crate::rmark::{self, PropRMark, Revisions};
+@@ -37,7 +37,7 @@
+ }
+ 
+ /// Parse `PlcfSed` and each section's `Sepx` grpprl.
+-pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions, native_grid: bool) -> Vec<Section> {
++pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions, native_grid: bool, native_page_format: bool) -> Vec<Section> {
+     let Some((fc, lcb)) = fib.pair(pair::PLCF_SED) else { return Vec::new() };
+     let Some(plc) = table.get(fc as usize..(fc as usize).saturating_add(lcb as usize)) else { return Vec::new() };
+     // PlcSed: aCp[n+1] u32s + aSed[n] (Sed = fn 2, fcSepx 4, fnMpr 2, fcMpr 4).
+@@ -102,7 +102,7 @@
+                             }
+                             _ => {
+                                 if native_grid { grid.apply(prl.op, prl.operand); }
+-                                apply_section(&mut props, &prl);
++                                apply_section(&mut props, &prl, native_page_format);
+                             }
+                         }
+                     }
+@@ -182,9 +182,27 @@
+     }
+ }
+ 
++#[cfg(test)]
++#[test]
++fn native_number_in_dash_does_not_change_ordinary_doc_or_other_number_formats() {
++    for (native, raw, expected) in [
++        (true, 0x39, NumFormat::NumberInDash),
++        (false, 0x39, NumFormat::Decimal),
++        (true, 2, NumFormat::LowerRoman),
++        (false, 2, NumFormat::LowerRoman),
++        (true, 0x60, NumFormat::Decimal),
++        (false, 0x60, NumFormat::Decimal),
++    ] {
++        let mut props = SectionProps::default();
++        apply_section(&mut props, &Prl { op: S_NFC_PGN, operand: &[raw] }, native);
++        assert_eq!(props.page_num_format, expected);
++        assert_eq!(props.page_num_start, None);
++    }
++}
++
+ /// Apply a section sprm to the model's section properties. All the measurement sprms here
+ /// carry 16-bit twip operands ([MS-DOC] §2.6.4).
+-fn apply_section(s: &mut SectionProps, prl: &Prl) {
++fn apply_section(s: &mut SectionProps, prl: &Prl, native_page_format: bool) {
+     let tw = |v: i32| (v as f32 / 20.0).clamp(0.0, 1584.0);
+     let s16 = |prl: &Prl| -> Option<i16> {
+         match prl.operand {
+@@ -212,7 +230,15 @@
+         }
+         S_NFC_PGN => {
+             if let Some(&format) = prl.operand.first() {
+-                s.page_num_format = crate::list::num_format(format);
++                // SHA-pinned native WPS Huangshi footer: sprmSNfcPgn 0x39
++                // carries numberInDash, with PAGE cache "- 1 -". Limit this
++                // format to recognized native WPS export; ordinary DOC retains
++                // its existing supported-code behavior.
++                s.page_num_format = if native_page_format && format == 0x39 {
++                    NumFormat::NumberInDash
++                } else {
++                    crate::list::num_format(format)
++                };
+             }
+         }
+         // SBOrientationOperand ([MS-DOC] §2.9.236): 1 portrait, 2 landscape.
