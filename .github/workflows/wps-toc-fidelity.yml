@@ -111,3 +111,11 @@ jobs:
           path: native-corpus-review/
           if-no-files-found: error
           retention-days: 7
+      - name: Keep public tracking diagnostic pair if validation fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tracking-diagnostic-not-accepted
+          path: tracking-diagnostic/
+          if-no-files-found: ignore
+          retention-days: 3

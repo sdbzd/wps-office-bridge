@@ -1,0 +1,297 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -225,7 +225,7 @@
+ /// [`read_with_password`] with the paragraph cap as a parameter, so tests need not build a
+ /// file of [`MAX_PARAGRAPHS`] marks.
+ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, password, max_paragraphs, false, false, false, false, false)
++    read_limited_with_docx_toc(bytes, password, max_paragraphs, false, false, false, false, false, NativeTypography::Disabled)
+ }
+ 
+ /// Decode an independently identified native WPS binary solely for immediate
+@@ -233,7 +233,7 @@
+ /// The normal read and DOCX-read paths never opt into the compatibility switch.
+ #[doc(hidden)]
+ pub fn read_native_wps_for_docx_export(bytes: &[u8]) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, false, false, false, false)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, false, false, false, false, NativeTypography::Disabled)
+ }
+ 
+ /// Preserve the native DOP spacing mode on a fresh, independently identified
+@@ -243,7 +243,7 @@
+ /// Returns the normal binary import errors.
+ #[doc(hidden)]
+ pub fn read_native_wps_for_docx_export_with_spacing(bytes: &[u8]) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, false, false, false)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, false, false, false, NativeTypography::Disabled)
+ }
+ 
+ /// The already verified TOC and DOP routes plus explicit widow/orphan settings
+@@ -253,7 +253,7 @@
+ /// Returns the normal binary import errors.
+ #[doc(hidden)]
+ pub fn read_native_wps_for_docx_export_with_widow(bytes: &[u8]) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, false, false)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, false, false, NativeTypography::Disabled)
+ }
+ 
+ /// Narrow, disposable DOCX test export of an independently verified native WPS source.
+@@ -262,7 +262,7 @@
+ /// Returns the normal binary import errors.
+ #[doc(hidden)]
+ pub fn read_native_wps_for_docx_export_with_table_layout(bytes: &[u8]) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, false)
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, false, NativeTypography::Disabled)
+ }
+ 
+ /// The independently identified native WPS test export with one source-backed
+@@ -272,13 +272,28 @@
+ /// Returns the normal binary import errors.
+ #[doc(hidden)]
+ pub fn read_native_wps_for_docx_export_with_split_page_break(bytes: &[u8]) -> Result<Document, DocbinError> {
+-    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true)
+-}
+-
+-#[allow(clippy::too_many_arguments)]
+-fn read_limited_with_docx_toc(
+-    bytes: &[u8], password: Option<&str>, max_paragraphs: usize, native_wps_docx_toc: bool, native_wps_docx_spacing: bool,
+-    native_wps_docx_widow: bool, native_wps_docx_table_layout: bool, native_wps_docx_split_page_break: bool,
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::Disabled)
++}
++
++/// Test-only WPS import retaining explicit native grid and width balance.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_east_asia(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::Full)
++}
++
++/// Isolated export used to verify signed native tracking without changing grids or width balancing.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_tracking(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::TrackingOnly)
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum NativeTypography { Disabled, Full, TrackingOnly }
++
++#[allow(clippy::too_many_arguments)]
++fn read_limited_with_docx_toc(
++    bytes: &[u8], password: Option<&str>, max_paragraphs: usize, native_wps_docx_toc: bool, native_wps_docx_spacing: bool,
++    native_wps_docx_widow: bool, native_wps_docx_table_layout: bool, native_wps_docx_split_page_break: bool, native_typography: NativeTypography,
+ ) -> Result<Document, DocbinError> {
+     let comp = open_container(bytes)?;
+     let mut word = stream(&comp, "WordDocument")?.ok_or_else(|| DocbinError::NotWord("no WordDocument stream".into()))?;
+@@ -365,7 +380,15 @@
+     doc.numbering = Arc::new(list::parse(&table, &fib, &fonts));
+     let sheet: StyleSheet = StyleSheet::clone(&doc.styles);
+     let revs = rmark::Revisions::new(&table, &fib);
+-    let sects = sections::parse(&word, &table, &fib, &revs);
++    let native_typography_source = native_typography != NativeTypography::Disabled
++        && comp.has_stream("WpsCustomData") && comp.has_stream(named);
++    let native_layout = native_typography_source && native_typography == NativeTypography::Full;
++    let native_tracking = native_typography_source;
++    if native_layout {
++        doc.settings.balance_single_double_width =
++            native_dop_balance_single_double(&table, fib.pair(fib::pair::DOP), fib.dop_version(&word));
++    }
++    let sects = sections::parse(&word, &table, &fib, &revs, native_layout);
+     let stories = sections::header_stories(&table, &fib);
+     // Subdocument layout in the CP space: main document, footnotes, headers, comments,
+     // endnotes, text boxes, header text boxes.
+@@ -1734,6 +1757,32 @@
+     assert_eq!(native_widow_piece_override(Some(false), PrmRef::Sprm0 { isprm: 0x33, val: 1 }), Some(true));
+ }
+ 
++// MS-DOC Copts60.fDntBlnSbDbWid is the inverse of the XML option.
++fn native_dop_balance_single_double(table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>) -> Option<bool> {
++    let (start, len) = pair?;
++    if version != Some(0x010C) || len != 616 { return None; }
++    let start = usize::try_from(start).ok()?;
++    let dop = table.get(start..start.checked_add(616)?)?;
++    let bit = |off: usize| Some(u16::from_le_bytes(dop.get(off..off + 2)?.try_into().ok()?) & 0x8000 != 0);
++    let old = bit(6)?;
++    let later = bit(84)?;
++    (old == later && later == bit(508)?).then_some(!later)
++}
++
++#[cfg(test)]
++#[test]
++fn native_balance_is_inverse_and_rejects_conflicts() {
++    let mut bytes = [0u8; 616];
++    let pair = Some((0, 616));
++    assert_eq!(native_dop_balance_single_double(&bytes, pair, Some(0x010C)), Some(true));
++    for i in [7, 85, 509] { bytes[i] |= 0x80; }
++    assert_eq!(native_dop_balance_single_double(&bytes, pair, Some(0x010C)), Some(false));
++    assert_eq!(native_dop_balance_single_double(&bytes, pair, None), None);
++    assert_eq!(native_dop_balance_single_double(&bytes[..615], pair, Some(0x010C)), None);
++    bytes[85] = 0;
++    assert_eq!(native_dop_balance_single_double(&bytes, pair, Some(0x010C)), None);
++}
++
+ // MS-DOC Dop2003 contains Dop2000; Dop2000.Copts begins at byte 508.
+ // Its second 32-bit word at 512 has fSplitPgBreakAndParaMark in bit 27.
+ fn native_dop_split_page_break(table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>) -> Option<bool> {
+--- a/crates/doc-binary/src/sections.rs
++++ b/crates/doc-binary/src/sections.rs
+@@ -2,7 +2,7 @@
+ //! the `Plcfhdd` stories of the header subdocument ([MS-DOC] §2.8.25, §2.9.244).
+ 
+ use craft_wordmodel::props::PropChange;
+-use craft_wordmodel::section::{Columns, SectionProps, SectionStart};
++use craft_wordmodel::section::{Columns, DocGrid, DocGridType, MAX_CHAR_SPACE, SectionProps, SectionStart};
+ 
+ use crate::fib::{Fib, pair};
+ use crate::rmark::{self, PropRMark, Revisions};
+@@ -37,7 +37,7 @@
+ }
+ 
+ /// Parse `PlcfSed` and each section's `Sepx` grpprl.
+-pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions) -> Vec<Section> {
++pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions, native_grid: bool) -> Vec<Section> {
+     let Some((fc, lcb)) = fib.pair(pair::PLCF_SED) else { return Vec::new() };
+     let Some(plc) = table.get(fc as usize..(fc as usize).saturating_add(lcb as usize)) else { return Vec::new() };
+     // PlcSed: aCp[n+1] u32s + aSed[n] (Sed = fn 2, fcSepx 4, fnMpr 2, fcMpr 4).
+@@ -58,7 +58,8 @@
+         let mut page_num_start = 0;
+         // Sepx: cb u16, then a grpprl of section sprms.
+         let mut explicit_orient = false;
+-        let mut old_snap: Option<(SectionProps, bool, bool, u32)> = None;
++        let mut grid = GridSprms::default();
++        let mut old_snap: Option<(SectionProps, bool, bool, u32, GridSprms)> = None;
+         let mut prop_rmark = PropRMark::default();
+         if let Some(grpprl) =
+             word.get(fc_sepx as usize..).and_then(|sepx| sepx.get(..2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize)).and_then(|cb| {
+@@ -69,7 +70,7 @@
+             for prl in sprm::iter(grpprl) {
+                 match prl.op {
+                     rmark::S_WALL => {
+-                        old_snap = if rmark::wall_on(prl.operand) { Some((props.clone(), explicit_orient, restart, page_num_start)) } else { None };
++                        old_snap = if rmark::wall_on(prl.operand) { Some((props.clone(), explicit_orient, restart, page_num_start, grid)) } else { None };
+                     }
+                     rmark::S_PROP_RMARK | rmark::S_PROP_RMARK_90 => prop_rmark.apply(prl.operand),
+                     _ => {
+@@ -99,7 +100,10 @@
+                                     }
+                                 }
+                             }
+-                            _ => apply_section(&mut props, &prl),
++                            _ => {
++                                if native_grid { grid.apply(prl.op, prl.operand); }
++                                apply_section(&mut props, &prl);
++                            }
+                         }
+                     }
+                 }
+@@ -117,9 +121,11 @@
+         };
+         // Without an explicit orientation sprm, infer it from the page shape.
+         infer_orient(&mut props, explicit_orient);
+-        if let Some((mut old, old_explicit, old_restart, old_page_num_start)) = old_snap
+-            && let Some(rev) = prop_rmark.revision(revs)
+-        {
++        props.doc_grid = grid.finish();
++        if let Some((mut old, old_explicit, old_restart, old_page_num_start, old_grid)) = old_snap
++            && let Some(rev) = prop_rmark.revision(revs)
++        {
++            old.doc_grid = old_grid.finish();
+             old.page_num_start = old_restart.then_some(old_page_num_start);
+             infer_orient(&mut old, old_explicit);
+             old.fmt_change = None;
+@@ -130,6 +136,52 @@
+     out
+ }
+ 
++#[derive(Clone, Copy, Default)]
++struct GridSprms {
++    mode: Option<u16>,
++    line: Option<i16>,
++    spacing: Option<i32>,
++}
++impl GridSprms {
++    fn apply(&mut self, op: u16, bytes: &[u8]) {
++        match (op, bytes) {
++            (0x5032, [a, b]) => self.mode = Some(u16::from_le_bytes([*a, *b])),
++            (0x9031, [a, b]) => self.line = Some(i16::from_le_bytes([*a, *b])),
++            (0x7030, [a, b, c, d]) => self.spacing = Some(i32::from_le_bytes([*a, *b, *c, *d])),
++            _ => {}
++        }
++    }
++    fn finish(self) -> Option<DocGrid> {
++        let kind = match self.mode? {
++            1 => DocGridType::LinesAndChars,
++            2 => DocGridType::Lines,
++            3 => DocGridType::SnapToChars,
++            _ => return None,
++        };
++        let twips = self.line.filter(|v| (20..=31680).contains(v))?;
++        let spacing = if kind == DocGridType::Lines { self.spacing.unwrap_or(0) } else { self.spacing? };
++        if !(-MAX_CHAR_SPACE..=MAX_CHAR_SPACE).contains(&spacing) { return None; }
++        Some(DocGrid { kind, line_pitch: f32::from(twips) / 20.0, char_space: spacing })
++    }
++}
++
++#[cfg(test)]
++#[test]
++fn native_grid_requires_active_mode_and_keeps_signed_pitch() {
++    let mut g = GridSprms::default();
++    g.apply(0x7030, &(-849_i32).to_le_bytes());
++    g.apply(0x9031, &[0x43, 0x02]);
++    assert!(g.finish().is_none());
++    for (raw, kind) in [(1, DocGridType::LinesAndChars), (2, DocGridType::Lines), (3, DocGridType::SnapToChars)] {
++        g.apply(0x5032, &[raw, 0]);
++        assert_eq!(g.finish(), Some(DocGrid { kind, line_pitch: 579.0 / 20.0, char_space: -849 }));
++    }
++    for raw in [0, 4] {
++        g.apply(0x5032, &[raw, 0]);
++        assert!(g.finish().is_none());
++    }
++}
++
+ /// Apply a section sprm to the model's section properties. All the measurement sprms here
+ /// carry 16-bit twip operands ([MS-DOC] §2.6.4).
+ fn apply_section(s: &mut SectionProps, prl: &Prl) {
+--- a/crates/wordmodel/src/settings.rs
++++ b/crates/wordmodel/src/settings.rs
+@@ -99,6 +99,9 @@
+     /// Explicit splitPgBreakAndParaMark compatibility setting from a verified legacy input.
+     #[serde(skip_serializing_if = "Option::is_none")]
+     pub split_pg_break_and_para_mark: Option<bool>,
++    /// Preserve the explicit single- and double-byte layout compatibility control.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub balance_single_double_width: Option<bool>,
+     pub auto_hyphenation: bool,
+     /// Hyphenation zone (`w:hyphenationZone`), points: a line is hyphenated only when breaking
+     /// it at a word boundary would leave more than this empty at its end.
+@@ -330,6 +333,7 @@
+             gutter_at_top: false,
+             character_spacing_control: None,
+             split_pg_break_and_para_mark: None,
++            balance_single_double_width: None,
+             auto_hyphenation: false,
+             hyphenation_zone: DEFAULT_HYPHENATION_ZONE,
+             hyphenate_caps: true,
+--- a/crates/docx/src/write/settings.rs
++++ b/crates/docx/src/write/settings.rs
+@@ -160,11 +160,17 @@
+         || doc.settings.sum_paragraph_spacing
+         || doc.settings.allow_space_of_same_style_in_table
+         || doc.settings.split_pg_break_and_para_mark.is_some()
+-        || doc.settings.compat_mode.is_some();
+-    if !has_compat {
+-        return;
+-    }
+-    w.open("w:compat", &[]);
++        || doc.settings.balance_single_double_width.is_some()
++        || doc.settings.compat_mode.is_some();
++    if !has_compat {
++        return;
++    }
++    w.open("w:compat", &[]);
++    match doc.settings.balance_single_double_width {
++        Some(true) => w.empty("w:balanceSingleByteDoubleByteWidth", &[]),
++        Some(false) => w.val("w:balanceSingleByteDoubleByteWidth", "0"),
++        None => {}
++    }
+     // CT_Compat: the older switches come before the `w:compatSetting`s.
+     if doc.settings.do_not_expand_shift_return {
+         w.empty("w:doNotExpandShiftReturn", &[]);
