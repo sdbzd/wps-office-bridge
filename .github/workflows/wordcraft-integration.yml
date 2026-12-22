@@ -99,7 +99,6 @@ jobs:
           Copy-Item wordcraft/LICENSE-MIT portable/WordCraft-LICENSE-MIT
           Copy-Item wordcraft/LICENSE-APACHE portable/WordCraft-LICENSE-APACHE
           Copy-Item wps-office-bridge/LICENSE-MIT portable/WPSIO-LICENSE-MIT
-          Copy-Item wps-office-bridge/LICENSE-APACHE portable/WPSIO-LICENSE-APACHE
           Copy-Item wps-office-bridge/integration/BUILD.md portable/BUILD.md
           $bridge = git -C wps-office-bridge rev-parse HEAD
           $upstream = git -C wordcraft rev-parse HEAD
