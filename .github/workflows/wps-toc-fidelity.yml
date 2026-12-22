@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [standalone, joint, joint-pagination, joint-linked-docx, joint-native-spacing, joint-native-widow, joint-native-table-layout]
+        mode: [standalone, joint, joint-pagination, joint-linked-docx, joint-native-spacing, joint-native-widow, joint-native-table-layout, joint-native-split-page-break]
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -65,8 +65,19 @@ jobs:
           path: native-table-layout-review/
           if-no-files-found: error
           retention-days: 7
+      - name: Test isolated source-backed split page break
+        if: matrix.mode == 'joint-native-split-page-break'
+        run: python integration/wps-toc-fidelity/run.py --joint --wps-docx-linked-toc --wps-docx-spacing-artifacts native-spacing-review --wps-docx-widow-artifacts native-widow-review --wps-docx-table-layout-artifacts native-table-layout-review --wps-docx-split-page-break-artifacts native-split-page-break-review
+      - name: Keep the verified split-page-break pair for real WPS
+        if: matrix.mode == 'joint-native-split-page-break'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wps-native-split-page-break-review
+          path: native-split-page-break-review/
+          if-no-files-found: error
+          retention-days: 7
       - name: Test the pinned native TOC candidate
-        if: matrix.mode != 'joint-native-spacing' && matrix.mode != 'joint-native-widow' && matrix.mode != 'joint-native-table-layout'
+        if: matrix.mode != 'joint-native-spacing' && matrix.mode != 'joint-native-widow' && matrix.mode != 'joint-native-table-layout' && matrix.mode != 'joint-native-split-page-break'
         run: python integration/wps-toc-fidelity/run.py ${{ matrix.mode == 'joint-pagination' && '--joint --page-break-off' || (matrix.mode == 'joint-linked-docx' && '--joint --wps-docx-linked-toc --linked-docx-artifacts native-docx-review' || (matrix.mode == 'joint' && '--joint' || '')) }}
       - name: Keep the verified comparison pair for real WPS
         if: matrix.mode == 'joint-linked-docx'
