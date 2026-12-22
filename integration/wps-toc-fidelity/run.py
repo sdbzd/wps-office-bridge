@@ -21,6 +21,7 @@ from verify_spacing_docx import verify_spacing_candidate
 from verify_widow_docx import verify_widow_candidate
 from verify_table_layout_docx import verify_table_layout
 from verify_split_page_break_docx import verify_split_page_break
+from native_corpus_pair import run_pairs
 
 REF = "4d175476c6d1f5edc677553509cf88e5178de228"
 ARCHIVE_SHA = "510a649fcbcca40be7c45f5861d8aa792c4f577ab110fe251d592bad132a1cb7"
@@ -287,7 +288,15 @@ def main():
                    help="verify and retain isolated native missing-TableLayout A/B")
     p.add_argument("--wps-docx-split-page-break-artifacts", type=Path,
                    help="verify and retain the one source-backed page-break setting A/B")
+    p.add_argument("--wps-docx-native-corpus-artifacts", type=Path,
+                   help="verify three additional unmodified public WPS originals and an ordinary DOC control")
     args = p.parse_args()
+    if args.wps_docx_native_corpus_artifacts and (not args.joint or any((
+        args.page_break_off, args.wps_docx_linked_toc, args.linked_docx_artifacts,
+        args.wps_docx_spacing_artifacts, args.wps_docx_widow_artifacts,
+        args.wps_docx_table_layout_artifacts, args.wps_docx_split_page_break_artifacts,
+    ))):
+        p.error("native corpus mode requires --joint and no other candidate flags")
     if args.wps_docx_split_page_break_artifacts and not args.wps_docx_table_layout_artifacts:
         p.error("--wps-docx-split-page-break-artifacts requires --wps-docx-table-layout-artifacts")
     if args.wps_docx_table_layout_artifacts and not args.wps_docx_widow_artifacts:
@@ -306,7 +315,6 @@ def main():
     with TemporaryDirectory(prefix="wps-toc-") as td:
         work = Path(td)
         lib, original_pins = setup(work, args.archive, curl, joint=args.joint, linked_docx=args.wps_docx_linked_toc)
-        native, ordinary = fixtures(work, args.fixtures, curl, alternate)
         env = {**os.environ, "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "0"}
         opt = ["--offline"] if args.offline else []
         # Cargo only prunes the pinned workspace closure. Check the complete
@@ -317,6 +325,25 @@ def main():
         if len(actual) != 174 or not actual <= original_pins or digest != REGISTRY_SHA:
             raise ValueError(f"unexpected locked package set ({len(actual)}, {digest})")
         print("Verified 174 exact registry locks", flush=True)
+        if args.wps_docx_native_corpus_artifacts:
+            for name, digest in (
+                ("joint-after-tables", JOINT_SHA),
+                ("native-toc-docx-link", NATIVE_DOCX_LINK_SHA),
+                ("native-dop-character-spacing", NATIVE_DOP_SPACING_SHA),
+                ("native-widow-control", NATIVE_WIDOW_SHA),
+                ("native-table-layout", NATIVE_TABLE_LAYOUT_SHA),
+                ("native-split-page-break", NATIVE_SPLIT_PAGE_BREAK_SHA),
+            ):
+                apply_patch(lib, work, ROOT / "patches" / f"{name}.patch", digest)
+                if name == "joint-after-tables":
+                    verify_sources(lib, JOINT_SOURCES)
+            example = "native_corpus_pair.rs"
+            shutil.copyfile(ROOT / example, lib / "crates/docx/examples" / example)
+            rows = {row[0]: row for row in parse_manifest(REPO / "tests/native_wps_samples.tsv")}
+            run_pairs(lib, work, rows, args.wps_docx_native_corpus_artifacts, args.fixtures,
+                      fetch_sample, checked, curl, alternate, opt, env)
+            return
+        native, ordinary = fixtures(work, args.fixtures, curl, alternate)
         if args.joint:
             tables = table_fixtures(work, args.fixtures, curl, alternate)
             run(["cargo", "run", "--locked", *opt, "-p", "craft-docx", "--example", "toc_probe", "--",

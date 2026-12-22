@@ -87,3 +87,27 @@ jobs:
           path: native-docx-review/
           if-no-files-found: error
           retention-days: 7
+
+  native-corpus-pairs:
+    name: Windows native WPS (independent corpus pairs)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+      - name: Validate isolated conversions outside the NDRC positive fixture
+        run: python integration/wps-toc-fidelity/run.py --joint --wps-docx-native-corpus-artifacts native-corpus-review
+      - name: Keep only the verified DOCX pairs for WPS visual testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: wps-native-corpus-docx-review
+          path: native-corpus-review/
+          if-no-files-found: error
+          retention-days: 7
