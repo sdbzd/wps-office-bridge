@@ -103,12 +103,21 @@ jobs:
         with:
           toolchain: '1.95.0'
       - name: Validate isolated conversions outside the NDRC positive fixture
+        env:
+          WPSIO_WINDOWS_DXA_PREVIEW: "1"
         run: python integration/wps-toc-fidelity/run.py --joint --wps-docx-native-corpus-artifacts native-corpus-review
       - name: Keep only the verified DOCX pairs for WPS visual testing
         uses: actions/upload-artifact@v4
         with:
           name: wps-native-corpus-docx-review
           path: native-corpus-review/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep isolated Windows native WPS to DOCX converter preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: wpsio-native-wps-docx-windows-x64-preview
+          path: wpsio-native-wps-docx-windows-x64-preview/
           if-no-files-found: error
           retention-days: 7
       - name: Keep public tracking diagnostic pair if validation fails

@@ -5,6 +5,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 from hashlib import sha256
 import shutil
+import os
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 LAYOUT = W + "tblLayout"
@@ -35,6 +36,12 @@ def inspect(base: Path, candidate: Path, is_target: bool):
 
 
 def run_dxa_balance(lib, work, output, fixtures, opt, env):
+    preview = os.environ.get("WPSIO_WINDOWS_DXA_PREVIEW") == "1"
+    if preview and os.name != "nt":
+        raise RuntimeError("DXA preview packaging is Windows-only")
+    if preview:
+        env = {**env, "CARGO_TARGET_DIR": str(work / "preview-target")}
+    profile = ["--release"] if preview else []
     root = Path(__file__).resolve().parent
     name = "native_dxa_balance_pair"
     shutil.copyfile(root / (name + ".rs"), lib / "crates/docx/examples" / (name + ".rs"))
@@ -45,7 +52,7 @@ def run_dxa_balance(lib, work, output, fixtures, opt, env):
         name_out = original.stem if isinstance(original, Path) else "ordinary"
         base = work / (name_out + "-dxa-baseline.docx")
         candidate = work / (name_out + "-dxa-candidate.docx")
-        run(["cargo", "run", "--locked", *opt, "-p", "craft-docx", "--example", name, "--",
+        run(["cargo", "run", "--locked", *opt, *profile, "-p", "craft-docx", "--example", name, "--",
              str(original), str(base), str(candidate)], cwd=lib, env=env, check=True)
         inspect(base, candidate, target)
         if target:
@@ -57,3 +64,32 @@ def run_dxa_balance(lib, work, output, fixtures, opt, env):
                 f"{sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in (base, candidate)
             ), encoding="ascii", newline="\n")
         print(f"{name_out}: {'only fixed layout plus width balance' if target else 'byte-identical'}")
+
+    if preview:
+        exe = work / "preview-target" / "release" / "examples" / (name + ".exe")
+        out = output.parent / "wpsio-native-wps-docx-windows-x64-preview"
+        out.mkdir()
+        copy = out / "wpsio-native-wps-docx-preview.exe"
+        shutil.copyfile(exe, copy)
+        (out / "SHA256SUMS.txt").write_text(
+            f"{sha256(copy.read_bytes()).hexdigest()}  {copy.name}\n",
+            encoding="ascii", newline="\n",
+        )
+        shutil.copyfile(root.parents[1] / "LICENSE-MIT", out / "bridge-LICENSE-MIT")
+        for license_name in ("LICENSE-MIT", "LICENSE-APACHE"):
+            shutil.copyfile(lib / license_name, out / ("craft-libs-" + license_name))
+        (out / "BUILD.txt").write_text(
+            f"bridge_checkout={os.environ.get('GITHUB_SHA', 'local')}\n"
+            "craft_libs_pin=4d175476c6d1f5edc677553509cf88e5178de228\n"
+            "dxa_patch_sha256=1b91923869cadd973e408d2d5c9a63d2bac2cbe1c28b8774ee0299b6a25523c0\n"
+            "rust_toolchain=1.95.0 (Windows workflow)\n",
+            encoding="ascii", newline="\n",
+        )
+        (out / "README.txt").write_text(
+            "Windows x64 test converter, not WordCraft Desktop.\n"
+            "Syntax: wpsio-native-wps-docx-preview.exe input.wps baseline.docx candidate.docx\n"
+            "Use two fresh and distinct paths; existing files will not be overwritten.\n"
+            "Use candidate.docx. Only targeted Yantai layout has same-WPS PDF acceptance.\n"
+            "This preview does not address Zhuhai cropping.\n",
+            encoding="ascii", newline="\n",
+        )
