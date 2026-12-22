@@ -1,0 +1,198 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -224,6 +224,20 @@
+ /// [`read_with_password`] with the paragraph cap as a parameter, so tests need not build a
+ /// file of [`MAX_PARAGRAPHS`] marks.
+ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, password, max_paragraphs, false)
++}
++
++/// Decode an independently identified native WPS binary solely for immediate
++/// DOCX export. Do not use this disposable model for native binary saving.
++/// The normal read and DOCX-read paths never opt into the compatibility switch.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true)
++}
++
++fn read_limited_with_docx_toc(
++    bytes: &[u8], password: Option<&str>, max_paragraphs: usize, native_wps_docx_toc: bool,
++) -> Result<Document, DocbinError> {
+     let comp = open_container(bytes)?;
+     let mut word = stream(&comp, "WordDocument")?.ok_or_else(|| DocbinError::NotWord("no WordDocument stream".into()))?;
+     if word.len() as u64 > MAX_STREAM {
+@@ -324,6 +338,7 @@
+         marks: &[],
+         drawn: &[],
+         sect_ends: &[],
++        native_wps_docx_toc: false,
+         budget: &budget,
+         paragraphs: &paragraphs,
+         work: &work,
+@@ -403,7 +418,7 @@
+     let marks = notes::parse_bookmarks(&table, &fib);
+     let mut sect_ends: Vec<u32> = sects.iter().map(|s| s.end_cp).collect();
+     sect_ends.sort_unstable();
+-    let ctx = WalkCtx { notes: &note_links, marks: &marks, sect_ends: &sect_ends, ..ctx };
++    let ctx = WalkCtx { notes: &note_links, marks: &marks, sect_ends: &sect_ends, native_wps_docx_toc, ..ctx };
+ 
+     // Sections: each section's properties attach to the paragraph that ends it (its story of
+     // header/footer parts included); the section reaching the end of the text is the final one.
+@@ -482,6 +497,7 @@
+         marks: &[],
+         drawn: &[],
+         sect_ends: &[],
++        native_wps_docx_toc: false,
+         budget: &budget,
+         paragraphs: &paragraphs,
+         work: &work,
+@@ -576,6 +592,8 @@
+     /// Where sections end (main-document CPs, sorted): the section mark (0x0C) just before
+     /// each ends the section's last paragraph, it isn't a page break inside it.
+     sect_ends: &'a [u32],
++    /// Only a fresh, independently identified native WPS body intended for DOCX export.
++    native_wps_docx_toc: bool,
+     /// Characters still allowed across every story walk of this document. Story ranges (headers,
+     /// footnotes, text boxes) are hostile and can each span a whole subdocument, so thousands of
+     /// them could otherwise materialise the same text thousands of times; this bounds the total.
+@@ -674,7 +692,7 @@
+ 
+ enum TocKind {
+     Root(String),
+-    Link(String),
++    Link(String, String),
+     Page(String),
+ }
+ 
+@@ -792,6 +810,85 @@
+     cp == cp_end && nested.is_empty()
+ }
+ 
++// A local link and a bare, unquoted TOC switch must agree with the
++// actual CP nesting. This does not reinterpret general field instructions.
++fn toc_docx_words(src: &str) -> Option<Vec<(&str, bool)>> {
++    if !src.is_ascii() || src.len() > 256 { return None; }
++    let b = src.as_bytes();
++    let mut i = 0;
++    let mut result = Vec::new();
++    while i < b.len() {
++        if b[i].is_ascii_whitespace() { i += 1; continue; }
++        if b[i] == b'"' {
++            i += 1;
++            let start = i;
++            while i < b.len() && b[i] != b'"' {
++                if b[i] == b'\\' && b.get(i + 1) == Some(&b'"') { i += 2; }
++                else { i += 1; }
++            }
++            if i == b.len() { return None; }
++            result.push((&src[start..i], true));
++            i += 1;
++            if i < b.len() && !b[i].is_ascii_whitespace() { return None; }
++        } else {
++            let start = i;
++            while i < b.len() && !b[i].is_ascii_whitespace() {
++                if b[i] == b'"' { return None; }
++                i += 1;
++            }
++            result.push((&src[start..i], false));
++        }
++    }
++    Some(result)
++}
++
++fn toc_docx_inherits_h(root: &str, parent: &str, local: &str, child: &str) -> bool {
++    let Some(root) = toc_docx_words(root) else { return false };
++    let Some(parent) = toc_docx_words(parent) else { return false };
++    let Some(child) = toc_docx_words(child) else { return false };
++    let has_h = |xs: &[(&str, bool)]| xs.iter().any(|(s, q)| !q && s.eq_ignore_ascii_case(r"\h"));
++    let Some(anchor) = local.strip_prefix('#') else { return false };
++    // Restrict transfer to an unambiguous document-local HYPERLINK \l;
++    // reject URL fragments, conflicting local switches and additional args.
++    matches!(parent.as_slice(), [(h, false), (l, false), (a, _)]
++        if h.eq_ignore_ascii_case("HYPERLINK") && l.eq_ignore_ascii_case(r"\l") && *a == anchor)
++        && root.first().is_some_and(|(s, q)| !q && s.eq_ignore_ascii_case("TOC"))
++        && has_h(&root[1..])
++        && child.len() >= 2 && !child[0].1 && child[0].0.eq_ignore_ascii_case("PAGEREF")
++        && child[1].0 == anchor && !has_h(&child[2..])
++}
++
++fn toc_decimal_result(ctx: &WalkCtx<'_>, mut cp: u32, end: u32) -> bool {
++    let len = end.saturating_sub(cp);
++    if !(1..=10).contains(&len) { return false; }
++    let mut digits = 0u32;
++    while cp < end {
++        if !ctx.work.charge(1, Cost::Formatting) { return false; }
++        let Ok((c, n)) = ctx.pieces.char_at(ctx.word, cp) else { return false };
++        let Some(d) = c.to_digit(10) else { return false };
++        let Some(next) = digits.checked_mul(10).and_then(|v| v.checked_add(d)) else { return false };
++        digits = next;
++        cp += n;
++    }
++    cp == end && digits > 0
++}
++
++#[cfg(test)]
++#[test]
++fn only_explicit_native_toc_link_intent_is_transferred() {
++    let linked = r#"HYPERLINK \l "_Toc42""#;
++    let root = r#"TOC \o "1-2" \H \u"#;
++    assert!(toc_docx_inherits_h(root, linked, "#_Toc42", r#"pageref "_Toc42""#));
++    assert!(toc_docx_inherits_h(root, r"HYPERLINK \l _Toc42", "#_Toc42", "PAGEREF _Toc42"));
++    assert!(!toc_docx_inherits_h(r#"TOC \t "fake \h""#, linked, "#_Toc42", "PAGEREF _Toc42"));
++    assert!(!toc_docx_inherits_h(root, linked, "#_Toc42", r"PAGEREF _Toc42 \h"));
++    assert!(!toc_docx_inherits_h(root, linked, "#_Toc42", "PAGEREF _Toc43"));
++    assert!(!toc_docx_inherits_h(root, r##"HYPERLINK "#" \l "_Toc42""##, "#_Toc42", "PAGEREF _Toc42"));
++    assert!(!toc_docx_inherits_h(root, r"HYPERLINK \l _Toc1 \l _Toc42", "#_Toc42", "PAGEREF _Toc42"));
++    assert!(!toc_docx_inherits_h(root, r#"HYPERLINK "https://example.org" \l "_Toc42""#,
++        "#_Toc42", "PAGEREF _Toc42"));
++}
++
+ fn toc_plan(ctx: &WalkCtx<'_>, start: u32, cp_end: u32) -> Option<TocPlan> {
+     let limit = cp_end.min(start.saturating_add(32768));
+     let probe = Work::new(u64::from(limit - start));
+@@ -834,7 +931,7 @@
+                     1 if name.eq_ignore_ascii_case("HYPERLINK") => {
+                         let link = hyperlink_target(&instr)?;
+                         if !valid_anchor(link.strip_prefix('#')?) { return None; }
+-                        TocKind::Link(link)
++                        TocKind::Link(link, instr)
+                     }
+                     2 if name.eq_ignore_ascii_case("PAGEREF") => {
+                         let target = tokens.next()?.trim_matches('"');
+@@ -851,6 +948,18 @@
+             '\u{15}' => {
+                 let idx = open.pop()?;
+                 fields[idx].end = cp;
++                // open is precisely [outer TOC, nearest HYPERLINK] here.
++                // Collecting from the native CP walk preserves field order and
++                // does not conflate equal text or a preceding split title link.
++                if ctx.native_wps_docx_toc && let [outer, parent] = open.as_slice()
++                    && let (TocKind::Root(root), TocKind::Link(local, native_parent), TocKind::Page(page)) =
++                        (&fields[*outer].kind, &fields[*parent].kind, &fields[idx].kind)
++                    && toc_docx_inherits_h(root, native_parent, local, page)
++                    && toc_decimal_result(ctx, fields[idx].result, cp)
++                    && let TocKind::Page(page) = &mut fields[idx].kind
++                {
++                    page.push_str(r" \h");
++                }
+                 if open.is_empty() {
+                     let closing = toc_closing_mark(ctx, cp.checked_add(units)?, limit, &probe)?;
+                     if ctx.budget.get() < u64::from(closing-start) || ctx.paragraphs.left.get() <= paras {
+@@ -955,7 +1064,7 @@
+                         pb.push('\u{FFFC}', anchor_props(ctx, cp));
+                         pb.objects.push(InlineObject::FieldStart { instr: instr.clone(), locked:false, dirty:false });
+                     }
+-                    TocKind::Link(target) => link = Some(target.clone()),
++                    TocKind::Link(target, _) => link = Some(target.clone()),
+                 }
+                 frames.push((f.end, f.kind));
+                 ctx.budget.set(ctx.budget.get().saturating_sub(u64::from(f.result-cp-1)));
+@@ -968,7 +1077,7 @@
+                         pb.push('\u{FFFC}', anchor_props(ctx, cp));
+                         pb.objects.push(InlineObject::FieldEnd);
+                     }
+-                    TocKind::Link(_) => link = None,
++                    TocKind::Link(_, _) => link = None,
+                 }
+                 if cp == *end { plan = None; }
+                 cp=cp.saturating_add(1);
