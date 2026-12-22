@@ -1,6 +1,12 @@
-# WPS Office Bridge
+# wpsio
 
-**WPS Office Bridge** 是面向金山 WPS 文字原生 `.wps` 文件的 Rust 库，提供结构读取、局部保真编辑和分页布局接口。Rust crate 名为 `wpsio`，可作为 Wordcraft 的独立依赖。
+**wpsio** 是独立的、面向 WPS 文字原生 `.wps` 文件的 Rust 库，提供结构读取、局部保真编辑和分页布局接口。Rust crate 名为 `wpsio`，可作为 Wordcraft 的独立依赖。
+
+## 工程目标：100% 全格式兼容
+
+以结构、样式、分页、目录、表格和源数据保真为重点，逐项验证兼容性，不能将未验证的格式宣称为已达到 100%。wpsio 是独立开源项目，文档格式名称仅说明兼容范围，不代表官方背书。
+
+[下载 Windows WordCraft 集成测试版](https://github.com/sdbzd/wps-office-bridge/releases) · [开发者接入](INTEGRATION.md)
 
 ## 支持范围
 
@@ -96,4 +102,4 @@ WPSIO_DROP_CAP_SAMPLE=/path/to/drop-cap.wps WPSIO_DROP_CAP_CP=42 \
 
 ## 许可证
 
-MIT 或 Apache-2.0 双许可。[MIT](LICENSE-MIT) · [Apache-2.0](LICENSE-APACHE)
+本项目采用 [MIT 许可证](LICENSE-MIT)。第三方组件仍适用各自的许可证。
