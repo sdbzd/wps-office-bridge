@@ -1,0 +1,285 @@
+name: Publish verified WordCraft WPSIO Windows test 5
+on:
+  push:
+    branches: ['release/wordcraft-wpsio-test-1']
+    paths: ['.github/workflows/promote-wordcraft-wpsio-test-5.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: wordcraft-wpsio-test-5-promotion
+  cancel-in-progress: false
+jobs:
+  promote:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_REPO: sdbzd/wps-office-bridge
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: '6e73260b3988a0aedc4ceba5aec389c12b8661cc'
+      SOURCE_TREE: '148ff01cf9771bf06a54c5e60c6ba856edfbbd16'
+      EXPECTED_PREVIOUS_MAIN: 'c605eae0aa0c9e683e78f88e7ca491ebd8f30d8d'
+      MAIN_MERGE_SHA: '162eb9386366c31643358c9719979c01bbbbd6ab'
+      RUN: '51029983044'
+      BUILD_JOB_ID: '157551218693'
+      SMOKE_JOB_ID: '157590251376'
+      ARTIFACT_ID: '17539961090'
+      ARTIFACT_BYTES: '111831694'
+      ARTIFACT_SHA: '3d54b79511e382beac8dec9eae0576bbc7ebb742bb0da43e30df375181d8f3a3'
+      UI_RUN: '51029983115'
+      UI_JOB_ID: '157551218599'
+      # Human/root verification gate: populate only after exact official PE
+      # reproduces and fixes the 147-page failure on isolated physical Windows.
+      PHYSICAL_GUI_VERIFIED: 'YES'
+      GUI_EXE_SHA: 'd49e054076117a3f7772a7bb2a3b475969cd9c3c47afa94b82b9781a601fa5c1'
+      CLI_EXE_SHA: '75ad625677f8993b823249fb17f54818c831b2144ca25105e06ea89fa428bf17'
+      PHYSICAL_GUI_RECEIPT_SHA: 'e8c8bf6825f604ca6f81db5daabcc9173a6c695bc53dd6bbe777584adcc891b9'
+      TAG: 'wordcraft-wpsio-test.5'
+      PACKAGE: 'wordcraft-wpsio-test.5-windows-x64.zip'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check identities and download exact artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $root = "https://api.github.com/repos/$env:GH_REPO"
+          if ($env:MAIN_MERGE_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:PHYSICAL_GUI_VERIFIED -cne 'YES' -or $env:GUI_EXE_SHA -cnotmatch '^[0-9a-f]{64}$' -or $env:CLI_EXE_SHA -cnotmatch '^[0-9a-f]{64}$' -or $env:PHYSICAL_GUI_RECEIPT_SHA -cnotmatch '^[0-9a-f]{64}$') {
+            throw 'Physical test evidence and exact normal main merge must be verified before promotion'
+          }
+          $source = Invoke-RestMethod "$root/git/commits/$env:SOURCE" -Headers $headers
+          if ($source.sha -ne $env:SOURCE -or $source.tree.sha -ne $env:SOURCE_TREE -or @($source.parents).Count -ne 1 -or $source.parents[0].sha -ne '9ade3fb5322be62cdc89383947f0875552d79af2') { throw 'Candidate source tree or parent changed' }
+          $main = (Invoke-RestMethod "$root/git/ref/heads/main" -Headers $headers).object
+          $merge = Invoke-RestMethod "$root/git/commits/$env:MAIN_MERGE_SHA" -Headers $headers
+          if ($main.type -ne 'commit' -or $main.sha -ne $env:MAIN_MERGE_SHA -or $merge.sha -ne $env:MAIN_MERGE_SHA -or $merge.tree.sha -ne $env:SOURCE_TREE -or @($merge.parents).Count -ne 2 -or $merge.parents[0].sha -ne $env:EXPECTED_PREVIOUS_MAIN -or $merge.parents[1].sha -ne $env:SOURCE) { throw 'Main is not the exact normal two-parent accepted merge' }
+          $workflow = Invoke-RestMethod "$root/contents/.github/workflows/wordcraft-v3-windows.yml?ref=$env:SOURCE" -Headers $headers
+          if ($workflow.sha -ne 'c7d084b4d316cd04e53b82022aed9c7d417258d3') { throw 'Unexpected build workflow' }
+          $uiWorkflow = Invoke-RestMethod "$root/contents/.github/workflows/wordcraft-fast-scroll-windows.yml?ref=$env:SOURCE" -Headers $headers
+          if ($uiWorkflow.sha -ne 'dbf76f22701df94d6aa27b325b9c2b5a53895494') { throw 'Unexpected exact five-test UI workflow' }
+          $oracle = Invoke-RestMethod "$root/contents/integration/wordcraft-v3/smoke.py?ref=$env:SOURCE" -Headers $headers
+          if ($oracle.sha -ne '56a9b28b9f47bf87a09e393b85302f9c3bbef110') { throw 'Native smoke oracle changed' }
+          function Assert-Run($r, $sha, $path, $conclusion) {
+            if ($r.head_sha -ne $sha -or $r.path -ne $path -or $r.event -ne 'push' -or $r.head_branch -ne 'test/windows-integration-20261218' -or $r.head_repository.full_name -ne $env:GH_REPO -or $r.conclusion -ne $conclusion -or $r.status -ne 'completed') { throw "Unexpected run $($r.id)" }
+          }
+          function One-Job($jobs, $id, $name, $finish) {
+            $hits = @($jobs | Where-Object { $_.id -eq [long]$id -and $_.name -eq $name -and $_.status -eq 'completed' -and $_.conclusion -eq $finish })
+            if ($hits.Count -ne 1) { throw "Job not verified: $id $name" }
+            return $hits[0]
+          }
+          function Assert-Step($job, $name, $finish) {
+            $found = @($job.steps | Where-Object { $_.name -eq $name -and $_.status -eq 'completed' -and $_.conclusion -eq $finish })
+            if ($found.Count -ne 1) { throw "Step not verified: $($job.id) $name" }
+          }
+          # Both jobs must be actual successful jobs on this exact runtime source.
+          # No audited-workflow-only predecessor receipt applies to this candidate.
+          $ui = Invoke-RestMethod "$root/actions/runs/$env:UI_RUN" -Headers $headers
+          Assert-Run $ui $env:SOURCE '.github/workflows/wordcraft-fast-scroll-windows.yml' 'success'
+          $uiJobs = (Invoke-RestMethod "$root/actions/runs/$env:UI_RUN/jobs?filter=all&per_page=100" -Headers $headers).jobs
+          $uiJob = One-Job $uiJobs $env:UI_JOB_ID 'windows-fast-scroll' 'success'
+          Assert-Step $uiJob 'Reconstruct exact locked candidate' 'success'
+          Assert-Step $uiJob 'Build only the UI library test executable' 'success'
+          Assert-Step $uiJob 'Execute exact fast-scroll and cross-section ruler regressions' 'success'
+          Assert-Step $uiJob 'Run actions/upload-artifact@v4' 'success'
+          $uiArtifacts = @((Invoke-RestMethod "$root/actions/runs/$env:UI_RUN/artifacts?per_page=100" -Headers $headers).artifacts | Where-Object { $_.name -eq 'wordcraft-fast-scroll-windows-test-log' -and $_.expired -eq $false })
+          if ($uiArtifacts.Count -ne 1) { throw 'Expected one exact UI log artifact' }
+          $uiLog = $uiArtifacts[0]
+          if ($uiLog.workflow_run.id -ne [long]$env:UI_RUN -or $uiLog.workflow_run.head_sha -ne $env:SOURCE -or $uiLog.digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or $uiLog.size_in_bytes -le 0) { throw 'UI log artifact identity invalid' }
+          $uiCreated = [DateTimeOffset]::Parse([string]$uiLog.created_at)
+          if ($uiCreated -lt [DateTimeOffset]::Parse([string]$uiJob.started_at) -or $uiCreated -gt [DateTimeOffset]::Parse([string]$uiJob.completed_at)) { throw 'UI log is outside the exact verified job' }
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --header "Authorization: Bearer $env:GH_TOKEN" --output ui-log.zip "$root/actions/artifacts/$($uiLog.id)/zip"
+          if ($LASTEXITCODE -or ('sha256:' + (Get-FileHash ui-log.zip -Algorithm SHA256).Hash.ToLowerInvariant()) -cne $uiLog.digest) { throw 'UI log artifact digest mismatch' }
+          "Verified exact UI log artifact: $($uiLog.id) $($uiLog.digest)"
+          $run = Invoke-RestMethod "$root/actions/runs/$env:RUN" -Headers $headers
+          Assert-Run $run $env:SOURCE '.github/workflows/wordcraft-v3-windows.yml' 'success'
+          $jobs = (Invoke-RestMethod "$root/actions/runs/$env:RUN/jobs?filter=all&per_page=100" -Headers $headers).jobs
+          $build = One-Job $jobs $env:BUILD_JOB_ID 'windows-x64' 'success'
+          Assert-Step $build 'Reconstruct verified integration source and locked dependencies' 'success'
+          Assert-Step $build 'Build exact Windows candidate; reuse tests only for the audited workflow-only successor' 'success'
+          Assert-Step $build 'Package portable candidate, not a release' 'success'
+          Assert-Step $build 'Run actions/upload-artifact@v4' 'success'
+          $smoke = One-Job $jobs $env:SMOKE_JOB_ID 'native-smoke' 'success'
+          Assert-Step $smoke 'Run actions/download-artifact@v4' 'success'
+          Assert-Step $smoke 'Verify staged binary SHA256 and source receipt' 'success'
+          Assert-Step $smoke 'Run WordCraft engine through the staged Windows CLI' 'success'
+          Assert-Step $smoke 'Run actions/upload-artifact@v4' 'success'
+          $artifact = Invoke-RestMethod "$root/actions/artifacts/$env:ARTIFACT_ID" -Headers $headers
+          if ($artifact.name -ne 'wordcraft-wpsio-v3-windows-x64-candidate' -or $artifact.expired -ne $false -or $artifact.size_in_bytes -ne [long]$env:ARTIFACT_BYTES -or $artifact.digest -ne "sha256:$env:ARTIFACT_SHA" -or $artifact.workflow_run.id -ne [long]$env:RUN -or $artifact.workflow_run.head_sha -ne $env:SOURCE) { throw 'Unexpected final candidate artifact' }
+          $created = [DateTimeOffset]::Parse([string]$artifact.created_at)
+          if ($created -lt [DateTimeOffset]::Parse([string]$smoke.started_at) -or $created -gt [DateTimeOffset]::Parse([string]$smoke.completed_at)) { throw 'Artifact does not belong to the verified smoke job time window' }
+          $ref = Invoke-WebRequest "$root/git/ref/tags/$env:TAG" -Headers $headers -SkipHttpErrorCheck
+          if ($ref.StatusCode -ne 404) { throw "Tag collision or lookup error: $($ref.StatusCode)" }
+          $inventory = gh api --paginate "repos/$env:GH_REPO/releases?per_page=100" --jq '.[] | [.tag_name,.id] | @tsv'
+          if ($LASTEXITCODE) { throw 'Release inventory unavailable' }
+          $matched = @($inventory | Where-Object { $_ -like "$env:TAG`t*" })
+          if ($LASTEXITCODE -or $matched) { throw 'Draft/release collision or lookup error' }
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --header "Authorization: Bearer $env:GH_TOKEN" --output artifact.zip "$root/actions/artifacts/$env:ARTIFACT_ID/zip"
+          if ($LASTEXITCODE -or (Get-FileHash artifact.zip -Algorithm SHA256).Hash -ne $env:ARTIFACT_SHA) { throw 'Artifact ZIP hash mismatch' }
+          $license = Invoke-RestMethod "$root/contents/LICENSE-MIT?ref=$env:SOURCE" -Headers $headers
+          if ($license.sha -ne '1dea29ab7cff4d8d80b1a8e31c9432ef8fb99f79' -or $license.encoding -ne 'base64') { throw 'Root MIT license identity changed' }
+          [IO.File]::WriteAllBytes('LICENSE-WPSIO-MIT', [Convert]::FromBase64String($license.content))
+      - name: Validate the packaged files and make downloadable ZIP
+        shell: pwsh
+        run: |
+          @'
+          import hashlib, os, re, struct, zipfile
+          from pathlib import Path
+          expected = {"wordcraft.exe","wordcraft-cli.exe","LICENSE-MIT","LICENSE-APACHE",
+                      "BUILD-PINS.txt","EVIDENCE-runner-local-Cargo.lock","SHA256SUMS.txt"}
+          ui = (
+              "canvas::tests::fast_scroll_click_edits_the_page_actually_painted",
+              "canvas::tests::markup::fast_cross_section_scroll_click_edits_visible_body_with_rulers",
+              "canvas::tests::markup::margin_handles_of_another_sections_page_are_disabled",
+              "canvas::tests::markup::rulers_stay_shown_when_caret_page_is_scrolled_out_of_view",
+              "canvas::tests::markup::dragging_the_bottom_margin_on_the_ruler_keeps_the_view_and_follows_the_pointer",
+          )
+          with zipfile.ZipFile("ui-log.zip") as logzip:
+              assert logzip.namelist() == ["ui-scroll-test.log"] and logzip.testzip() is None
+              log = logzip.read("ui-scroll-test.log").decode("utf-8-sig")
+              assert log.count("test result: ok. 1 passed; 0 failed;") == len(ui)
+              for test in ui:
+                  assert re.search(r"\btest " + re.escape(test) + r" \.\.\.", log), test
+              assert len(re.findall(r"(?m)^test result:", log)) == len(ui)
+          print("Exact UI tests passed:", *ui, sep="\n")
+          with zipfile.ZipFile("artifact.zip") as z:
+              assert len(z.namelist()) == len(expected) and set(z.namelist()) == expected
+              assert z.testzip() is None
+              manifest = z.read("SHA256SUMS.txt").decode("utf-8-sig")
+              entries = {}
+              for line in manifest.splitlines():
+                  digest, name = line.split()
+                  assert re.fullmatch(r"[0-9a-f]{64}", digest) and name not in entries
+                  entries[name] = digest
+              assert entries == {"wordcraft.exe": os.environ["GUI_EXE_SHA"], "wordcraft-cli.exe": os.environ["CLI_EXE_SHA"]}, "Exact physical/official PE fingerprints mismatch"
+              for name, want in entries.items():
+                  with z.open(name) as f:
+                      header = f.read(64)
+                      assert len(header) == 64 and header[:2] == b"MZ"
+                      pe = struct.unpack_from("<I", header, 60)[0]
+                      assert 64 <= pe <= z.getinfo(name).file_size - 26
+                      f.seek(pe)
+                      assert f.read(6) == b"PE\0\0\x64\x86", name
+                      f.seek(pe + 24)
+                      assert f.read(2) == b"\x0b\x02", name
+                  with z.open(name) as f:
+                      assert hashlib.file_digest(f, "sha256").hexdigest() == want, name
+              pins = z.read("BUILD-PINS.txt").decode("utf-8-sig").splitlines()
+              required = {
+                  os.environ["SOURCE"],
+                  "wordcraft=2082c6265a5bad3c2cf3db4d6f3678a48c75c9a5",
+                  "craft-libs-base=823197fcff9ec689f6e09abca9d6976f64f06f84",
+                  "02f5956811881daad9ea25c87501671b1e140a97",
+              }
+              assert all(pins.count(line) == 1 for line in required), "Exact source or dependency pin receipt missing"
+              assert not any(line.startswith(("tested-runtime-source=", "engine-docbin-docx-tests-run=", "fast-scroll-ui-tests-run=")) for line in pins), "Unexpected reused test receipt for this runtime change"
+              lic = Path("LICENSE-WPSIO-MIT").read_bytes()
+              assert hashlib.sha1(b"blob " + str(len(lic)).encode("ascii") + b"\0" + lic).hexdigest() == "1dea29ab7cff4d8d80b1a8e31c9432ef8fb99f79"
+              assert b"MIT License" in lic and b"wpsio contributors" in lic.lower()
+              package = os.environ["PACKAGE"]
+              with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as out:
+                  for name in sorted(expected):
+                      out.writestr(name, z.read(name))
+                  out.writestr("LICENSE-WPSIO-MIT", lic)
+              with zipfile.ZipFile(package) as out:
+                  assert set(out.namelist()) == expected | {"LICENSE-WPSIO-MIT"}
+                  assert out.testzip() is None
+                  assert out.read("LICENSE-WPSIO-MIT") == lic
+                  for name, want in entries.items():
+                      with out.open(name) as f:
+                          assert hashlib.file_digest(f, "sha256").hexdigest() == want, name
+          print("Verified inner executable SHA-256:", entries)
+          '@ | Set-Content -Encoding utf8 validate.py
+          python validate.py
+          if ($LASTEXITCODE) { throw 'Portable archive validation failed' }
+          "$((Get-FileHash $env:PACKAGE -Algorithm SHA256).Hash.ToLowerInvariant())  $env:PACKAGE" | Set-Content -Encoding ascii SHA256SUMS.txt
+      - name: Make verified draft public as non-Latest prerelease
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $root = "https://api.github.com/repos/$env:GH_REPO"
+          function LatestId {
+            $response = Invoke-WebRequest "$root/releases/latest" -Headers $headers -SkipHttpErrorCheck
+            if ($response.StatusCode -eq 404) { return 'none' }
+            if ($response.StatusCode -ne 200) { throw "Latest lookup failed: $($response.StatusCode)" }
+            return [string](($response.Content | ConvertFrom-Json).id)
+          }
+          function ProtectedRelease([string]$tag, [long]$id, [string]$package, [long]$zipAsset, [long]$sumAsset, [string]$sumDigest, [long]$sumBytes) {
+            $ref = (Invoke-RestMethod "$root/git/ref/tags/$tag" -Headers $headers).object
+            $rel = Invoke-RestMethod "$root/releases/tags/$tag" -Headers $headers
+            if ($ref.type -ne 'commit' -or $ref.sha -ne 'aad9274ae6d40e242d2c82dce201a6f468b74f0d' -or $rel.draft -or !$rel.prerelease -or $rel.id -ne $id -or $rel.tag_name -ne $tag -or $rel.target_commitish -ne $ref.sha -or @($rel.assets).Count -ne 2) { throw "Previous release changed: $tag" }
+            $zip = @($rel.assets | Where-Object { $_.name -eq $package -and $_.id -eq $zipAsset -and $_.size -eq 114609391 -and $_.digest -eq 'sha256:0ca6aa8fd7f5d95b548e33f43be3da6a8b00a63801ec68b96ac5f505c0f884d9' })
+            $sum = @($rel.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' -and $_.id -eq $sumAsset -and $_.size -eq $sumBytes -and $_.digest -eq "sha256:$sumDigest" })
+            if ($zip.Count -ne 1 -or $sum.Count -ne 1) { throw "Previous immutable asset identity changed: $tag" }
+            $assets = @($rel.assets | Sort-Object name | ForEach-Object { "$($_.id):$($_.name):$($_.size):$($_.digest)" })
+            return ([ordered]@{ refType = $ref.type; refSha = $ref.sha; releaseId = $rel.id; target = $rel.target_commitish; prerelease = $rel.prerelease; assets = $assets } | ConvertTo-Json -Depth 4 -Compress)
+          }
+          function PreviousTestState {
+            return ((ProtectedRelease 'wordcraft-wpsio-test.4' 492402209 'wordcraft-wpsio-test.4-windows-x64.zip' 920172565 920172564 '5bdde35a1c1d8d7417ffe573bb2d5460050257c8c335440e86a8b60ee85cc0bb' 106) + (ProtectedRelease 'wordcraft-wpsio-preview.1' 492419195 'wordcraft-wpsio-preview.1-windows-x64.zip' 920239835 920239841 'ca2e7e4060c0ed2abb7be7971c14a3103b0fc86fb7ac562d44032cfd1d27d22e' 109))
+          }
+          function Assert-Main {
+            $head = (Invoke-RestMethod "$root/git/ref/heads/main" -Headers $headers).object
+            if ($head.type -ne 'commit' -or $head.sha -ne $env:MAIN_MERGE_SHA) { throw 'Accepted main merge no longer at expected head' }
+          }
+          Assert-Main
+          $before = LatestId
+          $previousTest = PreviousTestState
+          $notes = @"
+          Windows x64 portable WordCraft + WPSIO integration test, not an official WordCraft release. Extract the ZIP to a separate directory and run wordcraft.exe. Keep original documents; open a copy and save edits as DOCX.
+          
+          - 修复跨节快速滚动后正文无法点击和编辑：非当前节的标尺保留显示，但不再阻挡正文；同节标尺编辑仍可用。Windows 真机复测针对实际 147 页文档，绑定本次发布的 GUI SHA-256。
+          - 保留原生默认 Tab 间隔：公开样本 420 twip（21pt）首存与独立重开验证。
+          - 无原生列表声明时不再虚构编号定义；实际公开样本首存与重开验收。
+          - Windows engine/docbin/docx 2,155 项通过，2 项原有忽略；精确 UI 回归 5 项通过；native CLI smoke 通过。
+          
+          本次没有改动字体或包装策略；不是全部格式或像素级 100% 兼容保证，不承诺写回原生 .wps。WPSIO 自研代码 MIT，保留第三方许可证。
+          Official Windows build and native CLI: https://github.com/$env:GH_REPO/actions/runs/$env:RUN
+          Exact Windows UI regressions: https://github.com/$env:GH_REPO/actions/runs/$env:UI_RUN
+          Exact source: $env:SOURCE
+          "@
+          $newRef = Invoke-WebRequest "$root/git/ref/tags/$env:TAG" -Headers $headers -SkipHttpErrorCheck
+          if ($newRef.StatusCode -ne 404) { throw 'New tag no longer absent before draft creation' }
+          gh release create $env:TAG $env:PACKAGE SHA256SUMS.txt --target $env:SOURCE --draft --prerelease --latest=false --title 'WordCraft + WPSIO Windows test 5' --notes $notes
+          if ($LASTEXITCODE) { throw 'Draft creation failed' }
+          $inventory = gh api --paginate "repos/$env:GH_REPO/releases?per_page=100" --jq '.[] | [.tag_name,.id] | @tsv'
+          if ($LASTEXITCODE) { throw 'Release inventory unavailable' }
+          $matched = @($inventory | Where-Object { $_ -like "$env:TAG`t*" })
+          if ($matched.Count -ne 1) { throw 'Could not identify one exact draft' }
+          $rid = ($matched[0] -split "`t",2)[1]
+          if ($rid -notmatch '^[0-9]+$') { throw 'Invalid draft ID' }
+          function Assert-Release($rel, [bool]$draft) {
+            if ($rel.draft -ne $draft -or !$rel.prerelease -or $rel.tag_name -ne $env:TAG -or $rel.target_commitish -ne $env:SOURCE -or $rel.assets.Count -ne 2) { throw 'Wrong release state' }
+            foreach ($name in @($env:PACKAGE, 'SHA256SUMS.txt')) {
+              $asset = @($rel.assets | Where-Object { $_.name -eq $name })
+              $file = Get-Item -LiteralPath $name
+              $sum = (Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($asset.Count -ne 1 -or $asset[0].size -ne $file.Length -or $asset[0].digest -ne "sha256:$sum") { throw "Wrong asset: $name" }
+            }
+          }
+          Assert-Release (Invoke-RestMethod "$root/releases/$rid" -Headers $headers) $true
+          Assert-Main
+          if ((LatestId) -ne $before -or (PreviousTestState) -ne $previousTest) { throw 'Previous Test.4/Preview.1 or Latest changed before publication' }
+          $draftRef = Invoke-WebRequest "$root/git/ref/tags/$env:TAG" -Headers $headers -SkipHttpErrorCheck
+          if ($draftRef.StatusCode -eq 200) {
+            $target = ($draftRef.Content | ConvertFrom-Json).object
+            if ($target.type -ne 'commit' -or $target.sha -ne $env:SOURCE) { throw 'Draft tag points at unexpected source' }
+          } elseif ($draftRef.StatusCode -ne 404) { throw 'Draft tag lookup failed before publication' }
+          gh release edit $env:TAG --draft=false --prerelease --latest=false
+          if ($LASTEXITCODE) { throw 'Publication failed' }
+          Assert-Release (Invoke-RestMethod "$root/releases/tags/$env:TAG" -Headers $headers) $false
+          $ref = (Invoke-RestMethod "$root/git/ref/tags/$env:TAG" -Headers $headers).object
+          Assert-Main
+          if ($ref.type -ne 'commit' -or $ref.sha -ne $env:SOURCE -or (LatestId) -ne $before -or (PreviousTestState) -ne $previousTest) { throw 'Tag, Latest, Test.4 or Preview.1 changed unexpectedly' }
+          $public = "https://github.com/$env:GH_REPO/releases/download/$env:TAG/$env:PACKAGE"
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --retry-all-errors --retry-delay 3 --retry-max-time 420 --connect-timeout 20 --max-time 180 --output public.zip $public
+          $downloadCode = $LASTEXITCODE
+          $expected = (Get-FileHash -LiteralPath $env:PACKAGE -Algorithm SHA256).Hash
+          if ($downloadCode -ne 0 -or (Get-FileHash -LiteralPath public.zip -Algorithm SHA256).Hash -cne $expected) { throw 'Public re-download checksum did not verify; inspect before retrying' }
+          $publicManifest = "https://github.com/$env:GH_REPO/releases/download/$env:TAG/SHA256SUMS.txt"
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --retry-all-errors --retry-delay 3 --retry-max-time 90 --connect-timeout 20 --max-time 60 --output public-SHA256SUMS.txt $publicManifest
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath public-SHA256SUMS.txt -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath SHA256SUMS.txt -Algorithm SHA256).Hash) { throw 'Public checksum manifest did not verify; inspect before retrying' }
+          "Verified anonymous download: $public"
+          "Public ZIP SHA-256: $($expected.ToLowerInvariant())"
+          "Public ZIP bytes: $((Get-Item -LiteralPath public.zip).Length)"
+          "Physical GUI receipt SHA-256: $env:PHYSICAL_GUI_RECEIPT_SHA"
