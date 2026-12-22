@@ -18,6 +18,7 @@ from prepare_writer_samples import download as download_https, parse_manifest, p
 from verify import ET, read_document, toc, verify
 from verify_linked_docx import verify_linked_candidate, verify_ordinary_identical
 from verify_spacing_docx import verify_spacing_candidate
+from verify_widow_docx import verify_widow_candidate
 
 REF = "4d175476c6d1f5edc677553509cf88e5178de228"
 ARCHIVE_SHA = "510a649fcbcca40be7c45f5861d8aa792c4f577ab110fe251d592bad132a1cb7"
@@ -83,6 +84,7 @@ TABLE_SOURCES = {
 }
 NATIVE_DOCX_LINK_SHA = "754c3f42842402032c563ae79d475fdbd6ce9b8b4bad96ba9f785f59203a562a"
 NATIVE_DOP_SPACING_SHA = "ba4cea0a7b57a6894fcbba6130a56454edcb3ea0abc8cacae986e119bb68a972"
+NATIVE_WIDOW_SHA = "70bdacac70528f988a1820a38a5288ea29ed03df5819cfd70c9cec68ad329e95"
 JOINT_SHA = "2a625ac03a4567218884d1a1f854cf12fe3ee5eef03cf36e42c41ca2880340af"
 JOINT_SOURCES = {
     "lib.rs": "5d7af1d674c559c490f901e6f19cbcdcd7d533b3fbc21faf9835a631e6a91a95",
@@ -275,7 +277,11 @@ def main():
                    help="retain the verified baseline/candidate DOCX pair in a new directory")
     p.add_argument("--wps-docx-spacing-artifacts", type=Path,
                    help="verify and retain same-source linked TOC baseline and DOP-spacing DOCX candidate")
+    p.add_argument("--wps-docx-widow-artifacts", type=Path,
+                   help="verify and retain native source widow-control A/B for Windows WPS")
     args = p.parse_args()
+    if args.wps_docx_widow_artifacts and not args.wps_docx_spacing_artifacts:
+        p.error("--wps-docx-widow-artifacts requires --wps-docx-spacing-artifacts")
     if args.wps_docx_spacing_artifacts and not args.wps_docx_linked_toc:
         p.error("--wps-docx-spacing-artifacts requires --wps-docx-linked-toc")
     if args.linked_docx_artifacts and not args.wps_docx_linked_toc:
@@ -312,6 +318,9 @@ def main():
         if args.wps_docx_spacing_artifacts:
             apply_patch(lib, work, ROOT / "patches" / "native-dop-character-spacing.patch", NATIVE_DOP_SPACING_SHA)
             shutil.copyfile(ROOT / "spacing_docx.rs", lib / "crates/docx/examples/spacing_docx.rs")
+        if args.wps_docx_widow_artifacts:
+            apply_patch(lib, work, ROOT / "patches" / "native-widow-control.patch", NATIVE_WIDOW_SHA)
+            shutil.copyfile(ROOT / "widow_docx.rs", lib / "crates/docx/examples/widow_docx.rs")
         run(["cargo", "test", "--locked", *opt, "-p", "craft-doc-binary", "-p", "craft-docx", "--lib"],
             cwd=lib, env=env, check=True)
         for path, stem in ((native, "toc.docx"), (ordinary, "ordinary.docx")):
@@ -339,6 +348,11 @@ def main():
                      str(native), str(candidate)], cwd=lib, env=env, check=True)
                 baseline = work / "toc.linked.docx"
                 verify_spacing_candidate(baseline, candidate, args.wps_docx_spacing_artifacts)
+                if args.wps_docx_widow_artifacts:
+                    spacing_baseline, widow = candidate, work / "toc.widow.docx"
+                    run(["cargo", "run", "--locked", *opt, "-p", "craft-docx", "--example", "widow_docx", "--",
+                         str(native), str(widow)], cwd=lib, env=env, check=True)
+                    verify_widow_candidate(spacing_baseline, widow, args.wps_docx_widow_artifacts)
         else:
             verify(work, oracle)
 

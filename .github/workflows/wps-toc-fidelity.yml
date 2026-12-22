@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [standalone, joint, joint-pagination, joint-linked-docx, joint-native-spacing]
+        mode: [standalone, joint, joint-pagination, joint-linked-docx, joint-native-spacing, joint-native-widow]
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -43,8 +43,19 @@ jobs:
           path: native-spacing-review/
           if-no-files-found: error
           retention-days: 7
+      - name: Test source-native widow controls
+        if: matrix.mode == 'joint-native-widow'
+        run: python integration/wps-toc-fidelity/run.py --joint --wps-docx-linked-toc --wps-docx-spacing-artifacts native-spacing-review --wps-docx-widow-artifacts native-widow-review
+      - name: Keep the verified widow pair for Windows WPS
+        if: matrix.mode == 'joint-native-widow'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wps-native-widow-review
+          path: native-widow-review/
+          if-no-files-found: error
+          retention-days: 7
       - name: Test the pinned native TOC candidate
-        if: matrix.mode != 'joint-native-spacing'
+        if: matrix.mode != 'joint-native-spacing' && matrix.mode != 'joint-native-widow'
         run: python integration/wps-toc-fidelity/run.py ${{ matrix.mode == 'joint-pagination' && '--joint --page-break-off' || (matrix.mode == 'joint-linked-docx' && '--joint --wps-docx-linked-toc --linked-docx-artifacts native-docx-review' || (matrix.mode == 'joint' && '--joint' || '')) }}
       - name: Keep the verified comparison pair for real WPS
         if: matrix.mode == 'joint-linked-docx'
