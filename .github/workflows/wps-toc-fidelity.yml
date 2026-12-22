@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [standalone, joint]
+        mode: [standalone, joint, joint-pagination]
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -33,4 +33,4 @@ jobs:
         with:
           toolchain: '1.95.0'
       - name: Test the pinned native TOC candidate
-        run: python integration/wps-toc-fidelity/run.py ${{ matrix.mode == 'joint' && '--joint' || '' }}
+        run: python integration/wps-toc-fidelity/run.py ${{ matrix.mode == 'joint-pagination' && '--joint --page-break-off' || (matrix.mode == 'joint' && '--joint' || '') }}
