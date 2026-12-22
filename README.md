@@ -9,9 +9,15 @@
 
 [下载 Windows 测试版](https://github.com/sdbzd/wps-office-bridge/releases) · [接入文档](INTEGRATION.md) · [兼容性清单](STYLE_MATRIX.md)
 
-MIT / Apache-2.0
+MIT
 
 </div>
+
+## 我们的目标：100% 全格式兼容
+
+我们以 **100% 全格式兼容** 为长期工程目标：不仅能打开文件，还要完整保留文档的内容、样式、结构和可编辑性，准确恢复分页、表格、目录、页眉页脚等版式。当前逐项通过真实文档与可复现测试验证，不把尚未通过的功能计入已兼容范围。
+
+**开发版实测亮点：** 一份约 46 MB 的原生公文，经 WordCraft 导入、排版验证保持 147 页、86 个目录锚点；该结果对应特定样本和已验证开发候选，并不代表任意文档都达到相同保真度。最新公开版本以 Releases 说明为准。
 
 ## 为什么需要 wpsio？
 
@@ -119,4 +125,4 @@ WPS、WordCraft 和 Microsoft Word 等名称只用于说明兼容格式、接入
 
 ## License / 许可证
 
-wpsio 采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双许可证。集成版中的第三方组件按各自许可证分发。
+本项目自研代码按 [MIT](LICENSE-MIT) 许可开放。集成版中的第三方组件继续遵守各自许可证及必要的版权声明。
