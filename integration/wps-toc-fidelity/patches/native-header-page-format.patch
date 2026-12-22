@@ -1,0 +1,238 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -294,7 +294,13 @@
+ }
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+-enum NativeTypography { Disabled, Full, TrackingOnly, TrackingAndHeaderInsets }
++enum NativeTypography { Disabled, Full, TrackingOnly, TrackingAndHeaderInsets, TrackingHeaderInsetsAndPage }
++
++/// Test-only native export: preserve directly formatted PAGE results in header text boxes.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_header_page(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, MAX_PARAGRAPHS, true, true, true, true, true, NativeTypography::TrackingHeaderInsetsAndPage)
++}
+ 
+ #[allow(clippy::too_many_arguments)]
+ fn read_limited_with_docx_toc(
+@@ -430,6 +436,7 @@
+         native_wps_docx_widow,
+         native_wps_docx_table_layout,
+         native_wps_docx_tracking: native_tracking,
++        native_header_page: false,
+         native_wps_docx_grid_adherence: native_layout,
+         budget: &budget,
+         paragraphs: &paragraphs,
+@@ -453,19 +460,25 @@
+             if doc.parts.len() >= MAX_PARTS || tb_stories.contains_key(&spid) {
+                 continue;
+             }
+-            let blocks = story_blocks(&ctx, a, b, &mut pics, max_paragraphs)?;
++            let header_text_shape =
++                (pair == fib::pair::PLCF_HDR_TXBX_TXT && !art.main.contains_key(&spid))
++                    .then(|| art.header.get(&spid)).flatten().and_then(|node| match node {
++                        officeart::Node::Shape(shape)
++                            if shape.props.pib.is_none() && (shape.textbox || shape.spt == 202) => Some(shape),
++                        _ => None,
++                    });
++            let story_ctx = WalkCtx {
++                native_header_page: native_tracking && header_text_shape.is_some()
++                    && native_typography == NativeTypography::TrackingHeaderInsetsAndPage,
++                ..ctx
++            };
++            let blocks = story_blocks(&story_ctx, a, b, &mut pics, max_paragraphs)?;
+             let id = doc.add_part(PartKind::TextBox, blocks);
+-            if native_tracking && native_typography == NativeTypography::TrackingAndHeaderInsets
+-                && pair == fib::pair::PLCF_HDR_TXBX_TXT
+-                && !art.main.contains_key(&spid)
++            if native_tracking && matches!(native_typography,
++                NativeTypography::TrackingAndHeaderInsets | NativeTypography::TrackingHeaderInsetsAndPage)
++                && let (Some(part), Some(shape)) = (doc.parts.get_mut(&id), header_text_shape)
+             {
+-                if let (Some(part), Some(officeart::Node::Shape(shape))) =
+-                    (doc.parts.get_mut(&id), art.header.get(&spid))
+-                {
+-                    if shape.props.pib.is_none() && (shape.textbox || shape.spt == 202) {
+-                        part.body.inset = shape.props.explicit_text_insets();
+-                    }
+-                }
++                part.body.inset = shape.props.explicit_text_insets();
+             }
+             tb_stories.insert(spid, id);
+         }
+@@ -606,6 +619,7 @@
+         native_wps_docx_widow: false,
+         native_wps_docx_table_layout: false,
+         native_wps_docx_tracking: false,
++        native_header_page: false,
+         native_wps_docx_grid_adherence: false,
+         budget: &budget,
+         paragraphs: &paragraphs,
+@@ -709,6 +723,7 @@
+     native_wps_docx_table_layout: bool,
+     /// Only direct native WPS CHPX/PRM tracking in the independent export profile.
+     native_wps_docx_tracking: bool,
++    native_header_page: bool,
+     /// Keep vertical-grid adherence independent of signed character spacing.
+     native_wps_docx_grid_adherence: bool,
+     /// Characters still allowed across every story walk of this document. Story ranges (headers,
+@@ -1276,7 +1291,7 @@
+                         f.depth -= 1;
+                         field = Some(f);
+                     } else {
+-                        finish_field(&mut pb, f, ctx.work);
++                        finish_field(&mut pb, f, ctx.work, ctx.native_header_page);
+                     }
+                 }
+                 cp = cp.saturating_add(1);
+@@ -1369,6 +1384,7 @@
+ #[derive(Default)]
+ struct FieldResult {
+     text: String,
++    direct_numeric_format: bool,
+     /// (byte length in `text`, formatting) in order; adjacent runs differ.
+     runs: Vec<(usize, CharProps)>,
+ }
+@@ -1410,7 +1426,7 @@
+ /// The target is copied once per run of equally formatted result text, not per character,
+ /// and each copy is charged to `work` ([`MAX_WORK`]); once that is spent the rest of the
+ /// result is kept as plain text (#3708).
+-fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
++fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work, native_header_page: bool) {
+     let instr = f.instr.trim().to_string();
+     let result = f.sep.unwrap_or_default();
+     if let Some(target) = hyperlink_target(&instr) {
+@@ -1433,10 +1449,89 @@
+         }
+         return;
+     }
+-    pb.push('\u{FFFC}', f.anchor);
++    let mut anchor = f.anchor;
++    if native_header_page && let Some(props) = formatted_page_result(&instr, &result) {
++        anchor.font.clone_from(&props.font);
++        anchor.font_ea.clone_from(&props.font_ea);
++        anchor.size = props.size;
++    }
++    pb.push('\u{FFFC}', anchor);
+     pb.objects.push(InlineObject::Field { instr, result: result.text, locked: false, dirty: false, code: false, form: String::new() });
+ }
+ 
++// Do not copy revisions, styles, mixed formatting, or substitute the cached PAGE value.
++fn formatted_page_result<'a>(instr: &str, result: &'a FieldResult) -> Option<&'a CharProps> {
++    let mut words = instr.split_ascii_whitespace();
++    if !words.next()?.eq_ignore_ascii_case("PAGE") {
++        return None;
++    }
++    if let Some(switch) = words.next()
++        && (switch != r"\*" || !words.next()?.eq_ignore_ascii_case("MERGEFORMAT") || words.next().is_some())
++    {
++        return None;
++    }
++    let [(len, props)] = result.runs.as_slice() else { return None };
++    (result.direct_numeric_format && *len == result.text.len()).then_some(props)
++}
++
++// Only explicitly stored, uniform script font and size on the cache digits. Refuse
++// any disagreement with the effective run (including a character PRM override).
++fn explicit_page_run(grpprl: &[u8], props: &CharProps, fonts: &[String]) -> bool {
++    let mut ids = [None; 4];
++    let mut sizes = [None; 2];
++    for prl in sprm::iter(grpprl) {
++        let slot = match prl.op {
++            0x4A4F => &mut ids[0], 0x4A50 => &mut ids[1], 0x4A51 => &mut ids[2],
++            0x4A5E => &mut ids[3], 0x4A43 => &mut sizes[0], 0x4A61 => &mut sizes[1],
++            _ => continue,
++        };
++        let Ok(bytes) = <[u8; 2]>::try_from(prl.operand) else { return false };
++        if slot.replace(u16::from_le_bytes(bytes)).is_some() { return false }
++    }
++    let [Some(font), Some(ea), Some(hansi), Some(cs)] = ids else { return false };
++    let [Some(size), Some(bidi_size)] = sizes else { return false };
++    if font != ea || font != hansi || font != cs || size != bidi_size || !(2..=3276).contains(&size) {
++        return false;
++    }
++    let Some(name) = fonts.get(font as usize).filter(|n| !n.is_empty()) else { return false };
++    props.font.as_ref() == Some(name) && props.font_ea.as_ref() == Some(name)
++        && props.size == Some(f32::from(size) / 2.0)
++}
++
++#[cfg(test)]
++#[test]
++fn native_header_page_preserves_only_explicit_uniform_numeric_format() {
++    let grpprl = [
++        0x43, 0x4a, 28, 0, 0x4f, 0x4a, 1, 0, 0x50, 0x4a, 1, 0,
++        0x51, 0x4a, 1, 0, 0x5e, 0x4a, 1, 0, 0x61, 0x4a, 28, 0,
++    ];
++    let font = String::from("宋体");
++    let fonts = [String::from("other"), font.clone()];
++    let props = CharProps {
++        font: Some(font.clone()),
++        font_ea: Some(font),
++        size: Some(14.0),
++        ..Default::default()
++    };
++    assert!(explicit_page_run(&grpprl, &props, &fonts));
++    assert!(!explicit_page_run(&grpprl[4..], &props, &fonts));
++    assert!(!explicit_page_run(&grpprl, &CharProps { size: Some(12.0), ..props.clone() }, &fonts));
++    let mut mixed = grpprl;
++    mixed[14] = 0;
++    assert!(!explicit_page_run(&mixed, &props, &fonts));
++    let mut result = FieldResult {
++        text: "12".into(), direct_numeric_format: true, runs: vec![(2, props.clone())],
++    };
++    assert_eq!(formatted_page_result(r"PAGE \* MERGEFORMAT", &result), Some(&props));
++    assert!(formatted_page_result("NUMPAGES", &result).is_none());
++    assert!(formatted_page_result(r"PAGE \# 000", &result).is_none());
++    result.direct_numeric_format = false;
++    assert!(formatted_page_result("PAGE", &result).is_none());
++    result.direct_numeric_format = true;
++    result.runs.push((1, CharProps { size: Some(12.0), ..props }));
++    assert!(formatted_page_result("PAGE", &result).is_none());
++}
++
+ /// `sprmCPicLocation` from a CHPX grpprl: the fc of the picture in the Data stream.
+ fn pic_location(chpx: &[u8]) -> Option<u32> {
+     for prl in sprm::iter(chpx) {
+@@ -1542,7 +1637,12 @@
+         Some(f) => match f.sep.as_mut() {
+             // Inside a field, characters are recorded for the field object instead of shown;
+             // `finish_field` emits the visible text (hyperlink runs or one object anchor).
+-            Some(result) => result.push(c, props),
++            Some(result) => {
++                let direct = ctx.native_header_page && c.is_ascii_digit()
++                    && explicit_page_run(grpprl, &props, ctx.fonts);
++                result.direct_numeric_format = (result.text.is_empty() || result.direct_numeric_format) && direct;
++                result.push(c, props);
++            },
+             None => f.instr.push(c),
+         },
+         None => pb.push(c, props),
+--- a/crates/doc-binary/src/tests.rs
++++ b/crates/doc-binary/src/tests.rs
+@@ -2830,7 +2830,7 @@
+         anchor: craft_wordmodel::props::CharProps::default(),
+     };
+     let work = super::Work::new(u64::MAX);
+-    super::finish_field(&mut super::ParaBuild::default(), f, &work);
++    super::finish_field(&mut super::ParaBuild::default(), f, &work, false);
+     assert_eq!(u64::MAX - work.left.get(), ("http://".len() + n) as u64, "one copy of the target");
+ }
+ 
+@@ -2850,7 +2850,7 @@
+     };
+     let mut pb = super::ParaBuild::default();
+     let budget = super::Work::new(10_000);
+-    super::finish_field(&mut pb, f, &budget);
++    super::finish_field(&mut pb, f, &budget, false);
+     assert_eq!(pb.text.len(), 1000, "all text kept");
+     let linked: usize = pb.runs.iter().filter_map(|r| r.props.link.as_ref()).map(|l| l.len()).sum();
+     assert!(linked <= 10_000, "linked bytes {linked}");
+@@ -2988,7 +2988,7 @@
+     }
+     let f = super::FieldBuild { depth: 1, instr: "HYPERLINK \"http://x\"".into(), sep: Some(result), anchor: CharProps::default() };
+     let mut pb = super::ParaBuild::default();
+-    super::finish_field(&mut pb, f, &super::Work::new(u64::MAX));
++    super::finish_field(&mut pb, f, &super::Work::new(u64::MAX), false);
+     assert_eq!(pb.text, "a\u{e9}\u{20ac}bc");
+     assert_eq!(pb.runs.iter().map(|r| r.len).collect::<Vec<_>>(), [3, 4, 1]);
+     assert!(pb.runs.iter().all(|r| r.props.link.as_deref() == Some("http://x")));
