@@ -1,0 +1,114 @@
+name: WordCraft WPS integration (experimental)
+
+on:
+  push:
+    branches: [ci/wordcraft-integration]
+  pull_request:
+    paths:
+      - 'integration/**'
+      - '.github/workflows/wordcraft-integration.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wordcraft-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      WORDCRAFT_REQUIRE_WINRES: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: wps-office-bridge
+          persist-credentials: false
+      - name: Read upstream lock
+        id: upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref=$(tr -d '\r\n' < wps-office-bridge/integration/wordcraft.rev)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/wordcraft
+          ref: ${{ steps.upstream.outputs.ref }}
+          path: wordcraft
+          persist-credentials: false
+      - name: Apply integration patches
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          patches=(wps-office-bridge/integration/patches/*.patch)
+          test "${#patches[@]}" -gt 0
+          for patch in "${patches[@]}"; do
+            git -C wordcraft apply --check "../$patch"
+            git -C wordcraft apply "../$patch"
+          done
+          git -C wordcraft diff --check
+      - name: Read translation lock
+        id: i18n
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref=$(tr -d '\r\n' < wordcraft/craft-i18n.rev)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-i18n
+          ref: ${{ steps.i18n.outputs.ref }}
+          path: craft-i18n
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Bridge regressions
+        working-directory: wps-office-bridge
+        run: cargo test --locked --release --all-targets
+      - name: Resolve combined lock and build
+        working-directory: wordcraft
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CRAFT_I18N_DIR = (Resolve-Path ../craft-i18n).Path
+          cargo build --release -p wordcraft -p wordcraft-cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo tree --locked -p wordcraft-engine -i wpsio
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Engine regression tests
+        working-directory: wordcraft
+        shell: pwsh
+        run: |
+          $env:CRAFT_I18N_DIR = (Resolve-Path ../craft-i18n).Path
+          cargo test --locked --release -p wordcraft-engine --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package experimental portable binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path portable | Out-Null
+          Copy-Item wordcraft/target/release/wordcraft.exe,wordcraft/target/release/wordcraft-cli.exe portable/
+          Copy-Item wordcraft/Cargo.lock portable/combined-Cargo.lock
+          Copy-Item wordcraft/LICENSE-MIT portable/WordCraft-LICENSE-MIT
+          Copy-Item wordcraft/LICENSE-APACHE portable/WordCraft-LICENSE-APACHE
+          Copy-Item wps-office-bridge/LICENSE-MIT portable/WPSIO-LICENSE-MIT
+          Copy-Item wps-office-bridge/LICENSE-APACHE portable/WPSIO-LICENSE-APACHE
+          Copy-Item wps-office-bridge/integration/BUILD.md portable/BUILD.md
+          $bridge = git -C wps-office-bridge rev-parse HEAD
+          $upstream = git -C wordcraft rev-parse HEAD
+          $i18n = git -C craft-i18n rev-parse HEAD
+          @("bridge=$bridge", "wordcraft=$upstream", "craft-i18n=$i18n", "rustc=$(rustc -V)") | Set-Content portable/BUILD-INFO.txt
+          Get-FileHash portable/*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content portable/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wordcraft-wps-experimental-windows-x64
+          path: portable/
+          if-no-files-found: error
+          retention-days: 14

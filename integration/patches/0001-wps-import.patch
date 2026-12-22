@@ -1,0 +1,49 @@
+diff --git a/crates/engine/Cargo.toml b/crates/engine/Cargo.toml
+--- a/crates/engine/Cargo.toml
++++ b/crates/engine/Cargo.toml
+@@ -25,6 +25,7 @@
+ wordcraft-render = { workspace = true }
+ wordcraft-proof = { workspace = true }
+ wordcraft-docx = { workspace = true }
+ wordcraft-docbin = { workspace = true }
++wpsio = { path = "../../../wps-office-bridge" }
+ wordcraft-pdf = { workspace = true }
+ wordcraft-formats = { workspace = true }
+diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
+--- a/crates/engine/src/io.rs
++++ b/crates/engine/src/io.rs
+@@ -12,6 +12,7 @@
+     "dotx",
+     "dotm",
+     "doc",
+     "dot",
++    "wps",
+     "txt",
+     "md",
+@@ -229,6 +230,26 @@
+ fn read_bytes(name: &str, bytes: &[u8], password: Option<&str>, page: &wordcraft_doc::SectionProps) -> Result<(Document, bool), String> {
+     let ext = ext_of(name);
++    // WPS bridge identifies the actual Writer payload. The existing WordCraft
++    // model readers still own rendering; native preserving writes are not wired.
++    if ext == "wps" {
++        if wordcraft_docx::is_encrypted(bytes) {
++            let mut doc = read_docx(bytes, password).map_err(|e| e.to_string())?;
++            opened(&mut doc);
++            return Ok((doc, true));
++        }
++        if wordcraft_docbin::is_encrypted(bytes) {
++            let (mut doc, encrypted) = open_binary_doc(bytes, password)?;
++            opened(&mut doc);
++            return Ok((doc, encrypted));
++        }
++        let mut doc = match wpsio::WriterSource::from_bytes(bytes).map_err(|e| e.to_string())? {
++            wpsio::WriterSource::Binary(_) => open_binary_doc(bytes, password)?.0,
++            wpsio::WriterSource::Ooxml { package, .. } => read_docx(package, password).map_err(|e| e.to_string())?,
++        };
++        opened(&mut doc);
++        return Ok((doc, false));
++    }
+     if matches!(ext.as_str(), "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot") && wordcraft_docx::is_encrypted(bytes) {
+         let mut doc = read_docx(bytes, password).map_err(|e| e.to_string())?;
+         opened(&mut doc);
+         return Ok((doc, true));
