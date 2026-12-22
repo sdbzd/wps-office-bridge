@@ -1,0 +1,716 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -658,6 +658,220 @@
+     }
+ }
+ 
++// The existing scalar field reader deliberately keeps its old behavior everywhere
++// except a complete, bounded TOC with known inline child fields.
++struct TocPlan {
++    end: u32,
++    fields: std::vec::IntoIter<TocField>,
++}
++
++struct TocField {
++    start: u32,
++    result: u32,
++    end: u32,
++    kind: TocKind,
++}
++
++enum TocKind {
++    Root(String),
++    Link(String),
++    Page(String),
++}
++
++fn toc_prefix(ctx: &WalkCtx<'_>, start: u32, cp_end: u32) -> Option<u32> {
++    // Inspect only a short ASCII prefix before invoking the full validator.
++    let mut peek = start.checked_add(1)?;
++    let mut keyword = String::new();
++    for _ in 0..12 {
++        if peek >= cp_end { return None; }
++        let (ch, n) = ctx.pieces.char_at(ctx.word, peek).ok()?;
++        peek = peek.checked_add(n)?;
++        if ch == ' ' && keyword.is_empty() {
++            continue;
++        }
++        if ch == '\u{14}' && keyword.eq_ignore_ascii_case("TOC") { return Some(peek); }
++        if ch == ' ' { break; }
++        if !ch.is_ascii_alphabetic() || keyword.len() == 3 { return None; }
++        keyword.push(ch);
++    }
++    if !keyword.eq_ignore_ascii_case("TOC") { return None; }
++    for _ in 0..244 {
++        if peek >= cp_end { return None; }
++        let (ch, units) = ctx.pieces.char_at(ctx.word, peek).ok()?;
++        peek = peek.checked_add(units)?;
++        if ch == '\u{14}' { return Some(peek); }
++        if !ch.is_ascii() || ch.is_ascii_control() { return None; }
++    }
++    None
++}
++
++
++fn is_section_mark(ctx: &WalkCtx<'_>, cp: u32, ch: char) -> bool {
++    ch == '\u{C}' && ctx.sect_ends.binary_search(&cp.saturating_add(1)).is_ok()
++}
++
++fn overlay_paragraph<'a>(papx: &'a [u8], prm: PrmRef<'_>, work: &Work) -> std::borrow::Cow<'a, [u8]> {
++    // Apply the piece holding the mark's paragraph/table modifiers after PAPX.
++    let extra = prm_paragraph_sprms(prm, work);
++    if extra.is_empty() {
++        std::borrow::Cow::Borrowed(papx)
++    } else {
++        // Re-frame Prls so trailing PAPX padding cannot absorb the first Prm.
++        let mut joined: Vec<_> = sprm::iter(papx)
++            .flat_map(|p| p.op.to_le_bytes().into_iter().chain(p.operand.iter().copied()))
++            .collect();
++        joined.extend_from_slice(&extra);
++        std::borrow::Cow::Owned(joined)
++    }
++}
++
++fn is_plain_toc_mark(ctx: &WalkCtx<'_>, cp: u32, ch: char, probe: &Work) -> Option<()> {
++    if ch == '\u{7}' { return None; }
++    let fc = ctx.pieces.fc_of_cp(cp)?;
++    let (_, papx) = ctx.papx_bins.papx(ctx.word, fc);
++    plain_toc_paragraph(papx, ctx.pieces.piece_prm(cp), ctx.work, probe)
++}
++
++fn plain_toc_paragraph(papx: &[u8], prm: PrmRef<'_>, import: &Work, probe: &Work) -> Option<()> {
++    // External PAPX can carry table membership. Speculative TOC ownership
++    // declines it rather than expanding it twice or touching the Data stream.
++    if papx.starts_with(&[0x46, 0x66]) { return None; }
++    if let PrmRef::Grpprl { grpprl: Some(g), .. } = prm
++        && import.left.get().min(probe.left.get()) < g.len() as u64
++    {
++        return None; // No reliable effective PAPX with an exhausted budget.
++    }
++    // The TOC scan has its own bounded Prm budget. Do not spend the
++    // importer's charge for a hypothetical paragraph, especially on rejection.
++    let effective = overlay_paragraph(papx, prm, probe);
++    // Decline if either has table membership; a budget exhaustion could later
++    // omit an overlay that cleared raw membership. Speculation must not
++    // register format revisions.
++    if table::decode_with_revs(&effective, None).is_table()
++        || table::decode_with_revs(papx, None).is_table()
++    {
++        return None;
++    }
++    Some(())
++}
++
++fn toc_closing_mark(ctx: &WalkCtx<'_>, mut cp: u32, limit: u32, probe: &Work) -> Option<u32> {
++    while cp < limit {
++        if !ctx.work.charge(1, Cost::Formatting) { return None; }
++        let (ch, units) = ctx.pieces.char_at(ctx.word, cp).ok()?;
++        if matches!(ch, '\r' | '\u{7}') || is_section_mark(ctx, cp, ch) {
++            is_plain_toc_mark(ctx, cp, ch, probe)?;
++            return Some(cp);
++        }
++        cp = cp.checked_add(units)?;
++    }
++    None
++}
++
++// Recover cached text only if the full remaining story was inspected and the
++// sole open frame is the recognized root. Closed or indeterminate cases
++// retain legacy scalar behavior.
++fn toc_definitely_unterminated(ctx: &WalkCtx<'_>, mut cp: u32, cp_end: u32) -> bool {
++    if cp_end.saturating_sub(cp) > 32768 { return false; }
++    let mut nested = Vec::<bool>::new();
++    while cp < cp_end {
++        if !ctx.work.charge(1, Cost::Formatting) { return false; }
++        let Ok((ch, units)) = ctx.pieces.char_at(ctx.word, cp) else { return false };
++        match ch {
++            '\u{13}' if nested.len() < 16 => nested.push(false),
++            '\u{13}' => return false,
++            '\u{14}' if nested.last() == Some(&false) => *nested.last_mut().unwrap() = true,
++            '\u{14}' => return false,
++            '\u{15}' if nested.pop().is_none() => return false,
++            '\u{15}' => {}
++            _ => {}
++        }
++        let Some(next) = cp.checked_add(units) else { return false };
++        cp = next;
++    }
++    cp == cp_end && nested.is_empty()
++}
++
++fn toc_plan(ctx: &WalkCtx<'_>, start: u32, cp_end: u32) -> Option<TocPlan> {
++    let limit = cp_end.min(start.saturating_add(32768));
++    let probe = Work::new(u64::from(limit - start));
++    let mut cp = start;
++    let mut fields: Vec<TocField> = Vec::new();
++    let mut open = Vec::<usize>::new();
++    let mut paras = 0;
++    while cp < limit {
++        if !ctx.work.charge(1, Cost::Formatting) { return None; }
++        let (ch, units) = ctx.pieces.char_at(ctx.word, cp).ok()?;
++        match ch {
++            '\u{13}' => {
++                if fields.len() >= 1024 || open.len() >= 3 { return None; }
++                let level = open.len();
++                let mut instr = String::new();
++                let mut p = cp.checked_add(1)?;
++                loop {
++                    if p >= limit || instr.len() >= 256 || !ctx.work.charge(1, Cost::Formatting) {
++                        return None;
++                    }
++                    let (ch, n) = ctx.pieces.char_at(ctx.word, p).ok()?;
++                    p = p.checked_add(n)?;
++                    if ch == '\u{14}' { break; }
++                    if !ch.is_ascii() || ch.is_ascii_control() { return None; }
++                    instr.push(ch);
++                }
++                // Instructions cannot contain bookmarks whose position the fast path would move.
++                let at = ctx.marks.partition_point(|(mark, _)| *mark <= cp);
++                if ctx.marks.get(at).is_some_and(|(mark, _)| *mark < p) { return None; }
++                let instr = instr.trim().to_owned();
++                let mut tokens = instr.split_ascii_whitespace();
++                let name = tokens.next()?;
++                let valid_anchor = |s: &str| {
++                    s.len() <= 64 && s.starts_with('_') && s.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
++                        && ctx.work.charge(ctx.marks.len() as u64, Cost::Formatting)
++                        && ctx.marks.iter().any(|(_, m)| matches!(m, notes::Mark::Start(t) if t == s))
++                };
++                let kind = match level {
++                    0 if fields.is_empty() && name.eq_ignore_ascii_case("TOC") => TocKind::Root(instr),
++                    1 if name.eq_ignore_ascii_case("HYPERLINK") => {
++                        let link = hyperlink_target(&instr)?;
++                        if !valid_anchor(link.strip_prefix('#')?) { return None; }
++                        TocKind::Link(link)
++                    }
++                    2 if name.eq_ignore_ascii_case("PAGEREF") => {
++                        let target = tokens.next()?.trim_matches('"');
++                        if !valid_anchor(target) { return None; }
++                        TocKind::Page(instr)
++                    }
++                    _ => return None,
++                };
++                open.push(fields.len());
++                fields.push(TocField {start: cp, result: p, end: 0, kind});
++                cp = p;
++                continue;
++            }
++            '\u{15}' => {
++                let idx = open.pop()?;
++                fields[idx].end = cp;
++                if open.is_empty() {
++                    let closing = toc_closing_mark(ctx, cp.checked_add(units)?, limit, &probe)?;
++                    if ctx.budget.get() < u64::from(closing-start) || ctx.paragraphs.left.get() <= paras {
++                        return None;
++                    }
++                    return Some(TocPlan {end: cp, fields: fields.into_iter()});
++                }
++            }
++            '\r' if open.len() == 1 => {
++                // Avoid extending a range field across separate table cell block lists.
++                is_plain_toc_mark(ctx, cp, ch, &probe)?;
++                paras+=1;
++            }
++            '\r' | '\u{7}' | '\u{C}' | '\u{14}' => return None,
++            _ => {}
++        }
++        cp = cp.checked_add(units)?;
++    }
++    None
++}
++
+ /// Walk a CP range, splitting paragraphs at 0x0D/0x07 marks, applying the direct character
+ /// formatting of each CP and the paragraph formatting of each mark. Works for the main
+ /// document and for any subdocument range (headers, footers, notes…). Field characters,
+@@ -677,6 +891,10 @@
+     // the end character, then emitted as one object (hyperlinks keep their result text).
+     let mut field: Option<FieldBuild> = None;
+     let mut fmt = FmtState::default();
++    let mut plan = None::<(u32, std::iter::Peekable<std::vec::IntoIter<TocField>>)>;
++    let mut frames = Vec::<(u32, TocKind)>::new();
++    let mut link = None::<String>;
++    let mut hidden_toc_instruction_end = cp_start;
+     while cp < cp_end {
+         // Bookmark boundaries at this CP (main-document walks only; subdocument walks get
+         // an empty table and `cp` never matches the main-document CPs).
+@@ -705,8 +923,60 @@
+             break;
+         }
+         ctx.budget.set(ctx.budget.get() - 1);
++        if cp < hidden_toc_instruction_end {
++            cp += units;
++            continue; // The normal mark walk still visits each skipped CP.
++        }
++        if c == '\u{13}' && field.is_none() && plan.is_none()
++            && let Some(sep_after) = toc_prefix(ctx, cp, cp_end)
++        {
++            plan = toc_plan(ctx, cp, cp_end).map(|p| (p.end, p.fields.peekable()));
++            if plan.is_none() && toc_definitely_unterminated(ctx, sep_after, cp_end) {
++                // An unclosed outer TOC must not swallow its cached result or
++                // remaining story; complete unsupported fields stay legacy.
++                // A validated short ASCII instruction may contain native
++                // bookmark CPs. Consume it silently through the regular walk
++                // instead of skipping those boundaries, including at story EOF.
++                if marks.peek().is_some_and(|&&(mark, _)| mark < sep_after) {
++                    hidden_toc_instruction_end = sep_after;
++                    cp += units;
++                } else {
++                    ctx.budget.set(ctx.budget.get().saturating_sub(u64::from(sep_after-cp-1)));
++                    cp = sep_after;
++                }
++                continue;
++            }
++        }
++        if let Some((end, fields)) = &mut plan {
++            if fields.peek().is_some_and(|f| f.start == cp) {
++                let f = fields.next().expect("matched planned TOC field");
++                match &f.kind {
++                    TocKind::Root(instr) | TocKind::Page(instr) => {
++                        pb.push('\u{FFFC}', anchor_props(ctx, cp));
++                        pb.objects.push(InlineObject::FieldStart { instr: instr.clone(), locked:false, dirty:false });
++                    }
++                    TocKind::Link(target) => link = Some(target.clone()),
++                }
++                frames.push((f.end, f.kind));
++                ctx.budget.set(ctx.budget.get().saturating_sub(u64::from(f.result-cp-1)));
++                cp=f.result;
++                continue;
++            }
++            if frames.last().is_some_and(|(end, _)| *end == cp) {
++                match frames.pop().expect("matched planned TOC end").1 {
++                    TocKind::Root(_) | TocKind::Page(_) => {
++                        pb.push('\u{FFFC}', anchor_props(ctx, cp));
++                        pb.objects.push(InlineObject::FieldEnd);
++                    }
++                    TocKind::Link(_) => link = None,
++                }
++                if cp == *end { plan = None; }
++                cp=cp.saturating_add(1);
++                continue;
++            }
++        }
+         // A section mark (0x0C) at a section's end is that section's last paragraph mark.
+-        let section_mark = c == '\u{C}' && ctx.sect_ends.binary_search(&cp.saturating_add(1)).is_ok();
++        let section_mark = is_section_mark(ctx, cp, c);
+         match c {
+             '\r' | '\u{7}' | '\u{C}' if c != '\u{C}' || section_mark => {
+                 if !ctx.paragraphs.spend() {
+@@ -717,20 +987,8 @@
+                 let fc_mark = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
+                 let (istd, papx) = ctx.papx_bins.papx(ctx.word, fc_mark);
+                 let papx = paragraph_papx_with_budget(papx, ctx.data, ctx.work);
+-                // The Prm of the piece holding the mark adds its paragraph sprms after the PAPX's
+-                // ([MS-DOC] §2.4.6.1, step 5), as Word 6/95's fast saves record a paragraph change.
+-                let extra = prm_paragraph_sprms(ctx.pieces.piece_prm(cp), ctx.work);
+-                let combined;
+-                let papx: &[u8] = if extra.is_empty() {
+-                    papx
+-                } else {
+-                    // Re-framed from its Prls, so that a pad byte at its end can't swallow the
+-                    // first appended opcode.
+-                    let mut v: Vec<u8> = sprm::iter(papx).flat_map(|p| p.op.to_le_bytes().into_iter().chain(p.operand.iter().copied())).collect();
+-                    v.extend_from_slice(&extra);
+-                    combined = v;
+-                    &combined
+-                };
++                let papx = overlay_paragraph(papx, ctx.pieces.piece_prm(cp), ctx.work);
++                let papx = papx.as_ref();
+                 if let Some(st) = ctx.raw_styles.get(istd as usize).filter(|s| !s.name.is_empty()) {
+                     pb.props.style = Some(fmt::style_id(&st.name));
+                 }
+@@ -837,16 +1095,16 @@
+                     pb.objects.push(InlineObject::NoteRef { kind: *kind, id: *id, custom: String::new() });
+                 }
+             }
+-            '\t' => push_formatted(&mut pb, cp, '\t', ctx, field.as_mut(), &mut fmt),
+-            '\u{B}' => push_formatted(&mut pb, cp, '\n', ctx, field.as_mut(), &mut fmt),
+-            '\u{C}' => push_formatted(&mut pb, cp, '\u{C}', ctx, field.as_mut(), &mut fmt),
+-            '\u{E}' => push_formatted(&mut pb, cp, '\u{E}', ctx, field.as_mut(), &mut fmt),
+-            '\u{1E}' => push_formatted(&mut pb, cp, '\u{2011}', ctx, field.as_mut(), &mut fmt),
+-            '\u{1F}' => push_formatted(&mut pb, cp, '\u{AD}', ctx, field.as_mut(), &mut fmt),
++            '\t' => push_formatted(&mut pb, cp, '\t', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{B}' => push_formatted(&mut pb, cp, '\n', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{C}' => push_formatted(&mut pb, cp, '\u{C}', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{E}' => push_formatted(&mut pb, cp, '\u{E}', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{1E}' => push_formatted(&mut pb, cp, '\u{2011}', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{1F}' => push_formatted(&mut pb, cp, '\u{AD}', ctx, field.as_mut(), link.as_deref(), &mut fmt),
+             // Object anchors, comment references and other special characters are dropped
+             // (or handled by later passes).
+             c if (c as u32) < 0x20 => {}
+-            c => push_formatted(&mut pb, cp, c, ctx, field.as_mut(), &mut fmt),
++            c => push_formatted(&mut pb, cp, c, ctx, field.as_mut(), link.as_deref(), &mut fmt),
+         }
+         cp = cp.saturating_add(units);
+     }
+@@ -987,7 +1245,7 @@
+ /// plus the piece's Prm, over the paragraph style's base character props. Inside a field,
+ /// the character is recorded into the instruction or the cached result instead of (or as
+ /// well as) the visible text.
+-fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, field: Option<&mut FieldBuild>, st: &mut FmtState<'a>) {
++fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, field: Option<&mut FieldBuild>, link: Option<&str>, st: &mut FmtState<'a>) {
+     // The piece and the CHPX run of the previous character usually cover this one too.
+     let span = match st.span.filter(|s| s.contains(cp)) {
+         Some(s) => Some(s),
+@@ -1027,11 +1285,16 @@
+     // A symbol character (Insert › Symbol) is stored as the placeholder U+0028 with
+     // sprmCSymbol carrying the font and the character code ([MS-DOC] §2.6.1).
+     let symbol = if c == '(' { symbol_operand(grpprl) } else { None };
+-    if field.is_none() && symbol.is_none() {
++    if field.is_none() && link.is_none() && symbol.is_none() {
+         pb.push_shared(c, &m.props, st.generation);
+         return;
+     }
+     let mut props = m.props.clone();
++    if let Some(link) = link
++        && ctx.work.charge(link.len() as u64, Cost::LinkTarget)
++    {
++        props.link = Some(link.to_owned());
++    }
+     let mut c = c;
+     if let Some((ftc, xchar)) = symbol {
+         if let Some(font) = ctx.fonts.get(usize::from(ftc)) {
+@@ -1236,3 +1499,22 @@
+ 
+ #[cfg(test)]
+ mod tests;
++
++#[cfg(test)]
++#[test]
++fn speculative_table_prm_leaves_budget_for_actual_paragraph() {
++    let grpprl = [0x16, 0x24, 1]; // sprmPFInTable
++    let prm = PrmRef::Grpprl { index: 0, grpprl: Some(&grpprl) };
++    let import = Work::new(grpprl.len() as u64);
++    let probe = Work::new(grpprl.len() as u64);
++    assert!(plain_toc_paragraph(&[], prm, &import, &probe).is_none());
++    assert_eq!(import.left.get(), grpprl.len() as u64);
++    assert_eq!(probe.left.get(), 0);
++    let effective = overlay_paragraph(&[], prm, &import);
++    assert!(table::decode_with_revs(&effective, None).is_table());
++    assert_eq!(import.left.get(), 0);
++    assert!(import.dropped().is_empty());
++    let import = Work::new(grpprl.len() as u64);
++    assert!(plain_toc_paragraph(&[], prm, &import, &probe).is_none());
++    assert_eq!(import.left.get(), grpprl.len() as u64);
++}
+--- a/crates/doc-binary/src/notes.rs
++++ b/crates/doc-binary/src/notes.rs
+@@ -68,13 +68,54 @@
+ /// walk. Hidden bookmarks (leading `_`) are kept: the engine can decide.
+ pub(crate) fn parse_bookmarks(table: &[u8], fib: &crate::fib::Fib) -> Vec<(u32, Mark)> {
+     let names = fib.pair(crate::fib::pair::STTBF_BKMK).and_then(|(fc, lcb)| sttb_strings(table, fc, lcb)).unwrap_or_default();
+-    let starts = fib.pair(crate::fib::pair::PLCF_BKF).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 4)).unwrap_or_default();
+-    let ends = fib.pair(crate::fib::pair::PLCF_BKL).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 2)).unwrap_or_default();
+-    let n = starts.len().saturating_sub(1).min(ends.len().saturating_sub(1)).min(names.len()).min(MAX);
++    let starts_pair = fib.pair(crate::fib::pair::PLCF_BKF);
++    let ends_pair = fib.pair(crate::fib::pair::PLCF_BKL);
++    let starts = starts_pair.and_then(|(fc, lcb)| plc_of(table, fc, lcb, 4)).unwrap_or_default();
++    let count = names.len().min(MAX);
++    let cp_bytes = (count + 1) * 4;
++    // A canonical PlcfBkl stores only CPs. PlcfBkf owns the references to
++    // those ends, and can legitimately refer to them out of name order.
++    let Some((fc, start_lcb)) = starts_pair else { return Vec::new() };
++    let Some((_, end_lcb)) = ends_pair else { return Vec::new() };
++    if start_lcb as usize != cp_bytes + count * 4 { return Vec::new(); }
++    let indexed = if end_lcb as usize == cp_bytes {
++        let at = fc as usize;
++        let Some(records) = at.checked_add(cp_bytes).and_then(|first|
++            at.checked_add(start_lcb as usize).and_then(|last| table.get(first..last)))
++        else { return Vec::new(); };
++        Some(records)
++    } else if end_lcb as usize == cp_bytes + count * 2 {
++        None // The historical two-byte-row representation in its exact shape.
++    } else {
++        return Vec::new();
++    };
++    let mut uses = vec![0u8; count];
++    if let Some(records) = indexed {
++        for r in records.chunks_exact(4) {
++            let i = usize::from(u16::from_le_bytes([r[0], r[1]]));
++            if let Some(n) = uses.get_mut(i) { *n = n.saturating_add(1); }
++        }
++    }
++    let ends = ends_pair.and_then(|(fc, lcb)| plc_of(table, fc, lcb, if indexed.is_some() { 0 } else { 2 })).unwrap_or_default();
++    let n = starts.len().saturating_sub(1).min(ends.len().saturating_sub(1)).min(count);
+     let mut out = Vec::with_capacity(n * 2);
+     for i in 0..n {
+-        let (Some(&a), Some(&b)) = (starts.get(i), ends.get(i)) else { break };
+-        if b < a {
++        let idx = if let Some(records) = indexed {
++            let Some(bytes) = records.get(i * 4..i * 4 + 2) else { continue };
++            usize::from(u16::from_le_bytes([bytes[0], bytes[1]]))
++        } else {
++            i
++        };
++        // Drop every start claiming an ambiguous/out-of-range canonical end.
++        if idx >= ends.len().saturating_sub(1)
++            || (indexed.is_some() && uses.get(idx) != Some(&1))
++        { continue; }
++        let (Some(&a), Some(&b)) = (starts.get(i), ends.get(idx)) else { continue };
++        // The main story walk consumes only CPs below ccp.text. An
++        // indexed bookmark ending exactly at the terminal boundary cannot
++        // be represented without moving its end or adding a paragraph.
++        // Omit both markers rather than importing a dangling start.
++        if b < a || (indexed.is_some() && b >= fib.ccp.text) {
+             continue;
+         }
+         if let Some(name) = names.get(i) {
+--- a/crates/doc-binary/src/tests.rs
++++ b/crates/doc-binary/src/tests.rs
+@@ -3388,3 +3388,258 @@
+     assert_eq!(tbl.rows[0].cells[0].props.width, Some(90.0));
+     assert_eq!(tbl.rows[0].cells[0].props.fmt_change.as_deref().and_then(|c| c.old.width), Some(72.0));
+ }
++
++
++fn scalar_toc(d: &craft_wordmodel::Document) -> bool {
++    use craft_wordmodel::{Block, InlineObject};
++    fn has(b: &Block) -> bool {
++        if let Some(p)=b.as_para() {
++            return p.objects.iter().any(|o| matches!(o,InlineObject::Field{instr,..} if instr.trim_start().starts_with("TOC ")))
++        }
++        if let Some(t)=b.as_table() {
++            return t.rows.iter().flat_map(|r|&r.cells).flat_map(|c|c.blocks.iter()).any(|b| has(b));
++        }
++        false
++    }
++    d.body.iter().any(|b| has(b))
++}
++
++#[test]
++fn recognized_unterminated_toc_keeps_surrounding_text() {
++    use craft_wordmodel::StoryRef;
++    let text = "before\r\x13TOC \\h\x14list\rkeep_after\r";
++    let d=read(&struct_doc(&structured_spec(text,text.len() as u32))).unwrap();
++    assert!(!scalar_toc(&d));
++    assert!(d.field_ranges(StoryRef::Body).is_empty());
++    let out=d.plain_text(StoryRef::Body);
++    assert!(out.contains("before") && out.contains("list") && out.contains("keep_after"),"{out:?}");
++}
++
++#[test]
++fn complete_unsupported_toc_retains_legacy_scalar_field() {
++    use craft_wordmodel::StoryRef;
++    for text in [
++        "before\r\x13TOC \\h\x14\x13PAGEREF _existing\x144\x15\x15\rkeep_after\r",
++        "before\r\x13TOC \\h\x14\x13HYPERLINK \\l _stale\x14item\x15\x15\rkeep_after\r",
++        "before\r\x13TOC \\h\x14\x13HYPERLINK \\l OrdinaryMark\x14item\x15\x15\rkeep_after\r",
++        "before\r\x13TOC \\h\x14\x13PAGE\x14\x13PAGE\x14\x13PAGE\x141\x15\x15\x15\x15\rkeep_after\r",
++    ] {
++        let count=text.len() as u32;
++        let mut spec=structured_spec(text,count);
++        spec.extra_pairs=vec![(21,sttbf_bkmk(&["_existing","OrdinaryMark"])),
++            (22,plc(&[1,3,count],&[0,0,0,0,1,0,0,0])),(23,plc(&[2,4,count],&[]))];
++        let d=read(&struct_doc(&spec)).unwrap();
++        assert!(d.field_ranges(StoryRef::Body).is_empty(), "{text:?}");
++        assert!(!d.has_unbalanced_field_ranges(), "{text:?}");
++        assert!(scalar_toc(&d), "{text:?}");
++        assert!(d.plain_text(StoryRef::Body).contains("keep_after"), "{text:?}");
++    }
++}
++
++#[test]
++fn overlong_toc_is_not_materialized_as_a_range() {
++    use craft_wordmodel::StoryRef;
++    let text: &'static str=Box::leak(format!("before\r\x13TOC \\h\x14{}\x15\rkeep_after\r","T".repeat(33000)).into_boxed_str());
++    let d=read(&struct_doc(&structured_spec(text,text.len() as u32))).unwrap();
++    assert!(d.field_ranges(StoryRef::Body).is_empty());
++    assert!(scalar_toc(&d));
++    assert!(!d.has_unbalanced_field_ranges());
++    assert!(d.plain_text(StoryRef::Body).contains("keep_after"));
++}
++
++#[test]
++fn toc_checks_closing_paragraph_ownership() {
++    use craft_wordmodel::StoryRef;
++    let text = "\x13TOC \\h\x14body\rclosing\x15\rkeep_after\r";
++    let start = text.find("closing").unwrap() as u32;
++    let out = text.find("keep_after").unwrap() as u32;
++    let mut spec = structured_spec(text,text.len() as u32);
++    let plain = read(&struct_doc(&spec)).unwrap();
++    assert_eq!(plain.field_ranges(StoryRef::Body).len(),1);
++    spec.papx_entries = vec![(0,0,vec![]),(start,0,grpprl(&[(0x2416,&[1])])),(out,0,vec![])];
++    let crossing = read(&struct_doc(&spec)).unwrap();
++    assert!(crossing.body.iter().any(|b| b.as_table().is_some()));
++    assert!(crossing.field_ranges(StoryRef::Body).is_empty());
++    assert!(!crossing.has_unbalanced_field_ranges());
++    assert!(scalar_toc(&crossing));
++    assert!(crossing.plain_text(StoryRef::Body).contains("keep_after"));
++}
++
++#[test]
++fn toc_checks_effective_piece_prm_table_ownership() {
++    use craft_wordmodel::StoryRef;
++    let spec = RichSpec {
++        text:"\x13TOC \\h\x14item\x15\rkeep_after\r",
++        styles:vec![(1,0x0FFF,"Normal",Vec::new(),Vec::new())],
++        fonts:vec!["Times New Roman"], chpx_runs:vec![(0,Vec::new())],
++        papx_entries:vec![(0,0,Vec::new())],
++    };
++    let plain=read(&rich_doc(&spec)).unwrap();
++    assert_eq!(plain.field_ranges(StoryRef::Body).len(),1);
++    let effective=read(&rich_doc_with(&spec,&RichExtra {
++        prm:1,prcs:vec![grpprl(&[(0x2416,&[1])])],..Default::default()
++    })).unwrap();
++    assert!(effective.body.iter().any(|b| b.as_table().is_some()));
++    assert!(effective.field_ranges(StoryRef::Body).is_empty());
++    assert!(!effective.has_unbalanced_field_ranges());
++    assert!(scalar_toc(&effective));
++}
++
++#[test]
++fn indexed_bookmarks_retain_distinct_end_offsets_and_reject_invalid_rows() {
++    use craft_wordmodel::InlineObject;
++    let text="abcde\r";
++    let count=text.len() as u32;
++    let fixtures=[
++        ((1,0),0,vec![("A",true,1),("B",true,2),("B",false,3),("A",false,4)]),
++        ((0,0),0,vec![]),
++        ((2,0),0,vec![("B",true,2),("B",false,3)]),
++        ((1,0),1,vec![]),
++        ((1,0),4,vec![("A",true,1),("B",true,2),("A",false,3),("B",false,4)]),
++    ];
++    for ((i,j),extra,want) in fixtures {
++        let mut spec=structured_spec(text,count);
++        let starts=plc(&[1,2,count], &[i,0,0,0,j,0,0,0]);
++        let ends=plc(&[3,4,count], &[0,0,0,0][..extra]);
++        spec.extra_pairs=vec![(21,sttbf_bkmk(&["A","B"])),(22,starts),(23,ends)];
++        let doc=read(&struct_doc(&spec)).unwrap();
++        let p=para0(&doc);
++        let mut offset=0;
++        let mut actual=vec![];
++        let mut objs=p.objects.iter();
++        for ch in p.text.chars() {
++            if ch=='\u{FFFC}' {
++                match objs.next().unwrap() {
++                    InlineObject::BookmarkStart{name} => actual.push((name.as_str(),true,offset)),
++                    InlineObject::BookmarkEnd{name} => actual.push((name.as_str(),false,offset)),
++                    _ => panic!("unexpected object"),
++                }
++            } else {
++                offset+=1;
++            }
++        }
++        assert_eq!(actual,want);
++    }
++}
++
++#[test]
++fn a_canonical_bookmark_at_story_end_does_not_emit_an_orphan() {
++    use craft_wordmodel::InlineObject;
++    let text = "abcde\r";
++    let end = text.len() as u32;
++    let mut spec = structured_spec(text, end);
++    // A's canonical indexed end is after the terminal paragraph mark, where
++    // the model cannot place it exactly. B's ordinary match must remain.
++    spec.extra_pairs = vec![
++        (21, sttbf_bkmk(&["A", "B"])),
++        (22, plc(&[1, 2, end], &[1, 0, 0, 0, 0, 0, 0, 0])),
++        (23, plc(&[3, end, end], &[])),
++    ];
++    let doc = read(&struct_doc(&spec)).unwrap();
++    let p = para0(&doc);
++    let mut position = 0;
++    let mut objects = p.objects.iter();
++    let mut marks = vec![];
++    for ch in p.text.chars() {
++        if ch == '\u{FFFC}' {
++            match objects.next().unwrap() {
++                InlineObject::BookmarkStart { name } => marks.push((name.as_str(), true, position)),
++                InlineObject::BookmarkEnd { name } => marks.push((name.as_str(), false, position)),
++                _ => panic!("unexpected object"),
++            }
++        } else {
++            position += 1;
++        }
++    }
++    assert_eq!(marks, [("B", true, 2), ("B", false, 3)]);
++    assert_eq!(p.text.replace('\u{FFFC}', ""), "abcde");
++    assert_eq!(doc.body.len(), 1);
++}
++
++
++#[test]
++fn toc_pointing_to_declined_terminal_bookmark_uses_legacy_fallback() {
++    use craft_wordmodel::{InlineObject, StoryRef};
++    let text = "\x13TOC \\h\x14\x13HYPERLINK \\l _terminal\x14item\x15\x15\rheading\r";
++    let end = text.len() as u32;
++    let start = text.find("heading").unwrap() as u32;
++    let mut spec = structured_spec(text, end);
++    spec.extra_pairs = vec![
++        (21, sttbf_bkmk(&["_terminal"])),
++        (22, plc(&[start, end], &[0, 0, 0, 0])),
++        (23, plc(&[end, end], &[])),
++    ];
++    let d = read(&struct_doc(&spec)).unwrap();
++    assert!(scalar_toc(&d));
++    assert!(d.field_ranges(StoryRef::Body).is_empty());
++    assert!(!d.has_unbalanced_field_ranges());
++    for para in d.body.iter().filter_map(|b| b.as_para()) {
++        assert!(!para.runs.iter().any(|r| r.props.link.as_deref() == Some("#_terminal")));
++        assert!(!para.objects.iter().any(|o| matches!(o,
++            InlineObject::BookmarkStart { name } | InlineObject::BookmarkEnd { name } if name == "_terminal")));
++    }
++    assert!(d.plain_text(StoryRef::Body).contains("heading"));
++}
++
++#[test]
++fn combined_toc_declines_external_papx_table_ownership() {
++    use craft_wordmodel::StoryRef;
++    let text = "intro\r\x13TOC \\h\x14interior\rclosing\x15\rkeep_after\r";
++    let plain=read(&struct_doc(&structured_spec(text,text.len() as u32))).unwrap();
++    assert_eq!(plain.field_ranges(StoryRef::Body).len(),1);
++    let offset = |s| text.find(s).unwrap() as u32;
++    let table_sprms = grpprl(&[(0x2416,&[1])]);
++    for (table_paragraph, next_paragraph) in [("\x13TOC","closing"),("closing","keep_after")] {
++        let mut spec = structured_spec(text,text.len() as u32);
++        spec.data_stream = [(table_sprms.len() as u16).to_le_bytes().to_vec(), table_sprms.clone()].concat();
++        spec.papx_entries = vec![
++            (0,0,vec![]),
++            (offset(table_paragraph),0,vec![0x46,0x66,0,0,0,0]),
++            (offset(next_paragraph),0,vec![]),
++        ];
++        let parsed=read(&struct_doc(&spec)).unwrap();
++        assert!(parsed.body.iter().any(|b| b.as_table().is_some()),"{table_paragraph}");
++        assert!(parsed.field_ranges(StoryRef::Body).is_empty(),"{table_paragraph}");
++        assert!(!parsed.has_unbalanced_field_ranges());
++        assert!(scalar_toc(&parsed));
++        assert!(parsed.plain_text(StoryRef::Body).contains("keep_after"));
++    }
++}
++
++#[test]
++fn unterminated_toc_retains_instruction_bookmarks_even_at_story_end() {
++    use craft_wordmodel::{InlineObject, StoryRef};
++    for (text,start,close,expected,second) in [
++        ("A\x13TOC \\h\x14xyz\rpost\r",3,10,"A<B>x</B>yz",Some("post")),
++        ("A\x13TOC \\h\x14",0,7,"<B>A</B>",None),
++    ] {
++        let end=text.len() as u32;
++        let mut spec=structured_spec(text,end);
++        spec.extra_pairs=vec![
++            (21,sttbf_bkmk(&["B"])),
++            (22,plc(&[start,end],&[0,0,0,0])),
++            (23,plc(&[close,end],&[])),
++        ];
++        let d=read(&struct_doc(&spec)).unwrap();
++        assert!(d.field_ranges(StoryRef::Body).is_empty());
++        assert!(!d.has_unbalanced_field_ranges());
++        assert!(!scalar_toc(&d));
++        let mut paras=d.body.iter().filter_map(|b| b.as_para());
++        let first=paras.next().unwrap();
++        let mut objects=first.objects.iter();
++        let mut annotated=String::new();
++        for c in first.text.chars() {
++            match c {
++                '\u{FFFC}' => match objects.next().unwrap() {
++                    InlineObject::BookmarkStart { name } if name=="B" => annotated.push_str("<B>"),
++                    InlineObject::BookmarkEnd { name } if name=="B" => annotated.push_str("</B>"),
++                    unexpected => panic!("unexpected object {unexpected:?}"),
++                },
++                _ => annotated.push(c),
++            }
++        }
++        assert_eq!(annotated,expected);
++        assert!(objects.next().is_none());
++        assert_eq!(paras.next().map(|p|p.text.as_str()),second);
++    }
++}
