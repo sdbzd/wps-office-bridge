@@ -32,12 +32,14 @@ for repo, rev in [(wc, word_sha), (craft, craft_sha)]:
     require(not git(repo, "status", "--porcelain"), f"dirty checkout {repo.name}")
 require(git(craft, "rev-parse", "HEAD^{tree}") == craft_tree, "wrong craft-libs base tree")
 rows = (base / "craft-libs.sha256").read_text(encoding="ascii").splitlines()
-require(len(rows) == 28, "expected 19 base overlays and nine V3 supplemental patches")
+require(len(rows) == 30, "expected 19 base overlays and eleven V3 supplemental patches")
 require(rows[23].startswith("2e74f3d37a4867b3f4d84c4926a102774fb7ea1d0cc8738a2dd46a34fbb307d5  "), "V3 checked width overlay missing")
 require(rows[24] == "b818fa9caca640d405b3c730061d2027bc41b45817757e37922e7c72bda5b308  integration/wordcraft-v3/native-autofit-dxa.patch", "V3 AutoFit width overlay missing")
 require(rows[25] == "0c4eb71cd67e463644b2f513e50bfa1f25f4328628aa8989e8246db6ae50a087  integration/wordcraft-v3/read-split-page-break.patch", "V3 DOCX split mark read overlay missing")
 require(rows[26] == "8fe94bd821ed500e76876cb9c449154c94d686bccf64f062ddb002bbe5cff181  integration/wordcraft-v3/read-character-spacing-control.patch", "V3 DOCX character spacing read overlay missing")
 require(rows[27] == "76d11308a9318b454e08aa5395481257d2180384ec27bd48a52ba7f137b9b1cb  integration/wordcraft-v3/direct-table-indent.patch", "V3 direct table indent overlay missing")
+require(rows[28] == "f56ae93bfb212b7ef4541b16f1018c6e45224b3aa74844e942eefbbe7cf9e48d  integration/wordcraft-v3/native-common-textbox-page-format.patch", "V3 native textbox overflow and section page format overlay missing")
+require(rows[29] == "140a53d9690f8c993d59466de44c6122bc5dde4cf3e3da7eb8e8b0f6867dca51  integration/wordcraft-v3/fast-scroll-canvas.patch", "V3 fast-scroll text press overlay missing")
 seen = set()
 for row in rows:
     require(re.fullmatch(r"[0-9a-f]{64}  [A-Za-z0-9_/.-]+\.patch", row) is not None, "bad hash manifest row")
@@ -59,6 +61,7 @@ patch(wc, "integration/wordcraft-v3/preserve-table-style-indent.patch", "2d2d3a3
 patch(wc, "integration/wordcraft-v3/layout-table-style-indent.patch", "95ae65ba8f72eb770d4102daffbe0386c79600ef1647a2776ae05161bf3c8d10")
 patch(wc, "integration/wordcraft-v3/compression.patch", "f1d3c2d906a6e01d2c7c112f2f3f225fd889e407832e60feb0289a4e16b5d403")
 patch(wc, "integration/wordcraft-v3/leading-break.patch", "2a503fa90e35d125ec89f67d426298022078b39ae37f047252399bf04528064e")
+patch(wc, "integration/wordcraft-v3/fast-scroll-regression.patch", "c93e435739212587eecc4b925fbdca21bbfc2239488f9dc0f302f495b889a68e")
 old = b"https://github.com/storytold/craft-libs"
 url = craft.as_uri().encode("ascii")
 for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 105)]:
