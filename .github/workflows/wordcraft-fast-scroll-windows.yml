@@ -6,12 +6,16 @@ on:
     paths:
       - 'integration/wordcraft-v3/fast-scroll-canvas.patch'
       - 'integration/wordcraft-v3/fast-scroll-regression.patch'
+      - 'integration/wordcraft-v3/cross-section-rulers-craft.patch'
+      - 'integration/wordcraft-v3/cross-section-rulers-wordcraft.patch'
       - '.github/workflows/wordcraft-fast-scroll-windows.yml'
   push:
     branches: [test/wordcraft-v3-integration-20261216, test/windows-integration-20261218]
     paths:
       - 'integration/wordcraft-v3/fast-scroll-canvas.patch'
       - 'integration/wordcraft-v3/fast-scroll-regression.patch'
+      - 'integration/wordcraft-v3/cross-section-rulers-craft.patch'
+      - 'integration/wordcraft-v3/cross-section-rulers-wordcraft.patch'
       - '.github/workflows/wordcraft-fast-scroll-windows.yml'
 permissions:
   contents: read
@@ -78,7 +82,7 @@ jobs:
           })
           if ($matches.Count -ne 1) { throw "Expected one UI test executable, found $($matches.Count)" }
           $matches[0].executable | Set-Content ../ui-test-executable.txt
-      - name: Execute the single fast-scroll edit regression
+      - name: Execute exact fast-scroll and cross-section ruler regressions
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -104,10 +108,20 @@ jobs:
           '@ | Set-Content -Encoding utf8 ui-scroll-test.manifest
           & $mt -nologo -manifest ui-scroll-test.manifest "-outputresource:$exe;#1"
           if ($LASTEXITCODE -ne 0) { throw 'Test-only manifest failed' }
-          & $exe 'canvas::tests::fast_scroll_click_edits_the_page_actually_painted' --exact --nocapture 2>&1 | Tee-Object ui-scroll-test.log
-          $exit = $LASTEXITCODE
-          if ($exit -ne 0 -or -not (Select-String -Path ui-scroll-test.log -Pattern '1 passed; 0 failed' -Quiet)) {
-            throw "Fast-scroll edit regression did not pass exactly one test (exit $exit)"
+          $tests = @(
+            'canvas::tests::fast_scroll_click_edits_the_page_actually_painted',
+            'canvas::tests::markup::fast_cross_section_scroll_click_edits_visible_body_with_rulers',
+            'canvas::tests::markup::margin_handles_of_another_sections_page_are_disabled',
+            'canvas::tests::markup::rulers_stay_shown_when_caret_page_is_scrolled_out_of_view',
+            'canvas::tests::markup::dragging_the_bottom_margin_on_the_ruler_keeps_the_view_and_follows_the_pointer'
+          )
+          foreach ($test in $tests) {
+            $out = & $exe $test --exact --nocapture 2>&1
+            $exit = $LASTEXITCODE
+            $out | Tee-Object -FilePath ui-scroll-test.log -Append
+            if ($exit -ne 0 -or -not ($out -match '1 passed; 0 failed')) {
+              throw "Exact regression $test did not pass exactly one test (exit $exit)"
+            }
           }
       - uses: actions/upload-artifact@v4
         if: always()
