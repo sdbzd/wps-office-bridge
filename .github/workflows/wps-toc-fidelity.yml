@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [standalone, joint, joint-pagination, joint-linked-docx]
+        mode: [standalone, joint, joint-pagination, joint-linked-docx, joint-native-spacing]
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -32,7 +32,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.95.0'
+      - name: Test the pinned native DOP spacing candidate
+        if: matrix.mode == 'joint-native-spacing'
+        run: python integration/wps-toc-fidelity/run.py --joint --wps-docx-linked-toc --wps-docx-spacing-artifacts native-spacing-review
+      - name: Keep the verified matching-source spacing pair for real WPS
+        if: matrix.mode == 'joint-native-spacing'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wps-native-dop-spacing-review
+          path: native-spacing-review/
+          if-no-files-found: error
+          retention-days: 7
       - name: Test the pinned native TOC candidate
+        if: matrix.mode != 'joint-native-spacing'
         run: python integration/wps-toc-fidelity/run.py ${{ matrix.mode == 'joint-pagination' && '--joint --page-break-off' || (matrix.mode == 'joint-linked-docx' && '--joint --wps-docx-linked-toc --linked-docx-artifacts native-docx-review' || (matrix.mode == 'joint' && '--joint' || '')) }}
       - name: Keep the verified comparison pair for real WPS
         if: matrix.mode == 'joint-linked-docx'
