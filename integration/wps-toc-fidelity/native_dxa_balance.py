@@ -75,8 +75,8 @@ def run_dxa_balance(lib, work, output, fixtures, opt, env):
             f"{sha256(copy.read_bytes()).hexdigest()}  {copy.name}\n",
             encoding="ascii", newline="\n",
         )
+        shutil.copyfile(root.parents[1] / "LICENSE-MIT", out / "bridge-LICENSE-MIT")
         for license_name in ("LICENSE-MIT", "LICENSE-APACHE"):
-            shutil.copyfile(root.parents[1] / license_name, out / ("bridge-" + license_name))
             shutil.copyfile(lib / license_name, out / ("craft-libs-" + license_name))
         (out / "BUILD.txt").write_text(
             f"bridge_checkout={os.environ.get('GITHUB_SHA', 'local')}\n"
