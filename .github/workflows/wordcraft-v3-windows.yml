@@ -1,0 +1,95 @@
+name: WordCraft and WPSIO V3 Windows RC candidate
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [release/windows-0.2.0-rc.1]
+    paths:
+      - 'integration/wordcraft-v3/**'
+      - 'release/windows-rc1/wordcraft/**'
+      - '.github/workflows/wordcraft-v3-windows.yml'
+  push:
+    branches: [test/wordcraft-v3-integration-20261216]
+permissions:
+  contents: read
+jobs:
+  windows-x64:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'test/wordcraft-v3-integration-20261216')
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      WORDCRAFT_REQUIRE_WINRES: '1'
+      PYTHONUTF8: '1'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: bridge
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/wordcraft
+          ref: 2082c6265a5bad3c2cf3db4d6f3678a48c75c9a5
+          path: wordcraft
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-libs
+          ref: 823197fcff9ec689f6e09abca9d6976f64f06f84
+          path: craft-libs
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-i18n
+          ref: 02f5956811881daad9ea25c87501671b1e140a97
+          path: craft-i18n
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.95.0'
+      - name: Reconstruct verified integration source and locked dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs > BUILD-PINS.txt
+          cat BUILD-PINS.txt
+          git -C bridge rev-parse HEAD >> BUILD-PINS.txt
+          git -C craft-i18n rev-parse HEAD >> BUILD-PINS.txt
+          rustc -Vv >> BUILD-PINS.txt
+      - name: Build and test exact Windows candidate
+        working-directory: wordcraft
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CRAFT_I18N_DIR="$(cd ../craft-i18n && pwd -W)"
+          cargo metadata --locked --format-version 1 > ../resolved-metadata.json
+          python -c 'import json; p=json.load(open("../resolved-metadata.json", encoding="utf-8"))["packages"]; assert len([x for x in p if x["name"]=="craft-doc-binary" and "git+file:" in (x["source"] or "")])==1'
+          cargo test --locked --release -p wordcraft-engine -p wordcraft-docbin -p wordcraft-docx --lib
+          cargo build --locked --release -p wordcraft -p wordcraft-cli
+      - name: Run WordCraft engine through the Windows CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --max-time 90 --retry 2 --output "$RUNNER_TEMP/futian-03.wps" 'https://www.szft.gov.cn/attachment/1/1733/1733813/12907531.wps'
+          python bridge/integration/wordcraft-v3/smoke.py wordcraft/target/release/wordcraft-cli.exe "$RUNNER_TEMP/futian-03.wps"
+      - name: Package portable candidate, not a release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path portable | Out-Null
+          Copy-Item wordcraft/target/release/wordcraft.exe,wordcraft/target/release/wordcraft-cli.exe portable/
+          Copy-Item BUILD-PINS.txt,wordcraft/LICENSE-MIT,wordcraft/LICENSE-APACHE portable/
+          Copy-Item wordcraft/Cargo.lock portable/EVIDENCE-runner-local-Cargo.lock
+          Get-FileHash portable/*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content portable/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wordcraft-wpsio-v3-windows-x64-candidate
+          path: portable/
+          if-no-files-found: error
+          retention-days: 14

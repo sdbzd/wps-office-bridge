@@ -1,0 +1,167 @@
+diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
+--- a/crates/engine/src/io.rs
++++ b/crates/engine/src/io.rs
+@@ -13,6 +13,8 @@
+     "dotm",
+     "doc",
+     "dot",
++    #[cfg(windows)]
++    "wps",
+     "txt",
+     "md",
+     "markdown",
+@@ -228,6 +230,14 @@
+ 
+ fn read_bytes(name: &str, bytes: &[u8], password: Option<&str>, page: &wordcraft_doc::SectionProps) -> Result<(Document, bool), String> {
+     let ext = ext_of(name);
++    // WPS is a read-only import format. Its dedicated reader validates native origin;
++    // never retry a rejected .wps through the permissive generic DOC/sniff route.
++    #[cfg(windows)]
++    if ext == "wps" {
++        let mut doc = wordcraft_docbin::read_checked_native_wps(bytes).map_err(|err| format!("WPS import: {err}"))?;
++        opened(&mut doc);
++        return Ok((doc, false));
++    }
+     if matches!(ext.as_str(), "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot") && wordcraft_docx::is_encrypted(bytes) {
+         let mut doc = read_docx(bytes, password).map_err(|e| e.to_string())?;
+         opened(&mut doc);
+diff --git a/crates/ui-egui/src/file_dialogs.rs b/crates/ui-egui/src/file_dialogs.rs
+--- a/crates/ui-egui/src/file_dialogs.rs
++++ b/crates/ui-egui/src/file_dialogs.rs
+@@ -25,7 +25,11 @@
+ /// Picture suffixes shared by native/web choosers, drop dispatch and copied-file paste.
+ pub const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "wmf", "emf"];
+ const DOCUMENTS: &[&str] =
+-    &["docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott", "fodt", "rtf", "txt", "md", "html", "htm", "mht", "mhtml", "tex", "json", "xml"];
++    &[
++        "docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott", "fodt", "rtf", "txt", "md", "html", "htm", "mht", "mhtml", "tex", "json", "xml",
++        #[cfg(windows)]
++        "wps",
++    ];
+ 
+ /// The file types Open offers, as (label, extensions; `*` is any file): pictures for Insert/Change
+ /// Picture, recipient lists for Select Recipients › Use an Existing List…, documents otherwise.
+diff --git a/crates/docbin/src/lib.rs b/crates/docbin/src/lib.rs
+--- a/crates/docbin/src/lib.rs
++++ b/crates/docbin/src/lib.rs
+@@ -28,5 +28,11 @@
+     from_shared_model(shared)
+ }
+ 
++/// Import an unencrypted, structurally checked native WPS file via the pinned Bridge reader.
++#[cfg(windows)]
++pub fn read_checked_native_wps(bytes: &[u8]) -> Result<wordcraft_doc::Document, DocbinError> {
++    from_shared_model(craft_doc_binary::read_checked_native_wps_for_docx(bytes)?)
++}
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/crates/doc/src/settings.rs b/crates/doc/src/settings.rs
+--- a/crates/doc/src/settings.rs
++++ b/crates/doc/src/settings.rs
+@@ -68,6 +68,15 @@
+     pub revision: u32,
+ }
+ 
++/// East Asian character compression mode, matching the shared Word model.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "camelCase")]
++pub enum CharacterSpacingControl {
++    DoNotCompress,
++    CompressPunctuation,
++    CompressPunctuationAndJapaneseKana,
++}
++
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+ #[serde(default, rename_all = "camelCase")]
+ pub struct Settings {
+@@ -97,6 +106,12 @@
+     /// Theme fonts (major = headings, minor = body).
+     pub major_font: String,
+     pub minor_font: String,
++    /// East Asian character compression preserved by the checked native WPS import.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub character_spacing_control: Option<CharacterSpacingControl>,
++    /// Whether the checked native WPS source balances single/double-byte character widths.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub balance_single_double_width: Option<bool>,
+     /// East Asian script (`Hans`, `Hant`, `Jpan`, `Hang`) from `w:themeFontLang/@w:eastAsia`,
+     /// populated by `craft-docx` when reading `.docx` settings.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+@@ -354,6 +369,8 @@
+             roman_fonts: Vec::new(),
+             modern_fonts: Vec::new(),
+             font_alt_names: Vec::new(),
++            character_spacing_control: None,
++            balance_single_double_width: None,
+             sum_paragraph_spacing: false,
+             do_not_expand_shift_return: false,
+             allow_space_of_same_style_in_table: false,
+diff --git a/crates/docbin/src/model_bridge.rs b/crates/docbin/src/model_bridge.rs
+--- a/crates/docbin/src/model_bridge.rs
++++ b/crates/docbin/src/model_bridge.rs
+@@ -162,6 +162,27 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn bridges_native_wps_typography_settings() {
++        use craft_wordmodel::CharacterSpacingControl as Shared;
++        use wordcraft_doc::CharacterSpacingControl as App;
++        for (source_mode, app_mode) in [
++            (None, None),
++            (Some(Shared::DoNotCompress), Some(App::DoNotCompress)),
++            (Some(Shared::CompressPunctuation), Some(App::CompressPunctuation)),
++            (Some(Shared::CompressPunctuationAndJapaneseKana), Some(App::CompressPunctuationAndJapaneseKana)),
++        ] {
++            for balance in [None, Some(false), Some(true)] {
++                let mut source = craft_wordmodel::Document::new();
++                source.settings.character_spacing_control = source_mode;
++                source.settings.balance_single_double_width = balance;
++                let app = from_shared_model(source).expect("import model");
++                assert_eq!(app.settings.character_spacing_control, app_mode);
++                assert_eq!(app.settings.balance_single_double_width, balance);
++            }
++        }
++    }
+ 
+     #[test]
+     fn bridges_nested_stories_and_moves_media_without_copying() {
+diff --git a/crates/docx/src/model_bridge.rs b/crates/docx/src/model_bridge.rs
+--- a/crates/docx/src/model_bridge.rs
++++ b/crates/docx/src/model_bridge.rs
+@@ -507,6 +507,22 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn preserves_checked_native_wps_character_spacing_in_export_model() {
++        use craft_wordmodel::CharacterSpacingControl::{CompressPunctuation, CompressPunctuationAndJapaneseKana, DoNotCompress};
++        for spacing in [None, Some(DoNotCompress), Some(CompressPunctuation), Some(CompressPunctuationAndJapaneseKana)] {
++            for balance in [None, Some(false), Some(true)] {
++                let mut source = craft_wordmodel::Document::new();
++                source.settings.character_spacing_control = spacing;
++                source.settings.balance_single_double_width = balance;
++                let app = from_shared_model(source).expect("import model");
++                let output = to_shared_model(&app).expect("export model");
++                assert_eq!(output.settings.character_spacing_control, spacing);
++                assert_eq!(output.settings.balance_single_double_width, balance);
++            }
++        }
++    }
+ 
+     fn doc_with(objects: Vec<craft_wordmodel::para::InlineObject>) -> craft_wordmodel::Document {
+         let mut source = craft_wordmodel::Document::new();
+diff --git a/crates/doc/src/lib.rs b/crates/doc/src/lib.rs
+--- a/crates/doc/src/lib.rs
++++ b/crates/doc/src/lib.rs
+@@ -90,6 +90,7 @@
+ pub use missing::{MAX_MISSING_PICTURES, MissingPicture, MissingPictureReason, MissingPictures, picture_hash};
+ pub use parts::{MAX_LINKED_BOXES, MAX_TEXT_BOX_INSET, NoteSeparators, Part, PartKind, PermRange, TEXT_BOX_INSET, TextBody, free_id};
+ pub use position::{Path, Pos, StoryRef};
++pub use settings::CharacterSpacingControl;
+ pub use settings::{
+     COMPAT_MODE_CURRENT, CoreProps, CustomProp, DEFAULT_GRID, DEFAULT_HYPHENATION_ZONE, LEGACY_COMPAT_MODE, OdfLayout, PagePicture, Settings, Source,
+     THEME_COLORS, Watermark, Zoom, ZoomFit,
