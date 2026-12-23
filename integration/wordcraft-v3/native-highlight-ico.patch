@@ -1,0 +1,100 @@
+diff --git a/crates/doc-binary/src/fmt.rs b/crates/doc-binary/src/fmt.rs
+--- a/crates/doc-binary/src/fmt.rs
++++ b/crates/doc-binary/src/fmt.rs
+@@ -82,15 +82,19 @@
+     Rgb(192, 192, 192),
+ ];
+ 
+-/// Highlight palette ([MS-DOC] §2.9.135 Highlight, order of Word's highlighter row).
++/// sprmCHighlight uses the MS-DOC Ico palette (§2.6.1, §2.9.119),
++/// not the order of the Word highlight picker. Ico 0 explicitly clears
++/// highlighting; the 1..16 entries follow the existing ICO RGB palette.
+ const HL: [Highlight; 17] = [
+     Highlight::None,
+-    Highlight::Yellow,
+-    Highlight::BrightGreen,
++    Highlight::Black,
++    Highlight::Blue,
+     Highlight::Turquoise,
++    Highlight::BrightGreen,
+     Highlight::Pink,
+-    Highlight::Blue,
+     Highlight::Red,
++    Highlight::Yellow,
++    Highlight::White,
+     Highlight::DarkBlue,
+     Highlight::Teal,
+     Highlight::Green,
+@@ -99,8 +103,6 @@
+     Highlight::DarkYellow,
+     Highlight::Gray50,
+     Highlight::Gray25,
+-    Highlight::None,
+-    Highlight::None,
+ ];
+ 
+ /// The `Ico` palette colour (0 = automatic → `None`).
+@@ -289,7 +291,10 @@
+             }
+         }
+         C_HIGHLIGHT => {
+-            if let Some(h) = HL.get(prl.operand.first().copied().unwrap_or(0) as usize) {
++            // Only a valid single Ico byte may set (or explicitly clear) it.
++            if let [index] = prl.operand
++                && let Some(h) = HL.get(usize::from(*index))
++            {
+                 p.highlight = Some(*h);
+             }
+         }
+@@ -684,6 +689,51 @@
+     assert_eq!(absent.scale, Some(135.0));
+ }
+ 
++#[cfg(test)]
++#[test]
++fn native_highlight_uses_ico_palette_and_preserves_explicit_reset() {
++    let inherited = CharProps {
++        highlight: Some(Highlight::Yellow),
++        color: Some(TextColor::Rgb(Rgb(12, 34, 56))),
++        scale: Some(135.0), size: Some(16.0), spacing: Some(-0.5),
++        ..Default::default()
++    };
++    let expected = [
++        Highlight::None, Highlight::Black, Highlight::Blue, Highlight::Turquoise,
++        Highlight::BrightGreen, Highlight::Pink, Highlight::Red, Highlight::Yellow,
++        Highlight::White, Highlight::DarkBlue, Highlight::Teal, Highlight::Green,
++        Highlight::Violet, Highlight::DarkRed, Highlight::DarkYellow,
++        Highlight::Gray50, Highlight::Gray25,
++    ];
++    let apply = |p: &mut CharProps, operand: &[u8]| {
++        apply_char(p, &Prl { op: C_HIGHLIGHT, operand }, &inherited, &[]);
++    };
++    for (i, h) in expected.into_iter().enumerate() {
++        let mut p = inherited.clone();
++        apply(&mut p, &[i as u8]);
++        assert_eq!(p.highlight, Some(h));
++        assert_eq!(h.rgb(), ico(i as u8));
++        assert_eq!(p.color, inherited.color);
++        assert_eq!(p.scale, inherited.scale);
++        assert_eq!(p.size, inherited.size);
++        assert_eq!(p.spacing, inherited.spacing);
++    }
++    for invalid in [&[][..], &[17][..], &[0xff][..], &[7, 0][..]] {
++        let mut p = inherited.clone();
++        apply(&mut p, invalid);
++        assert_eq!(p.highlight, inherited.highlight);
++        let mut absent = CharProps::default();
++        apply(&mut absent, invalid);
++        assert_eq!(absent.highlight, None);
++    }
++    let mut absent = CharProps::default();
++    assert_eq!(sprm::from_prm0(0x4d), Some(C_HIGHLIGHT));
++    apply(&mut absent, &[7]);
++    assert_eq!(absent.highlight, Some(Highlight::Yellow));
++    apply(&mut absent, &[0]);
++    assert_eq!(absent.highlight, Some(Highlight::None));
++}
++
+ /// Apply a grpprl of paragraph sprms.
+ pub(crate) const NATIVE_WIDOW: u16 = 0x2431;
+ 

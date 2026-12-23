@@ -1,0 +1,62 @@
+diff --git a/crates/docbin/src/tests.rs b/crates/docbin/src/tests.rs
+--- a/crates/docbin/src/tests.rs
++++ b/crates/docbin/src/tests.rs
+@@ -337,3 +337,58 @@
+         (Some(VertAlign::Baseline),Some(0.0)), (Some(VertAlign::Superscript),None),
+     ]);
+ }
++
++// Ordinary binary DOC with direct horizontal character width. Valid values,
++// explicit normal width and invalid operands exercise the application bridge.
++#[test]
++fn native_character_width_survives_wordcraft_docbin_bridge() {
++    let parts = [Piece { compressed: false, text: "ABCDEFGH\r".into() }];
++    let plc = plcpcd(&parts, TEXT_FC);
++    let mut clx = vec![0x02];
++    clx.extend_from_slice(&(plc.len() as u32).to_le_bytes());
++    clx.extend_from_slice(&plc);
++    let mut word = vec![0_u8; 0x1200];
++    let text = piece_bytes(&parts[0]);
++    word[TEXT_FC as usize..TEXT_FC as usize+text.len()].copy_from_slice(&text);
++    let groups: &[&[u8]] = &[
++        &[], &[0x52,0x48,0x60,0], &[0x52,0x48,0x87,0], &[0x52,0x48,0x64,0],
++        &[0x52,0x48,1,0], &[0x52,0x48,0x58,0x02], &[0x52,0x48,0,0], &[0x52,0x48,0x59,0x02],
++    ];
++    let mut fkp = [0_u8; 512];
++    for i in 0..=groups.len() {
++        let cp = if i == groups.len() { 9 } else { i as u32 };
++        fkp[i*4..i*4+4].copy_from_slice(&(TEXT_FC + 2*cp).to_le_bytes());
++    }
++    let mut offset = 80_usize;
++    for (i, grp) in groups.iter().enumerate() {
++        if grp.is_empty() { continue; }
++        fkp[4*(groups.len()+1)+i] = (offset / 2) as u8;
++        fkp[offset] = grp.len() as u8;
++        fkp[offset+1..offset+1+grp.len()].copy_from_slice(grp);
++        offset += 16;
++    }
++    fkp[511] = groups.len() as u8;
++    let pn = 8_u32;
++    word[(pn as usize)*512..(pn as usize+1)*512].copy_from_slice(&fkp);
++    let mut table = vec![0_u8; CLX_AT as usize];
++    table.extend_from_slice(&clx);
++    let bte = table.len() as u32;
++    for val in [TEXT_FC, TEXT_FC+18, pn] {
++        table.extend_from_slice(&val.to_le_bytes());
++    }
++    let fib = fib_bytes(&FibSpec {
++        ccp_text: 9, pairs: vec![(33,CLX_AT,clx.len() as u32),(12,bte,12)],
++        ..Default::default()
++    });
++    word[..fib.len()].copy_from_slice(&fib);
++    let bytes = cfb_file(&[("WordDocument",&word),("0Table",&table)]);
++    let doc = read(&bytes).expect("ordinary binary DOC should open");
++    assert_body_texts(&doc, &["ABCDEFGH"]);
++    let p = doc.body[0].as_para().expect("only paragraph");
++    let mut actual = Vec::new();
++    for run in &p.runs {
++        for _ in 0..run.len { actual.push(run.props.scale); }
++    }
++    assert_eq!(actual, vec![None, Some(96.0), Some(135.0), Some(100.0),
++        Some(1.0), Some(600.0), None, None]);
++}
