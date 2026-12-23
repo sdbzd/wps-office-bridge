@@ -1,10 +1,11 @@
 diff --git a/crates/docbin/src/tests.rs b/crates/docbin/src/tests.rs
 --- a/crates/docbin/src/tests.rs
 +++ b/crates/docbin/src/tests.rs
-@@ -393,3 +393,79 @@
+@@ -392,3 +392,79 @@
+     assert_eq!(actual, vec![None, Some(96.0), Some(135.0), Some(100.0),
          Some(1.0), Some(600.0), None, None]);
  }
- 
++
 +// Ordinary binary DOC highlight uses MS-DOC Ico, not the picker row order.
 +// A-Q carry direct Ico 0..16; R absent, S invalid, T short yellow PRM,
 +// U direct yellow overridden by short explicit no-highlight PRM.
@@ -80,4 +81,3 @@ diff --git a/crates/docbin/src/tests.rs b/crates/docbin/src/tests.rs
 +        Some(Highlight::Yellow), Some(Highlight::None),
 +    ]);
 +}
-+

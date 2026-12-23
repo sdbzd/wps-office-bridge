@@ -73,7 +73,7 @@ patch(wc, "integration/wordcraft-v3/cross-section-rulers-wordcraft.patch", "06db
 patch(wc, "integration/wordcraft-v3/native-script-position-wordcraft-docbin-test.patch", "66f6d27a9800fc3e10017fb3d2350e979a115f200892cd09616e13fd72fe29a6")
 patch(wc, "integration/wordcraft-v3/docx-line-spacing-wordcraft-regression.patch", "5b4f6d30dcde13e182485acc94eea059482a0db5f86bc8fcde76e4a0c38dd2fc")
 patch(wc, "integration/wordcraft-v3/native-char-scale-wordcraft-docbin-test.patch", "08454a47f6296be5cb164439cc33b312e741388b97117d3bd31f42ebfdff5723")
-patch(wc, "integration/wordcraft-v3/native-highlight-ico-wordcraft-docbin-test.patch", "bfc8c04aed3d8fca313e7bbb6f3edc621e797403b89aee126dd3b15eee5f53e1")
+patch(wc, "integration/wordcraft-v3/native-highlight-ico-wordcraft-docbin-test.patch", "13d785818497c4b9626758e6ea17924309726cb71866e68d958e428af5b41066")
 old = b"https://github.com/storytold/craft-libs"
 url = craft.as_uri().encode("ascii")
 for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 105)]:
