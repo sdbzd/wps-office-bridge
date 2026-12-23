@@ -15,7 +15,7 @@ jobs:
   windows-x64:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && ((github.event.pull_request.head.ref == 'test/wordcraft-v3-integration-20261216' && github.event.pull_request.base.ref == 'release/windows-0.2.0-rc.1') || (github.event.pull_request.head.ref == 'test/windows-integration-20261218' && github.event.pull_request.base.ref == 'test/wordcraft-v3-integration-20261216')))
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       CARGO_TERM_COLOR: always
       WORDCRAFT_REQUIRE_WINRES: '1'

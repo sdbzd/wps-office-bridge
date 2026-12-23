@@ -1,0 +1,60 @@
+diff --git a/crates/doc-binary/src/fmt.rs b/crates/doc-binary/src/fmt.rs
+--- a/crates/doc-binary/src/fmt.rs
++++ b/crates/doc-binary/src/fmt.rs
+@@ -45,6 +45,7 @@
+ const P_DYA_BEFORE: u16 = 0xA413;
+ const P_DYA_AFTER: u16 = 0xA414;
+ const P_DYA_LINE: u16 = 0x6412;
++const P_WORD_WRAP: u16 = 0x2434; // sprmPFWordWrap, Bool8; 0 allows character-level breaks
+ const P_KEEP: u16 = 0x2405; // keep lines together
+ const P_KEEP_FOLLOW: u16 = 0x2406; // keep with next
+ const P_PAGE_BREAK_BEFORE: u16 = 0x2407;
+@@ -428,6 +429,11 @@
+                 });
+             }
+         }
++        P_WORD_WRAP => match prl.operand {
++            [0] => p.word_wrap = Some(false),
++            [1] => p.word_wrap = Some(true),
++            _ => {} // malformed Bool8: do not override inherited or earlier formatting
++        },
+         P_KEEP => {
+             if matches!(sprm::toggle(prl), Toggle::On) {
+                 p.keep_lines = Some(true);
+@@ -799,3 +805,25 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++#[test]
++fn native_paragraph_word_wrap_preserves_explicit_bool8_and_independent_properties() {
++    let mut p = ParaProps { align: Some(Align::Center), keep_next: Some(true), ..Default::default() };
++    let base = p.clone();
++    assert_eq!(sprm::from_prm0(0x36), Some(P_WORD_WRAP));
++    for bad in [&[][..], &[2][..], &[0x80][..], &[0xff][..], &[1, 0][..]] {
++        apply_para(&mut p, &Prl { op: P_WORD_WRAP, operand: bad });
++        assert_eq!(p.word_wrap, None);
++    }
++    for value in [1, 0, 1, 0] {
++        apply_chain_para(&mut p, &[0x34, 0x24, value]);
++        assert_eq!(p.word_wrap, Some(value == 1));
++        for bad in [&[][..], &[2][..], &[0x80][..], &[0xff][..], &[1, 0][..]] {
++            apply_para(&mut p, &Prl { op: P_WORD_WRAP, operand: bad });
++            assert_eq!(p.word_wrap, Some(value == 1));
++        }
++        assert_eq!(p.align, base.align);
++        assert_eq!(p.keep_next, base.keep_next);
++    }
++}
+diff --git a/crates/doc-binary/src/sprm.rs b/crates/doc-binary/src/sprm.rs
+--- a/crates/doc-binary/src/sprm.rs
++++ b/crates/doc-binary/src/sprm.rs
+@@ -94,6 +94,7 @@
+         0x08 => 0x2406, // sprmPFKeepFollow
+         0x09 => 0x2407, // sprmPFPageBreakBefore
+         0x33 => 0x2435, // sprmPWidowControl (low byte of the operand is the value)
++        0x36 => 0x2434, // sprmPFWordWrap (Bool8)
+         0x78 => 0x2640, // sprmPOutLvl
+         0x41 => 0x0800, // sprmCFRMarkDel
+         0x42 => 0x0801, // sprmCFRMarkIns
