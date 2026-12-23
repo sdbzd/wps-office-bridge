@@ -1,0 +1,78 @@
+diff --git a/crates/docbin/src/tests.rs b/crates/docbin/src/tests.rs
+--- a/crates/docbin/src/tests.rs
++++ b/crates/docbin/src/tests.rs
+@@ -468,3 +468,74 @@
+         Some(Highlight::Yellow), Some(Highlight::None),
+     ]);
+ }
++
++// Ordinary DOC paragraph wrapping: absent, explicit Off/On, invalid, invalid
++// after valid, and short-PRM overrides on paragraph marks.
++#[test]
++fn native_paragraph_word_wrap_survives_wordcraft_docbin_bridge() {
++    let parts = ["A\r", "B\r", "C\r", "D\r", "E\r", "F\r", "G\r"]
++        .map(|text| Piece { compressed: false, text: text.into() });
++    let mut plc = plcpcd(&parts, TEXT_FC);
++    let pcd_start = 4 * (parts.len() + 1);
++    for (piece, value) in [(5_usize, 0_u16), (6, 1)] {
++        let at = pcd_start + 8 * piece + 6;
++        let prm = (0x36_u16 << 1) | (value << 8);
++        plc[at..at+2].copy_from_slice(&prm.to_le_bytes());
++    }
++    let mut clx = vec![0x02];
++    clx.extend_from_slice(&(plc.len() as u32).to_le_bytes());
++    clx.extend_from_slice(&plc);
++    let mut word = vec![0_u8; 0x1200];
++    let mut fc = TEXT_FC as usize;
++    for part in &parts {
++        let bytes = piece_bytes(part);
++        word[fc..fc + bytes.len()].copy_from_slice(&bytes);
++        fc += bytes.len();
++    }
++    let groups: &[&[u8]] = &[
++        &[], &[0x34,0x24,0], &[0x34,0x24,1], &[0x34,0x24,2],
++        &[0x34,0x24,0,0x34,0x24,0xff], &[0x34,0x24,1], &[],
++    ];
++    let mut fkp = [0_u8; 512];
++    for i in 0..=groups.len() {
++        // Every paragraph is one visible UTF16 character followed by its CR.
++        fkp[i*4..i*4+4].copy_from_slice(&(TEXT_FC + 4*i as u32).to_le_bytes());
++    }
++    // Seven BxPap entries, each 13 bytes. PAPX contains istd and grpprl;
++    // encode both odd and even lengths with the documented cb/cb' forms.
++    for (i, grp) in groups.iter().enumerate() {
++        if grp.is_empty() { continue; }
++        let offset = 144 + 12 * i;
++        fkp[4*(groups.len()+1)+13*i] = (offset / 2) as u8;
++        let mut data = vec![0, 0];
++        data.extend_from_slice(grp);
++        let start = if data.len() % 2 == 1 {
++            fkp[offset] = (data.len() as u8 + 1) / 2;
++            offset + 1
++        } else {
++            fkp[offset+1] = data.len() as u8 / 2;
++            offset + 2
++        };
++        fkp[start..start+data.len()].copy_from_slice(&data);
++    }
++    fkp[511] = groups.len() as u8;
++    let pn = 8_u32;
++    word[(pn as usize)*512..(pn as usize+1)*512].copy_from_slice(&fkp);
++    let mut table = vec![0_u8; CLX_AT as usize];
++    table.extend_from_slice(&clx);
++    let bte = table.len() as u32;
++    for val in [TEXT_FC, TEXT_FC+28, pn] {
++        table.extend_from_slice(&val.to_le_bytes());
++    }
++    let fib = fib_bytes(&FibSpec {
++        ccp_text: 14, pairs: vec![(33,CLX_AT,clx.len() as u32),(13,bte,12)],
++        ..Default::default()
++    });
++    word[..fib.len()].copy_from_slice(&fib);
++    let bytes = cfb_file(&[("WordDocument",&word),("0Table",&table)]);
++    let doc = read(&bytes).expect("ordinary binary DOC should open");
++    assert_body_texts(&doc, &["A","B","C","D","E","F","G"]);
++    let actual: Vec<_> = doc.body.iter().filter_map(|b| b.as_para())
++        .map(|p| p.props.word_wrap).collect();
++    assert_eq!(actual, vec![None,Some(false),Some(true),None,Some(false),Some(false),Some(true)]);
++}

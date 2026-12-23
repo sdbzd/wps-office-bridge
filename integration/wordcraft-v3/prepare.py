@@ -32,7 +32,7 @@ for repo, rev in [(wc, word_sha), (craft, craft_sha)]:
     require(not git(repo, "status", "--porcelain"), f"dirty checkout {repo.name}")
 require(git(craft, "rev-parse", "HEAD^{tree}") == craft_tree, "wrong craft-libs base tree")
 rows = (base / "craft-libs.sha256").read_text(encoding="ascii").splitlines()
-require(len(rows) == 37, "expected 19 base overlays and eighteen V3 supplemental patches")
+require(len(rows) == 40, "expected 19 base overlays and twenty-one V3 supplemental patches")
 require(rows[23].startswith("2e74f3d37a4867b3f4d84c4926a102774fb7ea1d0cc8738a2dd46a34fbb307d5  "), "V3 checked width overlay missing")
 require(rows[24] == "b818fa9caca640d405b3c730061d2027bc41b45817757e37922e7c72bda5b308  integration/wordcraft-v3/native-autofit-dxa.patch", "V3 AutoFit width overlay missing")
 require(rows[25] == "0c4eb71cd67e463644b2f513e50bfa1f25f4328628aa8989e8246db6ae50a087  integration/wordcraft-v3/read-split-page-break.patch", "V3 DOCX split mark read overlay missing")
@@ -47,6 +47,9 @@ require(rows[33] == "d8498024f9ecd3b870ae5fcd29748859b18dec3c1c95018f603d6a6d136
 require(rows[34] == "a0bea9c7f7329f4611079644b21bf683464e33ded12a0c25e175a1c4d2d7e1aa  integration/wordcraft-v3/docx-paragraph-line-spacing.patch", "V3 DOCX paragraph line spacing overlay missing")
 require(rows[35] == "d63b94bf421d55b0cbf6ab1dc967bece3148cf50bb7b2d24ccb879089a4cf3e1  integration/wordcraft-v3/native-char-scale.patch", "V3 native character horizontal scale overlay missing")
 require(rows[36] == "278d80b41c1188913e97d903dfaad926cf0b7c6c8f177dc0cf45effefdf5096e  integration/wordcraft-v3/native-highlight-ico.patch", "V3 native highlight palette overlay missing")
+require(rows[37] == "2fe3ad4ddd7d72ada41a72956db6c560fa0e942d0d1c93bd581f093f01587fc8  integration/wordcraft-v3/native-kern.patch", "V3 Test.8 native kerning reader overlay missing")
+require(rows[38] == "580b2ca190dc708874d1e400e66d78e4d626640a20bf07be44182c434ee98f33  integration/wordcraft-v3/native-kern-writer.patch", "V3 Test.8 native kerning writer overlay missing")
+require(rows[39] == "2b6b776af3f614582cda08a8c4b8cec616ed0bf041bd9c25528031d214bb2964  integration/wordcraft-v3/native-word-wrap.patch", "V3 Test.8 native word-wrap reader overlay missing")
 seen = set()
 for row in rows:
     require(re.fullmatch(r"[0-9a-f]{64}  [A-Za-z0-9_/.-]+\.patch", row) is not None, "bad hash manifest row")
@@ -54,6 +57,13 @@ for row in rows:
     require(rel not in seen, f"duplicate overlay {rel}")
     seen.add(rel)
     patch(craft, rel, digest)
+# Bind the combined reviewed source files, not just individual patch hashes.
+for fname, digest in [
+    ("crates/doc-binary/src/fmt.rs", "ac9a222ea6956ecb8d7d6cd61e71edd6137be406"),
+    ("crates/doc-binary/src/sprm.rs", "5cb8ca7a0a28faa82a362b9a5bd60c50d4f456e0"),
+    ("crates/doc-binary/src/write/grpprl.rs", "8632e090a15373794b2501f33f3fc284546e13a8"),
+]:
+    require(git(craft, "rev-parse", f":{fname}") == digest, f"unexpected combined Craft source {fname}")
 git(craft, "diff", "--cached", "--check")
 tree = git(craft, "write-tree")
 env = dict(os.environ, GIT_AUTHOR_NAME="WPSIO CI", GIT_AUTHOR_EMAIL="ci@example.invalid",
@@ -74,6 +84,9 @@ patch(wc, "integration/wordcraft-v3/native-script-position-wordcraft-docbin-test
 patch(wc, "integration/wordcraft-v3/docx-line-spacing-wordcraft-regression.patch", "5b4f6d30dcde13e182485acc94eea059482a0db5f86bc8fcde76e4a0c38dd2fc")
 patch(wc, "integration/wordcraft-v3/native-char-scale-wordcraft-docbin-test.patch", "08454a47f6296be5cb164439cc33b312e741388b97117d3bd31f42ebfdff5723")
 patch(wc, "integration/wordcraft-v3/native-highlight-ico-wordcraft-docbin-test.patch", "13d785818497c4b9626758e6ea17924309726cb71866e68d958e428af5b41066")
+patch(wc, "integration/wordcraft-v3/native-word-wrap-wordcraft-docbin-test.patch", "17580e9a1258bebc009078b2f0adb4d61cc0f0af30e7d37838475f3806a0dd28")
+patch(wc, "integration/wordcraft-v3/native-kern-wordcraft-docbin-test.patch", "e8ca59f88c82124e6eea2a7a8beacc6f09d312d271629f004b2aa548bd30ae4f")
+require(git(wc, "rev-parse", ":crates/docbin/src/tests.rs") == "281abf57cbd137516db7fcfa3a1b7af678f96788", "unexpected combined WordCraft docbin regressions")
 old = b"https://github.com/storytold/craft-libs"
 url = craft.as_uri().encode("ascii")
 for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 105)]:

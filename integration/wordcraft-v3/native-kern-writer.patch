@@ -1,0 +1,57 @@
+diff --git a/crates/doc-binary/src/write/grpprl.rs b/crates/doc-binary/src/write/grpprl.rs
+--- a/crates/doc-binary/src/write/grpprl.rs
++++ b/crates/doc-binary/src/write/grpprl.rs
+@@ -221,9 +221,12 @@
+     if let Some(sc) = p.scale {
+         g.u16(C_CHAR_SCALE, sc.round().clamp(1.0, 600.0) as u16);
+     }
+-    if let Some(k) = p.kern {
+-        g.u16(C_HPS_KERN, half_points(k.max(0.0)));
+-    }
++    if let Some(k) = p.kern {
++        // Kerning has its own range: 0 explicitly disables it; the
++        // positive threshold starts at one half-point, not two.
++        let hps = if k > 0.0 { (k * 2.0).round().clamp(1.0, 3276.0) as u16 } else { 0 };
++        g.u16(C_HPS_KERN, hps);
++    }
+     if let Some(f) = p.font.as_deref() {
+         let i = ctx.font(f);
+         g.u16(C_FTC0, i);
+@@ -256,9 +259,34 @@
+ }
+ 
+ /// Points → half-points, as the size sprms store them.
+-fn half_points(pt: f32) -> u16 {
+-    (pt * 2.0).round().clamp(2.0, 3276.0) as u16
+-}
++fn half_points(pt: f32) -> u16 {
++    (pt * 2.0).round().clamp(2.0, 3276.0) as u16
++}
++
++#[cfg(test)]
++#[test]
++fn binary_kerning_writer_preserves_zero_and_one_half_point() {
++    struct NoCharCtx;
++    impl CharCtx for NoCharCtx {
++        fn font(&mut self, _: &str) -> u16 { panic!("unexpected font lookup") }
++        fn char_style(&self, _: &str) -> Option<u16> { panic!("unexpected style lookup") }
++        fn revision(&mut self, _: u32) -> Option<(u16, u32)> { panic!("unexpected revision lookup") }
++    }
++    let inherited = CharProps { kern: Some(9.0), ..Default::default() };
++    for (kern, hps) in [(0.0_f32, 0_u16), (0.5, 1), (1.0, 2), (12.0, 24), (1638.0, 3276)] {
++        let p = CharProps { kern: Some(kern), size: Some(0.0), ..Default::default() };
++        let bytes = chpx(&p, &mut NoCharCtx);
++        let parsed = crate::sprm::iter(&bytes.0).find(|prl| prl.op == C_HPS_KERN).unwrap();
++        assert_eq!(parsed.operand, &hps.to_le_bytes());
++        let size = crate::sprm::iter(&bytes.0).find(|prl| prl.op == C_HPS).unwrap();
++        assert_eq!(size.operand, &2_u16.to_le_bytes());
++        let mut readback = inherited.clone();
++        crate::fmt::apply_char(&mut readback, &parsed, &inherited, &[]);
++        assert_eq!(readback.kern, Some(kern));
++    }
++    let absent = chpx(&CharProps::default(), &mut NoCharCtx);
++    assert!(crate::sprm::iter(&absent.0).all(|prl| prl.op != C_HPS_KERN));
++}
+ 
+ /// Points → twips, clamped to what an `XAS`/`YAS` holds.
+ pub(crate) fn twips(pt: f32) -> i16 {
