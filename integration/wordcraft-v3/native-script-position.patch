@@ -1,0 +1,125 @@
+--- a/crates/doc-binary/src/fmt.rs
++++ b/crates/doc-binary/src/fmt.rs
+@@ -19,7 +19,8 @@
+ const C_ICO: u16 = 0x2A42; // palette colour
+ const C_CR: u16 = 0x6870; // explicit COLORREF
+ const C_HPS: u16 = 0x4A43; // half-points
+-const C_HPS_POS: u16 = 0x4845; // super/subscript by half-points
++const C_HPS_POS: u16 = 0x4845; // signed baseline shift in half-points
++const C_ISS: u16 = 0x2A48; // normal/superscript/subscript; independent of C_HPS_POS
+ const C_FTC0: u16 = 0x4A4F; // font index (ASCII)
+ const C_FTC1: u16 = 0x4A50; // East Asian font index (sprmCRgFtc1)
+ const C_FTC_BI: u16 = 0x4A5E; // complex-script font index (sprmCFtcBi)
+@@ -252,15 +253,18 @@
+                 p.size = Some((hps as f32 / 2.0).clamp(1.0, 1638.0));
+             }
+         }
+-        C_HPS_POS => {
+-            if let Some(pos) = s16_of(prl) {
+-                p.vert_align = Some(match pos {
+-                    pos if pos > 0 => VertAlign::Superscript,
+-                    pos if pos < 0 => VertAlign::Subscript,
+-                    _ => VertAlign::Baseline,
+-                });
+-            }
+-        }
++        C_HPS_POS => {
++            // MS-DOC CHpsPos is a signed half-point shift, not a script or font-size change.
++            if let Some(pos) = s16_of(prl).filter(|pos| prl.operand.len() == 2 && (-3168..=3168).contains(pos)) {
++                p.position = Some(f32::from(pos) / 2.0);
++            }
++        }
++        C_ISS => match prl.operand {
++            [0] => p.vert_align = Some(VertAlign::Baseline),
++            [1] => p.vert_align = Some(VertAlign::Superscript),
++            [2] => p.vert_align = Some(VertAlign::Subscript),
++            _ => {} // malformed or unknown: retain the inherited/current script
++        },
+         C_FTC0 => {
+             if let Some(name) = u16_of(prl).and_then(|i| fonts.get(i as usize)) {
+                 p.font = Some(name.clone());
+@@ -582,9 +586,67 @@
+         }
+     }
+ }
+-
+-/// Apply a grpprl of paragraph sprms.
+-pub(crate) const NATIVE_WIDOW: u16 = 0x2431;
++
++#[cfg(test)]
++#[test]
++fn native_script_and_baseline_are_independent_with_explicit_resets() {
++    let base = CharProps {
++        vert_align: Some(VertAlign::Superscript),
++        position: Some(4.5),
++        ..Default::default()
++    };
++    let apply = |p: &mut CharProps, op: u16, operand: &[u8]| {
++        apply_char(p, &Prl { op, operand }, &base, &[]);
++    };
++    // Both orders retain the independent script and baseline properties.
++    for grpprl in [
++        [0x48, 0x2a, 2, 0x45, 0x48, 0xe4, 0xff],
++        [0x45, 0x48, 0xe4, 0xff, 0x48, 0x2a, 2],
++    ] {
++        let mut p = base.clone();
++        for op in sprm::iter(&grpprl) {
++            apply_char(&mut p, &op, &base, &[]);
++        }
++        assert_eq!(p.vert_align, Some(VertAlign::Subscript));
++        assert_eq!(p.position, Some(-14.0));
++    }
++    let mut p = base.clone();
++    apply(&mut p, C_ISS, &[0]);
++    assert_eq!(p.vert_align, Some(VertAlign::Baseline));
++    assert_eq!(p.position, Some(4.5));
++    apply(&mut p, C_HPS_POS, &[0, 0]);
++    assert_eq!(p.vert_align, Some(VertAlign::Baseline));
++    assert_eq!(p.position, Some(0.0));
++    apply(&mut p, C_ISS, &[1]);
++    assert_eq!(p.vert_align, Some(VertAlign::Superscript));
++    assert_eq!(p.position, Some(0.0));
++    for shift in [-3168_i16, -28, 0, 4, 5, 3168] {
++        apply(&mut p, C_HPS_POS, &shift.to_le_bytes());
++        assert_eq!(p.position, Some(f32::from(shift) / 2.0));
++        assert_eq!(p.vert_align, Some(VertAlign::Superscript));
++    }
++    for invalid in [&[][..], &[3][..], &[1, 0][..]] {
++        apply(&mut p, C_ISS, invalid);
++        assert_eq!(p.vert_align, Some(VertAlign::Superscript));
++    }
++    for invalid in [&[][..], &[1][..], &[0, 0, 1][..], &[0, 0x80][..], &[0x61, 0x0c][..]] {
++        apply(&mut p, C_HPS_POS, invalid);
++        assert_eq!(p.position, Some(1584.0));
++    }
++    let mut absent = CharProps::default();
++    apply(&mut absent, C_HPS_POS, &5_i16.to_le_bytes());
++    assert_eq!(absent.position, Some(2.5));
++    assert_eq!(absent.vert_align, None);
++    let mut absent = CharProps::default();
++    apply(&mut absent, C_ISS, &[2]);
++    assert_eq!(absent.vert_align, Some(VertAlign::Subscript));
++    assert_eq!(absent.position, None);
++    // A valid short piece PRM uses the same script, not a baseline modifier.
++    assert_eq!(sprm::from_prm0(0x68), Some(C_ISS));
++}
++
++/// Apply a grpprl of paragraph sprms.
++pub(crate) const NATIVE_WIDOW: u16 = 0x2431;
+
+ /// MS-DOC sprmPFWidowControl is Bool8. Absent or invalid is not explicit Off.
+ /// Read only this one property; all other paragraph SPRM handling is unchanged.
+--- a/crates/doc-binary/src/sprm.rs
++++ b/crates/doc-binary/src/sprm.rs
+@@ -107,8 +107,9 @@
+         0x5B => 0x083B, // sprmCFCaps
+         0x5C => 0x083C, // sprmCFVanish
+         0x5E => 0x2A3E, // sprmCKul
+-        0x62 => 0x2A42, // sprmCIco
+-        0x74 => 0x0854, // sprmCFImprint
++        0x62 => 0x2A42, // sprmCIco
++        0x68 => 0x2A48, // sprmCIss
++        0x74 => 0x0854, // sprmCFImprint
+         0x75 => 0x0855, // sprmCFSpec
+         _ => return None,
+     })

@@ -1,0 +1,250 @@
+diff --git a/crates/wordmodel/src/props/para_props.rs b/crates/wordmodel/src/props/para_props.rs
+--- a/crates/wordmodel/src/props/para_props.rs
++++ b/crates/wordmodel/src/props/para_props.rs
+@@ -481,6 +481,13 @@
+     pub space_before: Option<f32>,
+     #[serde(skip_serializing_if = "Option::is_none")]
+     pub space_after: Option<f32>,
++    /// Space before in lines (OOXML hundredths on wire). Explicit zero cancels inherited units.
++    /// Retain signed representable source values; rendering bounds are applied by the resolver.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub space_before_lines: Option<f32>,
++    /// Space after in lines, with the same precedence and zero semantics.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub space_after_lines: Option<f32>,
+     /// HTML-style automatic space before (`w:beforeAutospacing`): 14 pt, none at the top of the
+     /// document or of a table cell, and collapsing with the space after the paragraph above.
+     #[serde(skip_serializing_if = "Option::is_none")]
+@@ -596,7 +603,7 @@
+ 
+     fn overlay_layout(&mut self, patch: &ParaProps) {
+         overlay_fields!(self, patch; style, align, kashida, indent_left, indent_right, indent_first, indent_left_chars, indent_right_chars, indent_first_chars,
+-            space_before, space_after, space_before_auto, space_after_auto, line_spacing, contextual_spacing, mirror_indents, adjust_right_indent, tabs, shading, borders);
++            space_before, space_after, space_before_lines, space_after_lines, space_before_auto, space_after_auto, line_spacing, contextual_spacing, mirror_indents, adjust_right_indent, tabs, shading, borders);
+     }
+ 
+     fn overlay_pagination(&mut self, patch: &ParaProps) {
+diff --git a/crates/docx/src/read/props.rs b/crates/docx/src/read/props.rs
+--- a/crates/docx/src/read/props.rs
++++ b/crates/docx/src/read/props.rs
+@@ -432,6 +432,20 @@
+                     if let Some(v) = tw_u16(k, "w:after") {
+                         p.space_after = Some(v.max(0.0));
+                     }
++                    // Preserve signed decimal hundredths, including explicit zero.
++                    // The app bridge stores f32 lines; reject unrepresentable oversized values
++                    // rather than silently rounding them to a different source property.
++                    let lines = |a: &str| {
++                        let raw = k.attr(a)?.trim().parse::<i32>().ok()?;
++                        let value = raw as f32 / 100.0;
++                        ((f64::from(value) * 100.0).round() == f64::from(raw)).then_some(value)
++                    };
++                    if let Some(v) = lines("w:beforeLines") {
++                        p.space_before_lines = Some(v);
++                    }
++                    if let Some(v) = lines("w:afterLines") {
++                        p.space_after_lines = Some(v);
++                    }
+                     // HTML-style automatic spacing; "0" switches an inherited one off.
+                     let auto = |name| k.attr(name).map(|v| matches!(v.trim(), "1" | "true" | "on"));
+                     if let Some(a) = auto("w:beforeAutospacing") {
+diff --git a/crates/docx/src/write/props.rs b/crates/docx/src/write/props.rs
+--- a/crates/docx/src/write/props.rs
++++ b/crates/docx/src/write/props.rs
+@@ -450,26 +450,42 @@
+ fn write_spacing(w: &mut W, p: &ParaProps) {
+     if p.space_before.is_some()
+         || p.space_after.is_some()
++        || p.space_before_lines.is_some()
++        || p.space_after_lines.is_some()
+         || p.line_spacing.is_some()
+         || p.space_before_auto.is_some()
+         || p.space_after_auto.is_some()
+     {
+         let before = p.space_before.map(|v| twips(v.max(0.0)));
+         let after = p.space_after.map(|v| twips(v.max(0.0)));
++        // Wire values are signed hundredths. Preserve raw values; do not apply
++        // rendering limits to persisted properties or serialize invalid floats as zero.
++        let hundredths = |v: f32| {
++            let n = (f64::from(v) * 100.0).round();
++            (n.is_finite() && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX)).then(|| (n as i32).to_string())
++        };
++        let before_lines = p.space_before_lines.and_then(hundredths);
++        let after_lines = p.space_after_lines.and_then(hundredths);
+         let line = p.line_spacing.map(|l| match l {
+             LineSpacing::Multiple(m) => (n(round(m.clamp(0.06, 132.0) * 240.0)), "auto"),
+             LineSpacing::AtLeast(v) => (twips(v.abs()), "atLeast"),
+             LineSpacing::Exactly(v) => (twips(v.abs()), "exact"),
+         });
+         let mut a: Vec<(&str, &str)> = Vec::new();
+         if let Some(b) = &before {
+             a.push(("w:before", b));
+         }
++        if let Some(n) = &before_lines {
++            a.push(("w:beforeLines", n));
++        }
+         if let Some(on) = p.space_before_auto {
+             a.push(("w:beforeAutospacing", if on { "1" } else { "0" }));
+         }
+         if let Some(x) = &after {
+             a.push(("w:after", x));
++        }
++        if let Some(n) = &after_lines {
++            a.push(("w:afterLines", n));
+         }
+         if let Some(on) = p.space_after_auto {
+             a.push(("w:afterAutospacing", if on { "1" } else { "0" }));
+diff --git a/crates/wordmodel/src/resolve.rs b/crates/wordmodel/src/resolve.rs
+--- a/crates/wordmodel/src/resolve.rs
++++ b/crates/wordmodel/src/resolve.rs
+@@ -237,9 +237,14 @@
+     /// point values; see [`ResolvedPara::set_char_unit`].
+     #[serde(default)]
+     pub indent_chars: [f32; 3],
++    /// Bounded resolved line-unit values (zero means the point value applies).
++    #[serde(default)]
++    pub space_lines: [f32; 2],
+ }
+ 
+ const MAX_INDENT: f32 = 1584.0; // 22"
++const MAX_SPACE_LINES: f32 = 132.0;
++const LINE_UNIT: f32 = 12.0;
+ 
+ impl ResolvedPara {
+     /// Visual (left, right) indents. Indents, like alignment, are logical: `indent_left` is the
+@@ -260,6 +265,19 @@
+             }
+         }
+     }
++
++    /// Resolve line-based spacing for the supplied line pitch. Automatic spacing
++    /// wins, and zero (including an explicit inheritance reset) leaves points in effect.
++    pub fn set_line_unit(&mut self, line: f32) {
++        let line = if line.is_finite() { line.clamp(1.0, 1584.0) } else { LINE_UNIT };
++        let [before, after] = self.space_lines;
++        if before != 0.0 && !self.before_auto {
++            self.space_before = (before * line).clamp(0.0, 1584.0);
++        }
++        if after != 0.0 && !self.after_auto {
++            self.space_after = (after * line).clamp(0.0, 1584.0);
++        }
++    }
+ }
+ 
+ impl ResolvedPara {
+@@ -322,6 +340,8 @@
+             snap_to_grid: p.snap_to_grid.unwrap_or(true),
+             indent_chars: [p.indent_left_chars, p.indent_right_chars, p.indent_first_chars]
+                 .map(|c| c.filter(|c| c.is_finite()).unwrap_or(0.0).clamp(-MAX_CHARS, MAX_CHARS)),
++            space_lines: [p.space_before_lines, p.space_after_lines]
++                .map(|l| l.filter(|l| l.is_finite()).unwrap_or(0.0).clamp(0.0, MAX_SPACE_LINES)),
+         }
+     }
+ }
+@@ -420,6 +440,7 @@
+         if rp.indent_chars.iter().any(|c| *c != 0.0) {
+             rp.set_char_unit(self.resolve_char(Some(&style), &CharProps::default()).size);
+         }
++        rp.set_line_unit(LINE_UNIT);
+         rp
+     }
+ 
+@@ -533,6 +554,36 @@
+     }
+ 
+     #[test]
++    fn paragraph_line_spacing_style_reset_and_auto_precedence() {
++        let mut s = StyleSheet::builtin();
++        s.styles.push(crate::styles::Style {
++            id: "BaseLines".into(),
++            based_on: Some("Normal".into()),
++            para: ParaProps {
++                space_before: Some(9.05), space_before_lines: Some(1.0),
++                space_after: Some(2.0), space_after_lines: Some(0.5), ..Default::default()
++            },
++            ..Default::default()
++        });
++        let mut direct = ParaProps { style: Some("BaseLines".into()), space_before: Some(4.0),
++            space_after: Some(3.0), ..Default::default() };
++        let inherited = s.resolve_para(&direct);
++        assert_eq!((inherited.space_before, inherited.space_after), (12.0, 6.0));
++        let mut grid = inherited.clone();
++        grid.set_line_unit(15.0);
++        assert_eq!((grid.space_before, grid.space_after), (15.0, 7.5));
++        direct.space_before_lines = Some(0.0);
++        direct.space_after_auto = Some(true);
++        let reset = s.resolve_para(&direct);
++        assert_eq!((reset.space_before, reset.space_after), (4.0, AUTO_SPACING));
++        direct.space_before_lines = Some(-0.2);
++        direct.space_after_lines = Some(316.8);
++        direct.space_after_auto = Some(false);
++        let bounded = s.resolve_para(&direct);
++        assert_eq!((bounded.space_before, bounded.space_after), (4.0, 1584.0));
++    }
++
++    #[test]
+     fn heading_resolves() {
+         let s = StyleSheet::builtin();
+         let p = s.resolve_para(&ParaProps { style: Some("Heading1".into()), ..Default::default() });
+diff --git a/crates/docx/tests/it/char_units.rs b/crates/docx/tests/it/char_units.rs
+--- a/crates/docx/tests/it/char_units.rs
++++ b/crates/docx/tests/it/char_units.rs
+@@ -54,6 +54,46 @@
+     assert_eq!(again[..3], p[..3]);
+ }
+ 
++/// DOCX/WPS paragraph line units: explicit zero, negative and large signed source values,
++/// invalid lexical input, point and automatic spacing, and repeated save/reopen.
++#[test]
++fn paragraph_line_spacing_signed_and_zero_roundtrip() {
++    let body = r#"<w:p><w:pPr><w:spacing w:before="181" w:beforeLines="50" w:after="0" w:afterLines="100"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:before="240" w:beforeLines="0"/></w:pPr><w:r><w:t>b</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:before="40" w:beforeLines="-20" w:after="60" w:afterLines="31680"/></w:pPr><w:r><w:t>c</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:beforeLines="junk" w:afterLines="0.2"/></w:pPr><w:r><w:t>d</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:beforeLines="25" w:afterLines="0"/></w:pPr><w:r><w:t>e</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:beforeLines="100" w:beforeAutospacing="1" w:afterLines="50" w:afterAutospacing="0"/></w:pPr><w:r><w:t>f</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:before="180" w:after="60"/></w:pPr><w:r><w:t>g</w:t></w:r></w:p>"#;
++    let mut d = craft_docx::read(&docx(body)).unwrap();
++    let p = props(&d);
++    assert_eq!((p[0].space_before_lines, p[0].space_after_lines), (Some(0.5), Some(1.0)));
++    assert_eq!(p[1].space_before_lines, Some(0.0));
++    assert_eq!((p[2].space_before_lines, p[2].space_after_lines), (Some(-0.2), Some(316.8)));
++    assert_eq!((p[3].space_before_lines, p[3].space_after_lines), (None, None));
++    assert_eq!((p[4].space_before_lines, p[4].space_after_lines), (Some(0.25), Some(0.0)));
++    assert_eq!((p[6].space_before_lines, p[6].space_after_lines), (None, None));
++    let rp = |i: usize| d.styles.resolve_para(&p[i]);
++    assert_eq!((rp(0).space_before, rp(0).space_after), (6.0, 12.0));
++    assert_eq!(rp(1).space_before, 12.0);
++    assert_eq!((rp(2).space_before, rp(2).space_after), (2.0, 1584.0));
++    assert_eq!(rp(4).space_before, 3.0);
++    assert_eq!((rp(5).space_before, rp(5).space_after), (14.0, 6.0));
++    for _ in 0..2 {
++        let encoded = craft_docx::write(&d).unwrap();
++        let mut z = zip::ZipArchive::new(std::io::Cursor::new(encoded.clone())).unwrap();
++        let mut xml = String::new();
++        z.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
++        for attr in [r#"w:beforeLines="50""#, r#"w:beforeLines="0""#, r#"w:beforeLines="-20""#,
++            r#"w:afterLines="31680""#, r#"w:beforeLines="25""#, r#"w:afterLines="0""#] {
++            assert!(xml.contains(attr), "{attr} missing");
++        }
++        assert!(!xml.contains(r#"w:afterLines="0.2""#));
++        d = craft_docx::read(&encoded).unwrap();
++        assert_eq!(props(&d), p);
++    }
++}
++
+ /// HTML-style automatic paragraph spacing (`w:beforeAutospacing`, `w:afterAutospacing`, ECMA-376
+ /// §17.3.1.33), common in text pasted from web pages: read, "0" switching an inherited one off,
+ /// and written back.
+diff --git a/crates/docx/tests/it/roundtrip.rs b/crates/docx/tests/it/roundtrip.rs
+--- a/crates/docx/tests/it/roundtrip.rs
++++ b/crates/docx/tests/it/roundtrip.rs
+@@ -176,6 +176,8 @@
+         indent_first_chars: Some(-1.0),
+         space_before: Some(6.0),
+         space_after: Some(12.0),
++        space_before_lines: Some(0.5),
++        space_after_lines: Some(0.0),
+         space_before_auto: Some(true),
+         space_after_auto: Some(false),
+         line_spacing: Some(LineSpacing::Multiple(1.5)),

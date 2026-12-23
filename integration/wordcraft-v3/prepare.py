@@ -32,7 +32,7 @@ for repo, rev in [(wc, word_sha), (craft, craft_sha)]:
     require(not git(repo, "status", "--porcelain"), f"dirty checkout {repo.name}")
 require(git(craft, "rev-parse", "HEAD^{tree}") == craft_tree, "wrong craft-libs base tree")
 rows = (base / "craft-libs.sha256").read_text(encoding="ascii").splitlines()
-require(len(rows) == 33, "expected 19 base overlays and fourteen V3 supplemental patches")
+require(len(rows) == 35, "expected 19 base overlays and sixteen V3 supplemental patches")
 require(rows[23].startswith("2e74f3d37a4867b3f4d84c4926a102774fb7ea1d0cc8738a2dd46a34fbb307d5  "), "V3 checked width overlay missing")
 require(rows[24] == "b818fa9caca640d405b3c730061d2027bc41b45817757e37922e7c72bda5b308  integration/wordcraft-v3/native-autofit-dxa.patch", "V3 AutoFit width overlay missing")
 require(rows[25] == "0c4eb71cd67e463644b2f513e50bfa1f25f4328628aa8989e8246db6ae50a087  integration/wordcraft-v3/read-split-page-break.patch", "V3 DOCX split mark read overlay missing")
@@ -43,6 +43,8 @@ require(rows[29] == "140a53d9690f8c993d59466de44c6122bc5dde4cf3e3da7eb8e8b0f6867
 require(rows[30] == "b321c69b866957d2e5164e41edeb4bb801519ebeb35144588c40778d09452f14  integration/wordcraft-v3/native-default-tab.patch", "V3 native default tab stop overlay missing")
 require(rows[31] == "37c2cfb740b9742eefe077bf9a9c132824300387fb5fe358c4abc2a2c7abc6cc  integration/wordcraft-v3/native-list-declarations.patch", "V3 list declaration bounds overlay missing")
 require(rows[32] == "d992eab0a8bd4961b927a5015fbf6e0f5d1dd820bc2d0363a763dfdaec68d4f6  integration/wordcraft-v3/cross-section-rulers-craft.patch", "V3 cross-section passive rulers overlay missing")
+require(rows[33] == "d8498024f9ecd3b870ae5fcd29748859b18dec3c1c95018f603d6a6d136479a5  integration/wordcraft-v3/native-script-position.patch", "V3 native script and position overlay missing")
+require(rows[34] == "a0bea9c7f7329f4611079644b21bf683464e33ded12a0c25e175a1c4d2d7e1aa  integration/wordcraft-v3/docx-paragraph-line-spacing.patch", "V3 DOCX paragraph line spacing overlay missing")
 seen = set()
 for row in rows:
     require(re.fullmatch(r"[0-9a-f]{64}  [A-Za-z0-9_/.-]+\.patch", row) is not None, "bad hash manifest row")
@@ -66,6 +68,8 @@ patch(wc, "integration/wordcraft-v3/compression.patch", "f1d3c2d906a6e01d2c7c112
 patch(wc, "integration/wordcraft-v3/leading-break.patch", "2a503fa90e35d125ec89f67d426298022078b39ae37f047252399bf04528064e")
 patch(wc, "integration/wordcraft-v3/fast-scroll-regression.patch", "c93e435739212587eecc4b925fbdca21bbfc2239488f9dc0f302f495b889a68e")
 patch(wc, "integration/wordcraft-v3/cross-section-rulers-wordcraft.patch", "06db3c5ce9f4265c38dd64653c86c63591b1ea06ac035c9bffe1c039ffd1d120")
+patch(wc, "integration/wordcraft-v3/native-script-position-wordcraft-docbin-test.patch", "66f6d27a9800fc3e10017fb3d2350e979a115f200892cd09616e13fd72fe29a6")
+patch(wc, "integration/wordcraft-v3/docx-line-spacing-wordcraft-regression.patch", "5b4f6d30dcde13e182485acc94eea059482a0db5f86bc8fcde76e4a0c38dd2fc")
 old = b"https://github.com/storytold/craft-libs"
 url = craft.as_uri().encode("ascii")
 for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 105)]:
