@@ -32,7 +32,7 @@ for repo, rev in [(wc, word_sha), (craft, craft_sha)]:
     require(not git(repo, "status", "--porcelain"), f"dirty checkout {repo.name}")
 require(git(craft, "rev-parse", "HEAD^{tree}") == craft_tree, "wrong craft-libs base tree")
 rows = (base / "craft-libs.sha256").read_text(encoding="ascii").splitlines()
-require(len(rows) == 35, "expected 19 base overlays and sixteen V3 supplemental patches")
+require(len(rows) == 37, "expected 19 base overlays and eighteen V3 supplemental patches")
 require(rows[23].startswith("2e74f3d37a4867b3f4d84c4926a102774fb7ea1d0cc8738a2dd46a34fbb307d5  "), "V3 checked width overlay missing")
 require(rows[24] == "b818fa9caca640d405b3c730061d2027bc41b45817757e37922e7c72bda5b308  integration/wordcraft-v3/native-autofit-dxa.patch", "V3 AutoFit width overlay missing")
 require(rows[25] == "0c4eb71cd67e463644b2f513e50bfa1f25f4328628aa8989e8246db6ae50a087  integration/wordcraft-v3/read-split-page-break.patch", "V3 DOCX split mark read overlay missing")
@@ -45,6 +45,8 @@ require(rows[31] == "37c2cfb740b9742eefe077bf9a9c132824300387fb5fe358c4abc2a2c7a
 require(rows[32] == "d992eab0a8bd4961b927a5015fbf6e0f5d1dd820bc2d0363a763dfdaec68d4f6  integration/wordcraft-v3/cross-section-rulers-craft.patch", "V3 cross-section passive rulers overlay missing")
 require(rows[33] == "d8498024f9ecd3b870ae5fcd29748859b18dec3c1c95018f603d6a6d136479a5  integration/wordcraft-v3/native-script-position.patch", "V3 native script and position overlay missing")
 require(rows[34] == "a0bea9c7f7329f4611079644b21bf683464e33ded12a0c25e175a1c4d2d7e1aa  integration/wordcraft-v3/docx-paragraph-line-spacing.patch", "V3 DOCX paragraph line spacing overlay missing")
+require(rows[35] == "d63b94bf421d55b0cbf6ab1dc967bece3148cf50bb7b2d24ccb879089a4cf3e1  integration/wordcraft-v3/native-char-scale.patch", "V3 native character horizontal scale overlay missing")
+require(rows[36] == "278d80b41c1188913e97d903dfaad926cf0b7c6c8f177dc0cf45effefdf5096e  integration/wordcraft-v3/native-highlight-ico.patch", "V3 native highlight palette overlay missing")
 seen = set()
 for row in rows:
     require(re.fullmatch(r"[0-9a-f]{64}  [A-Za-z0-9_/.-]+\.patch", row) is not None, "bad hash manifest row")
@@ -70,6 +72,8 @@ patch(wc, "integration/wordcraft-v3/fast-scroll-regression.patch", "c93e43573921
 patch(wc, "integration/wordcraft-v3/cross-section-rulers-wordcraft.patch", "06db3c5ce9f4265c38dd64653c86c63591b1ea06ac035c9bffe1c039ffd1d120")
 patch(wc, "integration/wordcraft-v3/native-script-position-wordcraft-docbin-test.patch", "66f6d27a9800fc3e10017fb3d2350e979a115f200892cd09616e13fd72fe29a6")
 patch(wc, "integration/wordcraft-v3/docx-line-spacing-wordcraft-regression.patch", "5b4f6d30dcde13e182485acc94eea059482a0db5f86bc8fcde76e4a0c38dd2fc")
+patch(wc, "integration/wordcraft-v3/native-char-scale-wordcraft-docbin-test.patch", "08454a47f6296be5cb164439cc33b312e741388b97117d3bd31f42ebfdff5723")
+patch(wc, "integration/wordcraft-v3/native-highlight-ico-wordcraft-docbin-test.patch", "bfc8c04aed3d8fca313e7bbb6f3edc621e797403b89aee126dd3b15eee5f53e1")
 old = b"https://github.com/storytold/craft-libs"
 url = craft.as_uri().encode("ascii")
 for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 105)]:

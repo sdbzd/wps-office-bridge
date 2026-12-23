@@ -1,0 +1,83 @@
+diff --git a/crates/docbin/src/tests.rs b/crates/docbin/src/tests.rs
+--- a/crates/docbin/src/tests.rs
++++ b/crates/docbin/src/tests.rs
+@@ -393,3 +393,79 @@
+         Some(1.0), Some(600.0), None, None]);
+ }
+ 
++// Ordinary binary DOC highlight uses MS-DOC Ico, not the picker row order.
++// A-Q carry direct Ico 0..16; R absent, S invalid, T short yellow PRM,
++// U direct yellow overridden by short explicit no-highlight PRM.
++#[test]
++fn native_highlight_palette_survives_wordcraft_docbin_bridge() {
++    use wordcraft_doc::props::Highlight;
++    let parts = [
++        Piece { compressed: false, text: "ABCDEFGHIJKLMNOPQRS".into() },
++        Piece { compressed: false, text: "T".into() },
++        Piece { compressed: false, text: "U\r".into() },
++    ];
++    let mut plc = plcpcd(&parts, TEXT_FC);
++    let pcd_start = 4 * (parts.len() + 1);
++    for (piece, value) in [(1_usize, 7_u16), (2, 0)] {
++        let at = pcd_start + 8 * piece + 6;
++        let prm = (0x4d_u16 << 1) | (value << 8);
++        plc[at..at+2].copy_from_slice(&prm.to_le_bytes());
++    }
++    let mut clx = vec![0x02];
++    clx.extend_from_slice(&(plc.len() as u32).to_le_bytes());
++    clx.extend_from_slice(&plc);
++    let mut word = vec![0_u8; 0x1200];
++    let mut fc = TEXT_FC as usize;
++    for part in &parts {
++        let bytes = piece_bytes(part);
++        word[fc..fc + bytes.len()].copy_from_slice(&bytes);
++        fc += bytes.len();
++    }
++    let groups = (0_u8..=16).map(|i| vec![0x0c,0x2a,i])
++        .chain([vec![], vec![0x0c,0x2a,17], vec![], vec![0x0c,0x2a,7]])
++        .collect::<Vec<_>>();
++    let mut fkp = [0_u8; 512];
++    for i in 0..=groups.len() {
++        let cp = if i == groups.len() { 22 } else { i as u32 };
++        fkp[i*4..i*4+4].copy_from_slice(&(TEXT_FC + 2*cp).to_le_bytes());
++    }
++    for (i, grp) in groups.iter().enumerate() {
++        if grp.is_empty() { continue; }
++        let offset = 128 + 8 * i;
++        fkp[4*(groups.len()+1)+i] = (offset / 2) as u8;
++        fkp[offset] = grp.len() as u8;
++        fkp[offset+1..offset+1+grp.len()].copy_from_slice(grp);
++    }
++    fkp[511] = groups.len() as u8;
++    let pn = 8_u32;
++    word[(pn as usize)*512..(pn as usize+1)*512].copy_from_slice(&fkp);
++    let mut table = vec![0_u8; CLX_AT as usize];
++    table.extend_from_slice(&clx);
++    let bte = table.len() as u32;
++    for val in [TEXT_FC, TEXT_FC+44, pn] {
++        table.extend_from_slice(&val.to_le_bytes());
++    }
++    let fib = fib_bytes(&FibSpec {
++        ccp_text: 22, pairs: vec![(33,CLX_AT,clx.len() as u32),(12,bte,12)],
++        ..Default::default()
++    });
++    word[..fib.len()].copy_from_slice(&fib);
++    let bytes = cfb_file(&[("WordDocument",&word),("0Table",&table)]);
++    let doc = read(&bytes).expect("ordinary binary DOC should open");
++    assert_body_texts(&doc, &["ABCDEFGHIJKLMNOPQRSTU"]);
++    let p = doc.body[0].as_para().expect("only paragraph");
++    let mut actual = Vec::new();
++    for run in &p.runs {
++        for _ in 0..run.len { actual.push(run.props.highlight); }
++    }
++    assert_eq!(actual, vec![
++        Some(Highlight::None), Some(Highlight::Black), Some(Highlight::Blue),
++        Some(Highlight::Turquoise), Some(Highlight::BrightGreen), Some(Highlight::Pink),
++        Some(Highlight::Red), Some(Highlight::Yellow), Some(Highlight::White),
++        Some(Highlight::DarkBlue), Some(Highlight::Teal), Some(Highlight::Green),
++        Some(Highlight::Violet), Some(Highlight::DarkRed), Some(Highlight::DarkYellow),
++        Some(Highlight::Gray50), Some(Highlight::Gray25), None, None,
++        Some(Highlight::Yellow), Some(Highlight::None),
++    ]);
++}
++

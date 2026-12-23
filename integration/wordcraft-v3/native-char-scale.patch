@@ -1,0 +1,63 @@
+diff --git a/crates/doc-binary/src/fmt.rs b/crates/doc-binary/src/fmt.rs
+--- a/crates/doc-binary/src/fmt.rs
++++ b/crates/doc-binary/src/fmt.rs
+@@ -23,6 +23,7 @@
+ const C_ISS: u16 = 0x2A48; // normal/superscript/subscript; independent of C_HPS_POS
+ const C_FTC0: u16 = 0x4A4F; // font index (ASCII)
+ const C_FTC1: u16 = 0x4A50; // East Asian font index (sprmCRgFtc1)
++const C_CHAR_SCALE: u16 = 0x4852; // horizontal character width, percent (sprmCCharScale)
+ const C_FTC_BI: u16 = 0x4A5E; // complex-script font index (sprmCFtcBi)
+ const C_HIGHLIGHT: u16 = 0x2A0C;
+ const C_ISTD: u16 = 0x4A30; // character style
+@@ -265,6 +266,13 @@
+             [2] => p.vert_align = Some(VertAlign::Subscript),
+             _ => {} // malformed or unknown: retain the inherited/current script
+         },
++        C_CHAR_SCALE => {
++            // MS-DOC: unsigned percentage in 1..=600; 100 explicitly
++            // restores normal width. This is independent of tracking/size.
++            if let Some(scale) = u16_of(prl).filter(|n| prl.operand.len() == 2 && (1..=600).contains(n)) {
++                p.scale = Some(f32::from(scale));
++            }
++        }
+         C_FTC0 => {
+             if let Some(name) = u16_of(prl).and_then(|i| fonts.get(i as usize)) {
+                 p.font = Some(name.clone());
+@@ -645,6 +653,37 @@
+     assert_eq!(sprm::from_prm0(0x68), Some(C_ISS));
+ }
+ 
++#[cfg(test)]
++#[test]
++fn native_character_width_percent_preserves_reset_and_independent_properties() {
++    let inherited = CharProps {
++        scale: Some(135.0), size: Some(16.0), spacing: Some(-0.5),
++        vert_align: Some(VertAlign::Superscript), position: Some(2.5),
++        ..Default::default()
++    };
++    let mut p = inherited.clone();
++    for n in [96_u16, 135, 1, 600, 100] {
++        let bytes = n.to_le_bytes();
++        apply_char(&mut p, &Prl { op: C_CHAR_SCALE, operand: &bytes }, &inherited, &[]);
++        assert_eq!(p.scale, Some(f32::from(n)));
++        assert_eq!(p.size, inherited.size);
++        assert_eq!(p.spacing, inherited.spacing);
++        assert_eq!(p.vert_align, inherited.vert_align);
++        assert_eq!(p.position, inherited.position);
++    }
++    for invalid in [&[][..], &[0][..], &[0, 0][..], &[0x59, 0x02][..], &[0xff, 0xff][..], &[0x64, 0, 0][..]] {
++        apply_char(&mut p, &Prl { op: C_CHAR_SCALE, operand: invalid }, &inherited, &[]);
++        assert_eq!(p.scale, Some(100.0));
++    }
++    let mut absent = CharProps::default();
++    apply_char(&mut absent, &Prl { op: C_CHAR_SCALE, operand: &[0, 0] }, &inherited, &[]);
++    assert_eq!(absent.scale, None);
++    for op in sprm::iter(&[0x52, 0x48, 0x87, 0]) {
++        apply_char(&mut absent, &op, &inherited, &[]);
++    }
++    assert_eq!(absent.scale, Some(135.0));
++}
++
+ /// Apply a grpprl of paragraph sprms.
+ pub(crate) const NATIVE_WIDOW: u16 = 0x2431;
+ 
