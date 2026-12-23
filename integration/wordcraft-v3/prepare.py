@@ -32,7 +32,7 @@ for repo, rev in [(wc, word_sha), (craft, craft_sha)]:
     require(not git(repo, "status", "--porcelain"), f"dirty checkout {repo.name}")
 require(git(craft, "rev-parse", "HEAD^{tree}") == craft_tree, "wrong craft-libs base tree")
 rows = (base / "craft-libs.sha256").read_text(encoding="ascii").splitlines()
-require(len(rows) == 40, "expected 19 base overlays and twenty-one V3 supplemental patches")
+require(len(rows) == 42, "expected 19 base overlays and twenty-three V3 supplemental patches")
 require(rows[23].startswith("2e74f3d37a4867b3f4d84c4926a102774fb7ea1d0cc8738a2dd46a34fbb307d5  "), "V3 checked width overlay missing")
 require(rows[24] == "b818fa9caca640d405b3c730061d2027bc41b45817757e37922e7c72bda5b308  integration/wordcraft-v3/native-autofit-dxa.patch", "V3 AutoFit width overlay missing")
 require(rows[25] == "0c4eb71cd67e463644b2f513e50bfa1f25f4328628aa8989e8246db6ae50a087  integration/wordcraft-v3/read-split-page-break.patch", "V3 DOCX split mark read overlay missing")
@@ -50,6 +50,8 @@ require(rows[36] == "278d80b41c1188913e97d903dfaad926cf0b7c6c8f177dc0cf45effefdf
 require(rows[37] == "2fe3ad4ddd7d72ada41a72956db6c560fa0e942d0d1c93bd581f093f01587fc8  integration/wordcraft-v3/native-kern.patch", "V3 Test.8 native kerning reader overlay missing")
 require(rows[38] == "580b2ca190dc708874d1e400e66d78e4d626640a20bf07be44182c434ee98f33  integration/wordcraft-v3/native-kern-writer.patch", "V3 Test.8 native kerning writer overlay missing")
 require(rows[39] == "2b6b776af3f614582cda08a8c4b8cec616ed0bf041bd9c25528031d214bb2964  integration/wordcraft-v3/native-word-wrap.patch", "V3 Test.8 native word-wrap reader overlay missing")
+require(rows[40] == "99729e76ef4ed7cb21e88a6b7c1c62a84c956f4484e50003c52084abd3f3b4f7  integration/wordcraft-v3/native-bilingual-language.patch", "V3 Test.9 measured bilingual language overlay missing")
+require(rows[41] == "4beddc2c016d929a696db256701e9bf849eefb13526077fe28476f965f9af693  integration/wordcraft-v3/native-font-alignment.patch", "V3 Test.9 native font alignment overlay missing")
 seen = set()
 for row in rows:
     require(re.fullmatch(r"[0-9a-f]{64}  [A-Za-z0-9_/.-]+\.patch", row) is not None, "bad hash manifest row")
@@ -59,7 +61,7 @@ for row in rows:
     patch(craft, rel, digest)
 # Bind the combined reviewed source files, not just individual patch hashes.
 for fname, digest in [
-    ("crates/doc-binary/src/fmt.rs", "ac9a222ea6956ecb8d7d6cd61e71edd6137be406"),
+    ("crates/doc-binary/src/fmt.rs", "b8f525d2d5b8093df9f345850193da99691adc0b"),
     ("crates/doc-binary/src/sprm.rs", "5cb8ca7a0a28faa82a362b9a5bd60c50d4f456e0"),
     ("crates/doc-binary/src/write/grpprl.rs", "8632e090a15373794b2501f33f3fc284546e13a8"),
 ]:
@@ -86,7 +88,9 @@ patch(wc, "integration/wordcraft-v3/native-char-scale-wordcraft-docbin-test.patc
 patch(wc, "integration/wordcraft-v3/native-highlight-ico-wordcraft-docbin-test.patch", "13d785818497c4b9626758e6ea17924309726cb71866e68d958e428af5b41066")
 patch(wc, "integration/wordcraft-v3/native-word-wrap-wordcraft-docbin-test.patch", "17580e9a1258bebc009078b2f0adb4d61cc0f0af30e7d37838475f3806a0dd28")
 patch(wc, "integration/wordcraft-v3/native-kern-wordcraft-docbin-test.patch", "e8ca59f88c82124e6eea2a7a8beacc6f09d312d271629f004b2aa548bd30ae4f")
-require(git(wc, "rev-parse", ":crates/docbin/src/tests.rs") == "281abf57cbd137516db7fcfa3a1b7af678f96788", "unexpected combined WordCraft docbin regressions")
+patch(wc, "integration/wordcraft-v3/native-bilingual-language-wordcraft-docbin-test.patch", "e8e8cfecfc439eb9e65564ad04808f2356e0c4a60825dd14b91a2e3d1783e5c8")
+patch(wc, "integration/wordcraft-v3/native-font-alignment-wordcraft-docbin-test.patch", "fb693aebb7bc71b1de77cfb39a64c092d02756aa6c64bef45f1cfb67aaf7a4e6")
+require(git(wc, "rev-parse", ":crates/docbin/src/tests.rs") == "9d7729eb57a0e73fd7e38773f32d0e3b22b7c122", "unexpected combined WordCraft docbin regressions")
 old = b"https://github.com/storytold/craft-libs"
 url = craft.as_uri().encode("ascii")
 for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 105)]:
