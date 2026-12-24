@@ -5,7 +5,7 @@
   "wordcraft": {
     "commit": "e059dd7ec2d5477a367195d7789ad085a39a8368",
     "base_tree": "9a141a49fcb55075d5fb26d7b2b23409f08fac5e",
-    "final_tree": "0ee410cd63108dec6be52515932840458f681a7c",
+    "final_tree": "f21a0f09e5d532bf23ca41f1769659e5904e488c",
     "files": {
       "crates/engine/src/io.rs": {
         "before": "5f6c000945c7cbe40ff2e7b9478f823c86878ffd",
@@ -157,11 +157,11 @@
       },
       "crates/ui-egui/src/i18n/tests.rs": {
         "before": "c9c610452e7cb92efe23cd60c311847b9ae09c2b",
-        "after": "4443b6af25d4a2a9941f0ea1691ab71ebbf4bbd5"
+        "after": "fb3cc49993bfae35e5954b7dfd78cb701ffc9d3a"
       },
       "crates/ui-egui/build.rs": {
         "before": "01c61c2f46d48af0efa646b10690fd389974eb9f",
-        "after": "879f29729191106f869321f78da74f2b4b0cc09f"
+        "after": "3ed74e1f910fb07581ec66edf7cdfdf45bf5690b"
       }
     },
     "patches": [
@@ -281,9 +281,9 @@
       },
       {
         "path": "integration/wordcraft-v3/wordcraft-native-zh-cn.patch",
-        "bytes": 6901,
-        "blob": "328e42c1c45a8a16c5b60c41ee8a6ef31d0094f8",
-        "sha256": "52e106610524013f6b37ae9aa6df314e7df9d1d0a01b6f23c7d647775dde92ec"
+        "bytes": 13819,
+        "blob": "cdd56b6183a578427e48f081560639ae89bcb774",
+        "sha256": "b7940f9e8051a28d986bed5dfd58538aff56c97eae8f14887111b8a24e5351c8"
       }
     ]
   },

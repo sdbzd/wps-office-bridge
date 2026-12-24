@@ -67,18 +67,19 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
-            # Exact direct successor: align the full WordCraft DOCX roundtrip oracle with absent/explicit presence.
-            expected_parent="a7c68c1c08debab5cc086daa571759e78c5ed2f9"
+            # Exact direct successor: supplement physically observed missing Simplified Chinese paragraph-tools group.
+            expected_parent="fe2109a173838ecf2deb54d9eff6bd6bd5fc55b7"
             head="$(git -C bridge rev-parse HEAD)"
             [ "$head" = "$GITHUB_SHA" ]
             [ "$(git -C bridge rev-list --parents -n 1 HEAD)" = "$head $expected_parent" ]
-            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "ff5f30e221cf381dc5e054678bb055fe92cf1c8c" ]
+            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "a16c991630ff602a0bec241452e640c2a5b96732" ]
             [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare-v022.py)" = "f31c183779afb9394261901a5392a6ce2cfb5f94" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "daadc2a205e8b06e94d4a5fb3cc5bb0f0be07262" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "a971accba9affc38704827bb02b2a5c2752c7391" ]
             [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-A.patch)" = "8cd94dae8c47d9b8934ea1ded8c5b42d8609d7ae" ]
             [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-C.patch)" = "0ea68b0f3dae17a646d7a0cea528919926a1984c" ]
             [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/native-split-settings.patch)" = "a6bc2fc6970b5718c1a30686d464980f9a2554e0" ]
-            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/native-split-settings.patch' 'integration/wordcraft-v3/v022-pins.json')"
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/wordcraft-native-zh-cn.patch)" = "cdd56b6183a578427e48f081560639ae89bcb774" ]
+            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/v022-pins.json' 'integration/wordcraft-v3/wordcraft-native-zh-cn.patch')"
             [ "$(git -C bridge diff --name-only --no-renames "$expected_parent" HEAD)" = "$expected_paths" ]
             [ "$(git -C bridge rev-parse HEAD:README.md)" = "4171d2dba98ff35e439375b09ea298f9cc698193" ]
             [ "$(git -C bridge rev-parse HEAD:STYLE_MATRIX.md)" = "2371cb348aa014059d4c425c50aba48f73ebdaa5" ]
@@ -86,7 +87,7 @@ jobs:
             if git -C bridge cat-file -e HEAD:WPS_DESKTOP_ACCEPTANCE.md 2>/dev/null; then echo 'retired documentation survived' >&2; exit 1; fi
             [ "$(git -C craft-fonts rev-parse HEAD)" = "b076417b5880bd4154bd22f00695b1d28c6bea83" ]
             [ "$(git -C craft-i18n rev-parse HEAD)" = "02f5956811881daad9ea25c87501671b1e140a97" ]
-            echo "Validated exact reviewed v0.22 character compression roundtrip oracle correction"
+            echo "Validated exact reviewed v0.22 Simplified Chinese paragraph-tools catalog supplement"
             python bridge/integration/wordcraft-v3/prepare-v022.py bridge wordcraft craft-libs > BUILD-PINS.txt
           else
             python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs > BUILD-PINS.txt
