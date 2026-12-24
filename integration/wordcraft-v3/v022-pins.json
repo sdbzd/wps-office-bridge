@@ -429,6 +429,10 @@
     "Cargo.lock": {
       "blob": "1cf2ba33b4e829c75bcde7f5f84dee9842f019d7",
       "substitutions": 112
+    },
+    "crates/ui-egui/Cargo.toml": {
+      "blob": "3a71b1dd5441e8d8e8998f616d19734376e4daf6",
+      "substitutions": 2
     }
   },
   "i18n": "02f5956811881daad9ea25c87501671b1e140a97",

@@ -116,9 +116,12 @@ word_tree = apply_reviewed(wc, pins["wordcraft"])
 
 old = b"https://github.com/storytold/craft-libs"
 url = craft.as_uri().encode("ascii")
-require(set(pins["locks"]) == {"Cargo.toml", "Cargo.lock"}, "wrong lock source set")
+# v0.22 ui-egui declares craft-fonts-build directly twice (runtime and build).
+# Both declarations must share the exact same runner-local source as the workspace.
+dependency_sources = [("Cargo.toml", 41), ("Cargo.lock", 112), ("crates/ui-egui/Cargo.toml", 2)]
+require(set(pins["locks"]) == {fname for fname, _ in dependency_sources}, "wrong lock source set")
 rewritten = []
-for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 112)]:
+for fname, expected in dependency_sources:
     path = wc / fname
     pinned = pins["locks"][fname]["blob"]
     require(pins["locks"][fname]["substitutions"] == expected
@@ -169,7 +172,7 @@ def identities():
                     "unexpected runner-local craft-libs revision")
             source = "craft-libs-pinned"
         elif source.startswith("git+" + old.decode() + "?"):
-            raise SystemExit("upstream Craft source survived runner-local substitution")
+            raise SystemExit(f"upstream Craft source survived runner-local substitution: {row['name']} {row['version']} {source}")
         ids.add((row["name"], row["version"], source, row.get("checksum", "")))
     return ids
 
