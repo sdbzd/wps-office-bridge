@@ -1,0 +1,585 @@
+diff --git a/crates/ui-egui/src/credits.rs b/crates/ui-egui/src/credits.rs
+--- a/crates/ui-egui/src/credits.rs
++++ b/crates/ui-egui/src/credits.rs
+@@ -66,7 +66,7 @@
+ }
+ 
+ /// The About tab's contents: name, blurb, version and build, and the project links in the old About's order (site,
+-/// Discord, source), one to a line. A Nightly window names its channel, its exact feed version
++/// source), one to a line. A Nightly window names its channel, its exact feed version
+ /// and commit, and offers a link to report a problem.
+ pub fn about_info() -> AboutInfo {
+     about_info_for(crate::os_window::identity(), option_env!("WORDCRAFT_BUILD_SHA"))
+@@ -105,7 +105,6 @@
+         return AboutInfo::new(name, blurb, version)
+             .links([
+                 AboutLink::new("getartcraft.com/apps/wordcraft".to_string(), "https://getartcraft.com/apps/wordcraft"),
+-                AboutLink::new("Join us on Discord: discord.gg/artcraft".to_string(), "https://discord.gg/artcraft"),
+                 AboutLink::new("Source code: github.com/storytold/wordcraft".to_string(), "https://github.com/storytold/wordcraft"),
+                 // Opens only after a click; nothing is collected or sent automatically.
+                 AboutLink::new("Report a problem".to_string(), "https://github.com/storytold/wordcraft/issues"),
+@@ -115,7 +114,6 @@
+     AboutInfo::new(name, blurb, version)
+         .links([
+             AboutLink::new(tl!("getartcraft.com/apps/wordcraft").to_string(), "https://getartcraft.com/apps/wordcraft"),
+-            AboutLink::new(tl!("Join us on Discord: discord.gg/artcraft").to_string(), "https://discord.gg/artcraft"),
+             AboutLink::new(tl!("Source code: github.com/storytold/wordcraft").to_string(), "https://github.com/storytold/wordcraft"),
+         ])
+         .built_with(tl!("MIT OR Apache-2.0. Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.").to_string())
+@@ -137,6 +135,15 @@
+     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+ 
+     #[test]
++    fn bridge_about_has_no_community_invitation_in_either_identity() {
++        for identity in [LaunchIdentity::Stable, LaunchIdentity::NightlyV1] {
++            let info = super::about_info_for(identity, Some(COMMIT));
++            assert!(info.links.iter().all(|link| !link.url.contains("discord.gg")));
++            assert!(info.links.iter().any(|link| link.url == "https://github.com/storytold/wordcraft"));
++        }
++    }
++
++    #[test]
+     fn nightly_about_names_the_channel_and_keeps_the_full_version_and_commit() {
+         let (name, blurb, version) = super::about_text(LaunchIdentity::NightlyV1, Some(COMMIT));
+         assert_eq!(name, "WordCraft Nightly");
+diff --git a/crates/ui-egui/src/chrome/title_bar.rs b/crates/ui-egui/src/chrome/title_bar.rs
+--- a/crates/ui-egui/src/chrome/title_bar.rs
++++ b/crates/ui-egui/src/chrome/title_bar.rs
+@@ -1,4 +1,4 @@
+-//! The title bar: AutoSave, the Quick Access Toolbar, the document title, search, community and account.
++//! The title bar: AutoSave, the Quick Access Toolbar, the document title, search and account.
+ 
+ use std::cell::RefCell;
+ 
+@@ -6,10 +6,7 @@
+ use craft::keymap::CommandRef;
+ use craft::menu::RibbonMenuRequest;
+ use craft::review::ui::Avatar;
+-use craft::theme::variant::Tone;
+-use craft::theme::{ControlSize, CustomVariant, Emphasis, RadiusStep, Tokens, Variant, VariantLook};
+-use craft::ui::buttons::button::ButtonStyleKey;
+-use craft::ui::buttons::icon_button::IconButtonStyleKey;
++use craft::theme::ControlSize;
+ use craft::ui::buttons::{Button, IconButton};
+ use craft::ui::choice::Switch;
+ use craft::ui::contract::{AfterInk, Bind, BodyCx, Props as _, Show as _, ShowCollection as _, ShowContainer as _, TooltipSpec, Trigger};
+@@ -136,7 +133,7 @@
+ /// The user's Quick Access Toolbar commands, then the menu button that customizes it (#376); returns the rect they
+ /// took.
+ fn quick_access(app: &mut WordApp, ui: &mut Ui) -> Option<egui::Rect> {
+-    let ids: Vec<String> = app.session.ribbon.qat().into_iter().map(str::to_string).collect();
++    let ids: Vec<String> = app.session.ribbon.qat().into_iter().filter(|id| *id != "ui.discord").map(str::to_string).collect();
+     let ctx = ui.ctx().clone();
+     let mut rects = Vec::new();
+     // The buttons are an inspected region, so the keytips badge them.
+@@ -258,45 +255,10 @@
+     out.response.rect
+ }
+ 
+-/// Solid accent pill look for the full title bar Discord button (#656, #7311).
+-fn discord_pill_look(tokens: &Tokens) -> VariantLook {
+-    VariantLook::of(Emphasis::Solid, Tone::Accent, tokens).radius(RadiusStep::Pill)
+-}
+-
+-/// Solid accent look for the compact icon-only Discord button when the title bar narrows (#5886, #7311).
+-fn discord_icon_look(tokens: &Tokens) -> VariantLook {
+-    VariantLook::of(Emphasis::Solid, Tone::Accent, tokens)
+-}
+-
+-const DISCORD_PILL: CustomVariant = CustomVariant::new::<ButtonStyleKey>("wordcraft.discord-pill", discord_pill_look);
+-const DISCORD_ICON: CustomVariant = CustomVariant::new::<IconButtonStyleKey>("wordcraft.discord-icon", discord_icon_look);
+-
+-/// Search, the community button and the account, at the end of the bar; returns the rect they took. In a narrow
+-/// window they give way by `step` (#5886, as the old bar's fit): at 1 the Discord button drops its label, at 2 the
+-/// search shows its magnifier alone as well.
++/// Search and account, at the end of the bar; returns the rect they took.
++/// Keep the existing compact search threshold in narrow windows.
+ fn trailing(app: &mut WordApp, ui: &mut Ui, step: usize) -> Option<egui::Rect> {
+     let mut rects = vec![super::search::show(app, ui, step >= 2)];
+-    if app.ui.show_discord {
+-        let tip = TooltipSpec::new(tl!("Join the ArtCraft community on Discord").to_string());
+-        let clicked = if step >= 1 {
+-            let out = IconButton::new(IconId::new("discordPill"))
+-                .label(tl!("Discord").to_string())
+-                .variant(Variant::Custom(DISCORD_ICON))
+-                .glyphs(GlyphRole::Tool)
+-                .tooltip(tip)
+-                .show(ui);
+-            rects.push(out.response.rect);
+-            out.response.clicked()
+-        } else {
+-            let out =
+-                Button::new(tl!("Discord").to_string()).icon(IconId::new("discordPill")).variant(Variant::Custom(DISCORD_PILL)).tooltip(tip).show(ui);
+-            rects.push(out.response.rect);
+-            out.clicked()
+-        };
+-        if clicked {
+-            let _ = app.run("ui.discord", json!({}));
+-        }
+-    }
+     let initials: String = app.session.user_initials().chars().take(2).collect();
+     let out = Avatar::new(app.session.author.clone())
+         .initials(initials)
+diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
+--- a/crates/ui-egui/src/backstage.rs
++++ b/crates/ui-egui/src/backstage.rs
+@@ -162,7 +162,6 @@
+ #[derive(Default)]
+ struct MenuChoice {
+     about: Cell<bool>,
+-    discord: Cell<bool>,
+ }
+ 
+ /// The File page, shown in the shell's page slot: the side menu and the active page. Without a
+@@ -192,10 +191,9 @@
+     let page_band = (band - craft::ui::contract::pad_of(&craft::ui::runtime::env::Env::of(ui).tokens, Pad::Page)).max(0.0);
+     let choice = MenuChoice::default();
+     let current = app.ui.backstage_page.clone();
+-    let show_discord = app.ui.show_discord;
+     // The row starts at the reading start, so the side menu is at the right in a mirrored interface.
+     let _ = Row::new().fill().show(ui, |ui, _| {
+-        side_menu(ui, band, &current, has_document, show_discord, &choice);
++        side_menu(ui, band, &current, has_document, &choice);
+         let print = current == "print";
+         // Stacked rows' spacing between a page's controls, as production's (Browse… over Browse in WordCraft…).
+         // The page stands on the window's background (production's `t.ribbon`, #f9f9f9 light), not the white panel,
+@@ -213,9 +211,6 @@
+     if choice.about.get() {
+         let _ = crate::dialogs::open(app, "about", &json!({}));
+     }
+-    if choice.discord.get() {
+-        let _ = app.run("ui.discord", json!({}));
+-    }
+ }
+ 
+ /// The active page's body.
+@@ -284,9 +279,8 @@
+ }
+ 
+ /// The side menu: Back, one button per page (the page buttons are one inspected region, from which
+-/// the keytips take their rects), then About and the community link unless the user turned the
+-/// community button off, as the title bar's pill does.
+-fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, show_discord: bool, choice: &MenuChoice) {
++/// the keytips take their rects), then About and Exit where supported.
++fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, choice: &MenuChoice) {
+     // At least the side menu's width and as tall as the window, About at its foot (production's 200 pt full-height
+     // rail); its rows are the side menu place's (production's 38 pt rows of 14 pt names).
+     let _ = Stack::new()
+@@ -301,15 +295,14 @@
+             ui.add_space(band);
+             back_button(ui);
+         })
+-        // The community link above About, both at the reading start, as production's bottom links: rows of the side
+-        // menu place too, so they read in the rail's white ink over the brand colour, not a panel button's dark ink.
++        // Footer rows use the side menu place so they read in the rail's white ink over the brand colour.
+         .footer(move |ui, _| {
+             with_env(
+                 ui,
+                 |overrides| {
+                     overrides.values.set(ControlPlace::SideMenu);
+                 },
+-                |ui| footer_links(ui, show_discord, choice),
++                |ui| footer_links(ui, choice),
+             );
+         })
+         .show(ui, |ui, _| {
+@@ -326,15 +319,8 @@
+         });
+ }
+ 
+-/// The side menu's foot: the community link (unless the user turned it off) above About.
+-fn footer_links(ui: &mut Ui, show_discord: bool, choice: &MenuChoice) {
+-    if show_discord {
+-        // The face paints the translated name, which is also the accessible name, so it starts with what is seen.
+-        let button = menu_button("Discord community", crate::icons::id("discordPill")).id_salt("backstage-discord");
+-        if clicked(&button.show(ui)) {
+-            choice.discord.set(true);
+-        }
+-    }
++/// The side menu's foot: About and Exit where supported.
++fn footer_links(ui: &mut Ui, choice: &MenuChoice) {
+     if clicked(&menu_button("About", IconId::new("railAbout")).id_salt("backstage-about").show(ui)) {
+         choice.about.set(true);
+     }
+diff --git a/crates/ui-egui/src/ribbon/review.rs b/crates/ui-egui/src/ribbon/review.rs
+--- a/crates/ui-egui/src/ribbon/review.rs
++++ b/crates/ui-egui/src/ribbon/review.rs
+@@ -239,11 +239,6 @@
+             .icon(IconId::new("update"))
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
+-        Button::command(CommandRef::new("ui.discord"))
+-            .label(tl!("Community\nDiscord").to_string())
+-            .icon(IconId::new("discord"))
+-            .arrangement(Arrangement::Stacked)
+-            .show(ui);
+     });
+     row.group(RibbonGroup::new("help.agents", tl!("Agents").to_string(), IconId::new("macros").into()), |ui| {
+         Button::command(CommandRef::with_params("ui.dialog", json!({"name": "commands"})))
+diff --git a/crates/ui-egui/src/keytips.rs b/crates/ui-egui/src/keytips.rs
+--- a/crates/ui-egui/src/keytips.rs
++++ b/crates/ui-egui/src/keytips.rs
+@@ -425,7 +425,7 @@
+             c("Full Screen", "view.fullScreen"),
+             c("Macros", "tools.macros"),
+         ],
+-        "Help" => vec![d("Help", "about"), c("Community Discord", "ui.discord"), d("Commands", "commands")],
++        "Help" => vec![d("Help", "about"), d("Commands", "commands")],
+         "Table Design" => {
+             vec![m("Shading", "table.shading"), m("Borders", "table.borders"), c("Border Painter", "table.borderPainter")]
+         }
+diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
+--- a/crates/ui-egui/src/options.rs
++++ b/crates/ui-egui/src/options.rs
+@@ -254,7 +254,6 @@
+                 ("general.textSmoothing", Choice(id_of(&prefs.text_smoothing))),
+                 ("general.miniToolbar", Bool(ui.mini_toolbar)),
+                 ("general.darkPage", Bool(view.dark_mode)),
+-                ("general.showCommunity", Bool(ui.show_discord)),
+                 ("general.fontDownloadNotice", Bool(ui.font_download_notice)),
+                 ("general.startScreen", Bool(ui.start_screen)),
+                 ("general.initials", Text(String::new())),
+@@ -354,7 +353,6 @@
+                         b("general.miniToolbar", tl!("Show the mini toolbar when text is selected"), app.ui.mini_toolbar),
+                         b("general.darkPage", tl!("Dark page (white text on black)"), app.session.view.dark_mode)
+                             .help(tl!("Show documents with their colours inverted, like View › Switch Modes. Saving, printing and PDFs are unchanged.")),
+-                        b("general.showCommunity", tl!("Show the community button in the title bar"), app.ui.show_discord),
+                         b(
+                             "general.fontDownloadNotice",
+                             tl!("Tell me when a document's missing fonts can be downloaded"),
+@@ -667,7 +665,6 @@
+             ("general.paperColor", Choice(c)) => self.run("view.paperColor", json!({"value": c})),
+             ("general.textSmoothing", Choice(c)) => self.run("view.textSmoothing", json!({"value": c})),
+             ("general.miniToolbar", Bool(v)) => self.app.ui.mini_toolbar = v,
+-            ("general.showCommunity", Bool(v)) => self.app.ui.show_discord = v,
+             ("general.fontDownloadNotice", Bool(v)) => self.app.ui.font_download_notice = v,
+             ("general.darkPage", Bool(v)) => self.run("view.darkMode", json!({"value": v})),
+             ("general.startScreen", Bool(v)) => self.run("ui.startScreen", json!({"value": v})),
+diff --git a/crates/ui-egui/src/prefs.rs b/crates/ui-egui/src/prefs.rs
+--- a/crates/ui-egui/src/prefs.rs
++++ b/crates/ui-egui/src/prefs.rs
+@@ -225,7 +225,7 @@
+             pane_places: Default::default(),
+             pane_order: Vec::new(),
+             nav_collapsed: Default::default(),
+-            show_discord: true,
++            show_discord: false,
+             author: None,
+             language: i18n::AUTO.into(),
+             editing: wordcraft_engine::Prefs::default(),
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -1227,10 +1227,7 @@
+                         .into(),
+                 ));
+             }
+-            "ui.discord" => {
+-                self.canvas.open_url = Some("https://discord.gg/artcraft".into());
+-                json!({})
+-            }
++            "ui.discord" => return Some(Err("Community link is not available in this build".into())),
+             "ui.caretAnimation" => {
+                 // File › Options › Advanced › Animation: `value` true or false turns the caret's
+                 // glide and fading blink on or off; no value reads it.
+@@ -1648,7 +1645,6 @@
+             | "ui.printCancel"
+             | "ui.fileBrowser"
+             | "ui.makeDefaultApp"
+-            | "ui.discord"
+             | "ui.caretAnimation"
+             | "ui.startScreen"
+             | "ui.citations.provider"
+diff --git a/crates/mcp/src/server.rs b/crates/mcp/src/server.rs
+--- a/crates/mcp/src/server.rs
++++ b/crates/mcp/src/server.rs
+@@ -80,7 +80,7 @@
+ impl Tools for WordcraftTools {
+     fn instructions(&self) -> String {
+         format!(
+-            "{INSTRUCTIONS} Backend: {}. Community: https://discord.gg/artcraft · https://getartcraft.com/apps/wordcraft · https://github.com/storytold/wordcraft",
++            "{INSTRUCTIONS} Backend: {}. Project: https://getartcraft.com/apps/wordcraft · https://github.com/storytold/wordcraft",
+             self.backend.describe()
+         )
+     }
+diff --git a/crates/mcp/src/tests/oracle.rs b/crates/mcp/src/tests/oracle.rs
+--- a/crates/mcp/src/tests/oracle.rs
++++ b/crates/mcp/src/tests/oracle.rs
+@@ -141,7 +141,7 @@
+                     "capabilities": {"tools": {}, "resources": {}},
+                     "serverInfo": {"name": "wordcraft", "title": "WordCraft", "version": env!("CARGO_PKG_VERSION"), "websiteUrl": "https://getartcraft.com/apps/wordcraft"},
+                     "instructions": format!(
+-                        "{INSTRUCTIONS} Backend: {}. Community: https://discord.gg/artcraft · https://getartcraft.com/apps/wordcraft · https://github.com/storytold/wordcraft",
++                        "{INSTRUCTIONS} Backend: {}. Project: https://getartcraft.com/apps/wordcraft · https://github.com/storytold/wordcraft",
+                         self.backend.describe()
+                     ),
+                 }))
+diff --git a/crates/ui-egui/src/tests/chrome.rs b/crates/ui-egui/src/tests/chrome.rs
+--- a/crates/ui-egui/src/tests/chrome.rs
++++ b/crates/ui-egui/src/tests/chrome.rs
+@@ -307,22 +307,23 @@
+     assert!(shows_tabs(&h), "normal chrome returns after exiting Focus");
+ }
+ 
+-/// The Options toggle hides the community pill in the title bar; the backstage menu's
+-/// Discord link hides with it — one setting, everywhere the link shows.
+-///
+-/// The File page fills the window in place of the title bar (`AppShell::page`, ch.C5), so the title bar's button is
+-/// read in the editor window and the link on the File page.
++/// Legacy saved community preferences cannot resurrect any disabled link.
+ #[test]
+-fn the_community_button_off_hides_the_backstage_discord_link_too() {
++fn bridge_community_link_stays_hidden_with_old_preferences() {
+     for show in [true, false] {
+         let mut a = app();
+         a.ui.show_discord = show;
++        a.ui.language = "en".into();
++        assert!(!a.command_enabled("ui.discord"));
++        assert!(a.run("ui.discord", json!({})).is_err());
++        assert!(a.canvas.open_url.is_none());
+         let mut h = harness(a);
+         h.run_steps(2);
+-        assert_eq!(h.query_by_label(DISCORD_TITLE_NAME).is_some(), show, "show {show}: the title bar's community button follows the setting");
++        assert!(h.query_by_label(DISCORD_TITLE_NAME).is_none());
+         h.state_mut().run("ui.backstage", json!({"value": true})).unwrap();
+         h.run_steps(2);
+-        assert_eq!(h.query_by_label(DISCORD_LINK_NAME).is_some(), show, "show {show}: the File page's link honors the same setting");
++        assert!(h.query_by_label(DISCORD_LINK_NAME).is_none());
++        assert!(h.query_by_label("About").is_some());
+     }
+ }
+ 
+@@ -356,7 +357,7 @@
+     for id in ["format.bold", "text.insert", "file.save", "file.saveAs", "file.print", "edit.paste", "insert.table", "ui.print"] {
+         assert!(!enabled(&ctx, id), "{id} is off with no document");
+     }
+-    for id in ["file.new", "file.open", "ui.backstage", "ui.tab", "ui.discord", "file.options", "ui.theme", "ui.statusCount"] {
++    for id in ["file.new", "file.open", "ui.backstage", "ui.tab", "file.options", "ui.theme", "ui.statusCount"] {
+         assert!(enabled(&ctx, id), "{id} works with no document");
+     }
+     assert!(!crate::chrome::qat_enabled(&ctx, a, "file.save"));
+diff --git a/crates/ui-egui/src/chrome/tests.rs b/crates/ui-egui/src/chrome/tests.rs
+--- a/crates/ui-egui/src/chrome/tests.rs
++++ b/crates/ui-egui/src/chrome/tests.rs
+@@ -974,165 +974,25 @@
+     }
+ }
+ 
+-/// #7311: the title bar's Discord community button keeps its solid accent fill and contrasting
+-/// `on_strong` icon/label in both wide (pill with label) and narrow (compact icon-only) windows,
+-/// across Light and Dark themes, and still dispatches `ui.discord` when clicked.
++/// The bridge's disabled community link never appears in the title or Help ribbon,
++/// even when an older profile still enables it.
+ #[test]
+-fn title_bar_discord_button_keeps_accent_fill_and_icon_contrast_in_wide_and_narrow_windows() {
++fn bridge_community_link_absent_in_wide_and_narrow_windows() {
+     use egui::accesskit::Role;
+-
+-    fn to_color32(rgba: craft::theme::Rgba) -> egui::Color32 {
+-        egui::Color32::from(craft::theme::Srgba::from(rgba))
+-    }
+-
+     for theme in ["light", "dark"] {
+-        for (width, expect_compact) in [(1440.0_f32, false), (520.0_f32, true)] {
++        for width in [1440.0_f32, 520.0_f32] {
+             let mut a = new_app();
+             a.ui.show_discord = true;
++            a.ui.language = "en".into();
+             a.run("ui.theme", json!({"value": theme})).unwrap();
++            a.run("ui.tab", json!({"tab": "Help"})).unwrap();
+             let mut h = crate::test_harness::builder().with_size(egui::vec2(width, 700.0)).build_ui_state(app_frame, a);
+             crate::test_harness::frames(&mut h, 10);
+-
+-            let node = h.get_by_role_and_label(Role::Button, "Discord");
+-            let rect = node.rect();
+-            assert!(rect.is_positive(), "{theme} {width}: Discord button must be laid out");
+-            if expect_compact {
+-                assert!(rect.width() <= rect.height() + 4.0, "{theme} {width}: expected compact icon-only Discord button, got {rect:?}");
+-            } else {
+-                assert!(rect.width() > rect.height() + 10.0, "{theme} {width}: expected full labelled Discord pill, got {rect:?}");
+-            }
+-
+-            let env = craft::ui::runtime::env::Env::of_root(&h.ctx);
+-            let accent_strong = to_color32(env.tokens.color.accent.strong);
+-            let on_strong = to_color32(env.tokens.color.text.on_strong);
+-
+-            let mut shapes = Vec::new();
+-            collect_shapes(&h.output().shapes, &mut shapes);
+-
+-            let bg = shapes.iter().find_map(|s| match s {
+-                egui::Shape::Rect(r)
+-                    if (r.rect.min.x - rect.min.x).abs() <= 1.5
+-                        && (r.rect.max.x - rect.max.x).abs() <= 1.5
+-                        && (r.rect.min.y - rect.min.y).abs() <= 1.5
+-                        && (r.rect.max.y - rect.max.y).abs() <= 1.5
+-                        && r.fill != egui::Color32::TRANSPARENT =>
+-                {
+-                    Some(r)
+-                }
+-                _ => None,
+-            });
+-            let bg = bg.unwrap_or_else(|| panic!("{theme} {width}: expected a filled background rect for Discord button {rect:?}"));
+-            assert_eq!(bg.fill, accent_strong, "{theme} {width}: Discord button fill should be accent.strong");
+-            if !expect_compact {
+-                let min_pill_radius = (rect.height() / 2.0 - 1.5).floor().max(0.0) as u8;
+-                assert!(
+-                    bg.corner_radius.nw >= min_pill_radius,
+-                    "{theme} {width}: wide Discord button should have pill corners (>= {min_pill_radius}), got {:?}",
+-                    bg.corner_radius
+-                );
+-            }
+-
+-            let icon_tinted_on_strong = shapes.iter().any(|s| match s {
+-                egui::Shape::Mesh(mesh) => {
+-                    let bounds = mesh.calc_bounds();
+-                    rect.expand(1.5).contains_rect(bounds) && !mesh.vertices.is_empty() && mesh.vertices.iter().all(|v| v.color == on_strong)
+-                }
+-                _ => false,
+-            });
+-            assert!(
+-                icon_tinted_on_strong,
+-                "{theme} {width}: Discord icon inside {rect:?} must paint in text.on_strong ({on_strong:?}), not accent ink"
+-            );
+-
+-            if !expect_compact {
+-                let has_label = shapes.iter().any(|s| match s {
+-                    egui::Shape::Text(t) => rect.expand(1.5).contains_rect(s.visual_bounding_rect()) && t.galley.text() == "Discord",
+-                    _ => false,
+-                });
+-                assert!(has_label, "{theme} {width}: wide Discord pill must paint its \"Discord\" label");
+-            }
+-
+-            // Clicking the button dispatches `ui.discord` and opens the community URL.
+-            h.get_by_role_and_label(Role::Button, "Discord").click();
+-            let mut opened = None;
+-            for _ in 0..4 {
+-                crate::test_harness::step(&mut h);
+-                for cmd in &h.output().platform_output.commands {
+-                    if let egui::OutputCommand::OpenUrl(url) = cmd {
+-                        opened = Some(url.url.clone());
+-                    }
+-                }
+-            }
+-            assert_eq!(
+-                opened.as_deref(),
+-                Some("https://discord.gg/artcraft"),
+-                "{theme} {width}: clicking the Discord button should open the community URL"
+-            );
++            assert!(!h.query_all_by_role(Role::Button).any(|n| n.accesskit_node().label().is_some_and(|l| l.contains("Discord"))));
+         }
+     }
+ }
+ 
+-/// #7445: the title bar's Discord community button uses the dedicated single-ink `discordPill` icon
+-/// with `on_strong` contrast over the solid accent pill, while the ribbon's Review › Help › Community
+-/// Discord button retains the branded `discord` icon with `class="accent"` ink.
+-#[test]
+-fn discord_icons_distinguish_title_bar_pill_and_ribbon_accent() {
+-    use egui::accesskit::Role;
+-
+-    fn to_color32(rgba: craft::theme::Rgba) -> egui::Color32 {
+-        egui::Color32::from(craft::theme::Srgba::from(rgba))
+-    }
+-
+-    for theme in ["light", "dark"] {
+-        let mut a = new_app();
+-        a.ui.show_discord = true;
+-        a.ui.language = "en".into();
+-        a.run("ui.theme", json!({"value": theme})).unwrap();
+-        a.run("ui.tab", json!({"tab": "Help"})).unwrap();
+-
+-        let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 700.0)).build_ui_state(app_frame, a);
+-        crate::test_harness::frames(&mut h, 6);
+-
+-        let env = craft::ui::runtime::env::Env::of_root(&h.ctx);
+-        let on_strong = to_color32(env.tokens.color.text.on_strong);
+-        let accent_solid = to_color32(env.tokens.color.accent.solid);
+-
+-        let mut shapes = Vec::new();
+-        collect_shapes(&h.output().shapes, &mut shapes);
+-
+-        // 1. Title-bar button uses discordPill icon (single-ink text.on_strong).
+-        let title_bar_node = h.get_by_role_and_label(Role::Button, "Discord");
+-        let title_bar_rect = title_bar_node.rect();
+-        assert!(title_bar_rect.is_positive(), "{theme}: Title-bar Discord button must be laid out");
+-
+-        let title_bar_icon_on_strong = shapes.iter().any(|s| match s {
+-            egui::Shape::Mesh(mesh) => {
+-                let bounds = mesh.calc_bounds();
+-                title_bar_rect.expand(1.5).contains_rect(bounds) && !mesh.vertices.is_empty() && mesh.vertices.iter().all(|v| v.color == on_strong)
+-            }
+-            _ => false,
+-        });
+-        assert!(title_bar_icon_on_strong, "{theme}: Title-bar Discord icon inside {title_bar_rect:?} must paint in text.on_strong ({on_strong:?})");
+-
+-        // 2. Ribbon Help › Community Discord button uses discord icon with class="accent".
+-        let ribbon_node = h
+-            .query_all_by_role(Role::Button)
+-            .find(|n| n.accesskit_node().label().is_some_and(|l| l.contains("Discord")) && n.rect() != title_bar_rect)
+-            .expect("Ribbon Community Discord button");
+-        let ribbon_rect = ribbon_node.rect();
+-        assert!(ribbon_rect.is_positive(), "{theme}: Ribbon Community Discord button must be laid out");
+-
+-        let ribbon_icon_accent = shapes.iter().any(|s| match s {
+-            egui::Shape::Mesh(mesh) => {
+-                let bounds = mesh.calc_bounds();
+-                ribbon_rect.expand(1.5).contains_rect(bounds) && !mesh.vertices.is_empty() && mesh.vertices.iter().all(|v| v.color == accent_solid)
+-            }
+-            _ => false,
+-        });
+-        assert!(ribbon_icon_accent, "{theme}: Ribbon Community Discord icon inside {ribbon_rect:?} must paint in accent.solid ({accent_solid:?})");
+-    }
+-}
+-
+ /// #7319: view mode toggle buttons (Read Mode, Print Layout, Web Layout) in the status bar are grouped
+ /// with `Gap::Item` intra-group spacing, separated from Focus and Zoom controls via `Gap::Section`.
+ /// The Zoom slider has size `ControlSize::Md`, giving its thumb a 14 pt grab affordance matching sibling `IconButton`s.
+diff --git a/crates/ui-egui/src/tests.rs b/crates/ui-egui/src/tests.rs
+--- a/crates/ui-egui/src/tests.rs
++++ b/crates/ui-egui/src/tests.rs
+@@ -2236,7 +2236,6 @@
+         (Role::Button, "Undo History"),
+         (Role::Button, "Customize Quick Access Toolbar"),
+         (Role::Button, "Document1 \u{2014} Not saved"),
+-        (Role::Button, "Discord"),
+         (Role::Button, "WordCraft User"),
+     ] {
+         assert!(h.query_by_role_and_label(role, label).is_some(), "title bar missing {role:?} {label:?}");
+@@ -2458,9 +2457,10 @@
+         a.run("ui.backstage", json!({"value": true, "page": "options"})).unwrap();
+         let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_eframe(|_| a);
+         h.run_steps(4);
++        assert!(h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Show the mini toolbar when text is selected").is_some(), "hook {hook}: the Options page rendered");
+         assert!(
+-            h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Show the community button in the title bar").is_some(),
+-            "hook {hook}: the Options page rendered"
++            h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Show the community button in the title bar").is_none(),
++            "hook {hook}: the disabled community option must not be rendered"
+         );
+         assert_eq!(h.query_all_by_label_contains(LABEL).count(), hook as usize, "hook {hook}: one caption on the button");
+         if hook {
+diff --git a/crates/ui-egui/src/backstage/tests.rs b/crates/ui-egui/src/backstage/tests.rs
+--- a/crates/ui-egui/src/backstage/tests.rs
++++ b/crates/ui-egui/src/backstage/tests.rs
+@@ -961,8 +961,7 @@
+     let options = h.get_by_label("Options").rect();
+     assert!(about.min.y >= options.max.y, "About is below Options: {about:?} {options:?}");
+     assert!(about.max.y <= 900.0, "About is inside the window: {about:?}");
+-    let discord = h.get_by_label("Discord community").rect();
+-    assert!(discord.max.y <= about.min.y + 1.0, "the community link is above About: {discord:?} {about:?}");
++    assert!(h.query_by_label("Discord community").is_none(), "the disabled community link is absent");
+     assert!((about.min.x - options.min.x).abs() < 1.0 && about.width() > 80.0, "About spans the menu: {about:?}");
+     assert!((about.min.x - options.min.x).abs() < 1.0, "in the same column: {about:?} {options:?}");
+     #[cfg(any(target_os = "linux", target_os = "windows"))]
+diff --git a/crates/ui-egui/src/app/command_board.rs b/crates/ui-egui/src/app/command_board.rs
+--- a/crates/ui-egui/src/app/command_board.rs
++++ b/crates/ui-egui/src/app/command_board.rs
+@@ -34,6 +34,8 @@
+ /// settings; engine commands answer for themselves; the interface commands that depend on state
+ /// (Zotero, link text box, crop) say so; every other `ui.*` command is enabled.
+ fn gate(app: &WordApp, id: &str) -> (bool, Option<&'static str>) {
++    // An old macro or customized toolbar cannot reactivate the removed link.
++    if id == "ui.discord" { return (false, None); }
+     if !app.has_document() && !super::commands::works_without_document(id) {
+         return (false, None);
+     }

@@ -1,0 +1,530 @@
+{
+  "schema": 1,
+  "ready": true,
+  "version": "0.22.0",
+  "wordcraft": {
+    "commit": "e059dd7ec2d5477a367195d7789ad085a39a8368",
+    "base_tree": "9a141a49fcb55075d5fb26d7b2b23409f08fac5e",
+    "final_tree": "6d334133deb4d995906deae1c9b40c57dbbd1131",
+    "files": {
+      "crates/engine/src/io.rs": {
+        "before": "5f6c000945c7cbe40ff2e7b9478f823c86878ffd",
+        "after": "ed5fdfd1a45ccbad20f06f0981cd04b12262e85c"
+      },
+      "crates/ui-egui/src/file_dialogs.rs": {
+        "before": "dd9096da5c8abf1fa03fa8bda9e2177b22c59120",
+        "after": "3e6147ae20d28cfd452975a6b5051b3fdae569a5"
+      },
+      "crates/docbin/src/lib.rs": {
+        "before": "8759bedc2b3f6f9f4cf143c0d352dc96eb2148f6",
+        "after": "e9ee660a3dd554ba4440f534a7dd964e64dfe139"
+      },
+      "crates/doc/src/settings.rs": {
+        "before": "1c3f4b5939d9b7b16c63cd85c7366671e1912986",
+        "after": "464503c7af1fa49e09706103842ea5d12fb69be7"
+      },
+      "crates/docbin/src/model_bridge.rs": {
+        "before": "499e535bbd4e88c9414de415210680ddd922cd8d",
+        "after": "f0c4838b2e93fade4f66013c3dfa030c653b5dd8"
+      },
+      "crates/docx/src/model_bridge.rs": {
+        "before": "d2a818ac391f110309e02d311bfcc33769c7c046",
+        "after": "edefe31f5a8a4a7dc4b86129e47ae501be179434"
+      },
+      "crates/doc/src/lib.rs": {
+        "before": "ee89da0269e6dd3ab9bdecb5cb7fa0af4fc66ab0",
+        "after": "fb7d7a04b32e18362772207e42eb5304b9911070"
+      },
+      "crates/doc/src/styles.rs": {
+        "before": "cf0c4d988d9f597568910fbb087222f127f0b350",
+        "after": "45062947dd8596918aba6d8b8030c1a1c938b55b"
+      },
+      "crates/layout/src/table.rs": {
+        "before": "985aea5195f83d34a6da1f42aea732031413944c",
+        "after": "945fbb1e19b8011d477fd7e6330044b86a461ebe"
+      },
+      "crates/layout/tests/table_style_indent.rs": {
+        "before": null,
+        "after": "2e92951ca3d343cb73c3b5ec1962c97adb556306"
+      },
+      "crates/layout/src/cache.rs": {
+        "before": "d7b54dde80fb5d588b3858b84bf27af0dc26f6ef",
+        "after": "5fa68bf75ff7177bf04963147e416f7ab8425e3a"
+      },
+      "crates/layout/src/para/lines.rs": {
+        "before": "e604144484933dcc8f6118eefa7fb0047d15cc0d",
+        "after": "502eb4f1645b76973f7f5ee18ff6fc562e8d5019"
+      },
+      "crates/pdf/tests/compression_edge.rs": {
+        "before": null,
+        "after": "92db9ea11f888caf943967668eb9a84d5cf1090a"
+      },
+      "crates/layout/src/flow.rs": {
+        "before": "3f8fef630b7c7119b27c2772b65d75ec1175673f",
+        "after": "6aeff930a840da52590d0d2da7ae76049b4a624d"
+      },
+      "crates/layout/tests/leading_break.rs": {
+        "before": null,
+        "after": "fccf1f1b5ec20b67d168806803970327a6fd080a"
+      },
+      "crates/ui-egui/src/canvas/tests.rs": {
+        "before": "c22d48678f57dc0c0317fb878796a6c6040da61c",
+        "after": "15460f1f389648f401644139bc683cf65a92064e"
+      },
+      "crates/ui-egui/src/canvas/rulers.rs": {
+        "before": "420e936f59c8d0c1dba54bbf5c74066482e21560",
+        "after": "03ec298254b2a41a5402a47849c1d100c4aa8be5"
+      },
+      "crates/ui-egui/src/canvas/tests/markup.rs": {
+        "before": "0bdd0b14ef184f75a627ea6c10dd88cb29c8e40c",
+        "after": "3f9e3796542d38cb6e1bca607b403324a334c2a8"
+      },
+      "crates/docbin/src/tests.rs": {
+        "before": "9d62d7e4d196537eae6d4e0e073c1f9de298a579",
+        "after": "9d7729eb57a0e73fd7e38773f32d0e3b22b7c122"
+      },
+      "crates/docx/tests/it/roundtrip.rs": {
+        "before": "a40744cde94e32f760d757c4ab44532678d1e1ec",
+        "after": "7783864ae2bb7683585e0e6d7ae12707d8ff9a43"
+      },
+      "crates/ui-egui/src/app/files.rs": {
+        "before": "3b5c1cb3e9b7317c49dcc91f48424a42e2c80ad8",
+        "after": "9de7a0a31a55f0dc4b6701eeb9b2312b25881509"
+      },
+      "crates/ui-egui/src/app/commands.rs": {
+        "before": "f9c5ba39b7bdf2fe7ede378ed3c5f688eb0197ef",
+        "after": "7dfa5bd6f15353d1965bf183b4c5700e8fe30fd3"
+      },
+      "crates/ui-egui/src/file_dialogs/tests.rs": {
+        "before": "ce0ca1a8d9df2bd6f8f39df9d403199cce72e01d",
+        "after": "21d48d3db3f337b9f4d34e00c143db92846a6ee7"
+      },
+      "crates/ui-egui/src/credits.rs": {
+        "before": "a104ca923399a018bc9e12cbbdff73cd027aaf9c",
+        "after": "856a3af9ef04d24fbd7373f0fd8a58d1c254ebca"
+      },
+      "crates/ui-egui/src/chrome/title_bar.rs": {
+        "before": "34636adb3287979a53732d0b1798fcd65ff726a0",
+        "after": "293343fbc1de495c68462aa94f65b8280e5666e3"
+      },
+      "crates/ui-egui/src/backstage.rs": {
+        "before": "281650bd990c604a6af538233dd5022c48c159a2",
+        "after": "1fcbc26017642e490cecee62f4cb65ff5ae39a0e"
+      },
+      "crates/ui-egui/src/ribbon/review.rs": {
+        "before": "7402e25174f481dba3c21a9c0c297e32e84f0271",
+        "after": "7fe4161268bc6e49b333fdc0418217272e30fdf1"
+      },
+      "crates/ui-egui/src/keytips.rs": {
+        "before": "fcffeaa71406125fba0732fcd7d501d83eac28c7",
+        "after": "1a8b47034b46234a3bb5d68d675d7de9f7cb1b4b"
+      },
+      "crates/ui-egui/src/options.rs": {
+        "before": "9b0314c8f234770af4ae9263781692b7645b8c8b",
+        "after": "12392a961767eef8c34d69002ca16dde203d71a5"
+      },
+      "crates/ui-egui/src/prefs.rs": {
+        "before": "7779446401f14e5386904ef495ae570d3d3fc1de",
+        "after": "e46e69cfe36af9c8b70edd838d968feda4fff629"
+      },
+      "crates/mcp/src/server.rs": {
+        "before": "0ce9b9e2bf65ddead417e9d7407bc5f3edc92858",
+        "after": "8ff22768f712ee673c0c79e35eb665d41767da2b"
+      },
+      "crates/mcp/src/tests/oracle.rs": {
+        "before": "487865a7eee89484bef2e142f48b5264eeec068d",
+        "after": "05ca3c4842a83b69609ce86f27894db689864fc2"
+      },
+      "crates/ui-egui/src/tests/chrome.rs": {
+        "before": "a1522bc28ac6d086517a699cf4957280e06221a8",
+        "after": "5b7735e8f547d4c01e9af8ece7d6819608cf9ad2"
+      },
+      "crates/ui-egui/src/chrome/tests.rs": {
+        "before": "3fd4568a7ec352534c37a0d2f47d3db3926b6f18",
+        "after": "ddc74b7b27eac3b5e5f12326dc6b277d012c0a80"
+      },
+      "crates/ui-egui/src/tests.rs": {
+        "before": "03ab3c388e612ea40f911e11fa9c96af35c9bed4",
+        "after": "116137ba6de78cde631c3ef62de8b778b6394cff"
+      },
+      "crates/ui-egui/src/backstage/tests.rs": {
+        "before": "e97fff41adeae7f87f812b0f3094bd3c3e98fa60",
+        "after": "0318bb23e0336a1764e8788cdd1e8d323850e147"
+      },
+      "crates/ui-egui/src/app/command_board.rs": {
+        "before": "d25d7697994071859d969e64ede0958fd6a286d2",
+        "after": "24167e40b00a107c24541dc0de211c67eb0dcc05"
+      },
+      "crates/ui-egui/src/i18n/tests.rs": {
+        "before": "c9c610452e7cb92efe23cd60c311847b9ae09c2b",
+        "after": "4443b6af25d4a2a9941f0ea1691ab71ebbf4bbd5"
+      },
+      "crates/ui-egui/build.rs": {
+        "before": "01c61c2f46d48af0efa646b10690fd389974eb9f",
+        "after": "879f29729191106f869321f78da74f2b4b0cc09f"
+      }
+    },
+    "patches": [
+      {
+        "path": "release/windows-rc1/wordcraft/0001-native-wps-import-2082c626.patch",
+        "bytes": 7740,
+        "blob": "7343a579fd6099f78e843ec78b4ab77ac61f591b",
+        "sha256": "bd1c4c7073c3f59d3c02f5608dca387fb2d8ae98eb2bcba97838bf53e067291a"
+      },
+      {
+        "path": "integration/wordcraft-v3/native-split-settings.patch",
+        "bytes": 9288,
+        "blob": "112fa128f445d7f1380cb6fa5c4c742d8f522411",
+        "sha256": "59c80f412c2a045f05af686957c678ea9f6592ab6ea9de213e1312ed274d7373"
+      },
+      {
+        "path": "integration/wordcraft-v3/preserve-native-trailing-underline.patch",
+        "bytes": 2684,
+        "blob": "5b4a9a464d54b3da007f837b4fc27f4c216a2eff",
+        "sha256": "a0d59f05e4c1f049a7193ed3952beb1d860dc09d19a948b3156f2e0694bae503"
+      },
+      {
+        "path": "integration/wordcraft-v3/preserve-table-style-indent.patch",
+        "bytes": 7933,
+        "blob": "95871b58fd57e712c1d329dbe8b8ed816c3db2ac",
+        "sha256": "2d2d3a3ce5cbfc53cdafade6911167377b5f7686d8a259b4c895684fdd4c8d97"
+      },
+      {
+        "path": "integration/wordcraft-v3/layout-table-style-indent.patch",
+        "bytes": 7811,
+        "blob": "a73326d017b1957186d04447c8c37f134bad7c3f",
+        "sha256": "95ae65ba8f72eb770d4102daffbe0386c79600ef1647a2776ae05161bf3c8d10"
+      },
+      {
+        "path": "integration/wordcraft-v3/compression-v022.patch",
+        "bytes": 15825,
+        "sha256": "4a7e7d76ab58c18a80c91ae8093f0ed86e8e30d4f01dd87a587e86ac6705eaee",
+        "blob": "b597b7393cc2838e243d90e9f22e3c78de6b3555"
+      },
+      {
+        "path": "integration/wordcraft-v3/leading-break.patch",
+        "bytes": 3754,
+        "blob": "9545916420926abc82aa849b5e6331d90588af0f",
+        "sha256": "2a503fa90e35d125ec89f67d426298022078b39ae37f047252399bf04528064e"
+      },
+      {
+        "path": "integration/wordcraft-v3/fast-scroll-regression.patch",
+        "bytes": 7080,
+        "blob": "287976f629ad2bde19f85fe39fcaa0103930d572",
+        "sha256": "c93e435739212587eecc4b925fbdca21bbfc2239488f9dc0f302f495b889a68e"
+      },
+      {
+        "path": "integration/wordcraft-v3/cross-section-rulers-wordcraft.patch",
+        "bytes": 7952,
+        "blob": "7733014ecb501dfc94d879ce94eed961a9e2c7f9",
+        "sha256": "06db3c5ce9f4265c38dd64653c86c63591b1ea06ac035c9bffe1c039ffd1d120"
+      },
+      {
+        "path": "integration/wordcraft-v3/native-script-position-wordcraft-docbin-test.patch",
+        "bytes": 3429,
+        "blob": "f592fd069040c7834356d6a87a292c85b4443d07",
+        "sha256": "66f6d27a9800fc3e10017fb3d2350e979a115f200892cd09616e13fd72fe29a6"
+      },
+      {
+        "path": "integration/wordcraft-v3/docx-line-spacing-wordcraft-regression.patch",
+        "bytes": 4406,
+        "blob": "a0f88341dd31d40774496cd5ada9b6864381b221",
+        "sha256": "5b4f6d30dcde13e182485acc94eea059482a0db5f86bc8fcde76e4a0c38dd2fc"
+      },
+      {
+        "path": "integration/wordcraft-v3/native-char-scale-wordcraft-docbin-test.patch",
+        "bytes": 2680,
+        "blob": "eaacdbe5cc69463986b898ce6290e033b789306e",
+        "sha256": "08454a47f6296be5cb164439cc33b312e741388b97117d3bd31f42ebfdff5723"
+      },
+      {
+        "path": "integration/wordcraft-v3/native-highlight-ico-wordcraft-docbin-test.patch",
+        "bytes": 3712,
+        "blob": "a1214c5048d02c86d05b728133513aa131432411",
+        "sha256": "13d785818497c4b9626758e6ea17924309726cb71866e68d958e428af5b41066"
+      },
+      {
+        "path": "integration/wordcraft-v3/native-word-wrap-wordcraft-docbin-test.patch",
+        "bytes": 3338,
+        "blob": "df2f4ded2d04b90d9feeeaa17d661a8e7cfa3031",
+        "sha256": "17580e9a1258bebc009078b2f0adb4d61cc0f0af30e7d37838475f3806a0dd28"
+      },
+      {
+        "path": "integration/wordcraft-v3/native-kern-wordcraft-docbin-test.patch",
+        "bytes": 3759,
+        "blob": "5ab7db79b56658a486fa099e7c03115af351d5fb",
+        "sha256": "e8ca59f88c82124e6eea2a7a8beacc6f09d312d271629f004b2aa548bd30ae4f"
+      },
+      {
+        "path": "integration/wordcraft-v3/native-bilingual-language-wordcraft-docbin-test.patch",
+        "bytes": 4551,
+        "blob": "a445235c199ed3767b720e735291ceeead051651",
+        "sha256": "e8e8cfecfc439eb9e65564ad04808f2356e0c4a60825dd14b91a2e3d1783e5c8"
+      },
+      {
+        "path": "integration/wordcraft-v3/native-font-alignment-wordcraft-docbin-test.patch",
+        "bytes": 3244,
+        "blob": "b9af47dce09de58c98c829e099b3be4d4e3e792d",
+        "sha256": "fb693aebb7bc71b1de77cfb39a64c092d02756aa6c64bef45f1cfb67aaf7a4e6"
+      },
+      {
+        "path": "integration/wordcraft-v3/native-wps-save-as.patch",
+        "bytes": 8669,
+        "blob": "f80a3d1206d396f2b3b0c2e7cd0b72e06ca16be5",
+        "sha256": "7596dcf5abf5984c7a83469a0a7de9c52059c2f9d5cbc156891c9a7cb07f4639"
+      },
+      {
+        "path": "integration/wordcraft-v3/wordcraft-no-discord.patch",
+        "bytes": 31497,
+        "sha256": "8073774499fbaaff5eccb257cbdab409a250fd4bb94d3041cb4e0e4a064e62e4",
+        "blob": "910c04963b828428a9800e4833f664fcdb74d0bc"
+      },
+      {
+        "path": "integration/wordcraft-v3/wordcraft-native-zh-cn.patch",
+        "bytes": 6901,
+        "blob": "328e42c1c45a8a16c5b60c41ee8a6ef31d0094f8",
+        "sha256": "52e106610524013f6b37ae9aa6df314e7df9d1d0a01b6f23c7d647775dde92ec"
+      }
+    ]
+  },
+  "craft": {
+    "commit": "c09cc994ba803972cbf7ae7f0c911035a6f43ce4",
+    "base_tree": "938d6c92117b6c586e91e4e6c58d575db840b5c6",
+    "final_tree": "1d0797280a8fd9262dcf50b02598d55396327334",
+    "candidate": "97b4dfe2a6d9a3585d8ba0726af130e47d76894d",
+    "files": {
+      "crates/doc-binary/src/lib.rs": {
+        "before": "577449d83979a70afc917818e6d52b77acb909ac",
+        "after": "e3cf2ca73f834735770487e9cd1a45989b9a847e"
+      },
+      "crates/doc-binary/src/notes.rs": {
+        "before": "af969b14732018687042785be77294f4b08fe297",
+        "after": "c107d1fc87765e0c4fce396397d6c5237b27c788"
+      },
+      "crates/doc-binary/src/tests.rs": {
+        "before": "90eb4c95a83b07d099dbd07a6835e55ab3d1417b",
+        "after": "56dd8568de990bf72a266ab54209b7b9bcf6e50a"
+      },
+      "crates/doc-binary/src/fib.rs": {
+        "before": "4224f6962374b422d447a2fbeb8be7218c5c8b14",
+        "after": "83f479a1aae7f7d565603938b40946c068fe5f4f"
+      },
+      "crates/doc-binary/src/table.rs": {
+        "before": "086cb96390613489d137182683036c10c3b7c5a1",
+        "after": "16808dc6243abfb78de4c936a6fb9602d83c8207"
+      },
+      "crates/doc-binary/src/native_table_layout.rs": {
+        "before": null,
+        "after": "18d146ca9e1a0ed188d75a77a24b90430e068d0b"
+      },
+      "crates/doc-binary/src/sections.rs": {
+        "before": "d6f9b00c543d5123ba7aa8db684e642e5ac13474",
+        "after": "0caed3b64ec44975283ae7e0c1f3a04d39425651"
+      },
+      "crates/doc-binary/src/officeart.rs": {
+        "before": "817094bb456409a969d09e6075cb21b16f83edaa",
+        "after": "f5bf1c8de38a9bd1f4778e4d891596be43ff32e4"
+      },
+      "crates/doc-binary/src/fmt.rs": {
+        "before": "3a26cfd4c53305d8b53d5fa25102c1451c97e9f9",
+        "after": "f626d43625b74f45b575aed3c4042a86346f94c6"
+      },
+      "crates/doc-binary/src/sprm.rs": {
+        "before": "7f393ea74ba623798310044a98099d40e2f4e053",
+        "after": "5cb8ca7a0a28faa82a362b9a5bd60c50d4f456e0"
+      },
+      "crates/doc-binary/src/write/grpprl.rs": {
+        "before": "c55714d16b83286a01ed4a30ebe2ef0f2f70e4f5",
+        "after": "e0bbc1604345772bb30da3f4792925c37e18e80d"
+      },
+      "crates/doc-binary/src/list.rs": {
+        "before": "b4fb79c4bb67efc50f77774c11183ee091f25a0b",
+        "after": "6f834a17e759a1ce7115963bda0468935debba87"
+      },
+      "crates/wordmodel/src/settings.rs": {
+        "before": "e09a3122fd2a04c759fbb270bec361bfe1d7f537",
+        "after": "91bf4336fd414920d3acb94312fea671978aabe2"
+      },
+      "crates/wordmodel/src/lib.rs": {
+        "before": "fbe28bb982d8099b61df6fef50750c152527cd02",
+        "after": "09462c9f29c00f154b42ed0c3fcfe1b95525515b"
+      },
+      "crates/docx/src/write/settings.rs": {
+        "before": "4731f4ed384e91ca237d207ed9c7bc20392b9f4d",
+        "after": "da7f4877c6f30e01042009a06ac99e97bd3708fe"
+      },
+      "crates/docx/src/read/meta.rs": {
+        "before": "525a8e608681c0347d144a39394261d7c4a3175c",
+        "after": "f11deb64caee4e9e697b0cde80e8637f4c4b5909"
+      },
+      "crates/docx/src/read/props.rs": {
+        "before": "81a4f1f6ab7bddb65f269190054b6ab94a1ce4ab",
+        "after": "f2806e983012913c277d4c681d369589cd35e704"
+      },
+      "crates/docx/tests/it/table_style_indent.rs": {
+        "before": "79e9ea799034e7b4b16404e7a93fb7b70f7ecb34",
+        "after": "8dec8340266d30f3a8d32e5b4fc5b21a0aacafb6"
+      },
+      "crates/ui-canvas/src/canvas/mod.rs": {
+        "before": "bd46139a39847099fce6dff7ffac0350bddb98b9",
+        "after": "87f6cef5064144de554e55a419a751b019f280c3"
+      },
+      "crates/pages/src/ui/page_rulers.rs": {
+        "before": "691b1c8456225b5a143f1af7632f58ff18721f7a",
+        "after": "d2c374d17dff8545843f5c507fd199998fcdd0a4"
+      },
+      "crates/wordmodel/src/props/para_props.rs": {
+        "before": "3718f8759a25cbe4d11b92b29fc9553b74d34fd3",
+        "after": "5548ad5756c5e59bba524ce13e294d1104ac5638"
+      },
+      "crates/docx/src/write/props.rs": {
+        "before": "d2b32ccdf1ddef58ec20bc3a92473277a849db0c",
+        "after": "e96c192efb139ed3efc0ae6c2e2b6995cc5c6b0a"
+      },
+      "crates/wordmodel/src/resolve.rs": {
+        "before": "8601535f190f240d51b52072b9979250961e6838",
+        "after": "461d4a913930b5fbf7cf23ac3095e82dc5d5ba63"
+      },
+      "crates/docx/tests/it/char_units.rs": {
+        "before": "1bd24bdc369857c89aa6396bc732850ae443039a",
+        "after": "9fc3e17fb81a2458da71541b01eaa0521a121e26"
+      },
+      "crates/docx/tests/it/roundtrip.rs": {
+        "before": "e35ed827e9a2aedbaf0c5fc112df9568448d3108",
+        "after": "8330efde9306b5a93c27ccb149ec3909521ae63d"
+      }
+    },
+    "patches": [
+      {
+        "path": "integration/wordcraft-v3/craft-v022-A.patch",
+        "bytes": 154299,
+        "sha256": "a43b59248cd16a39694b193432cd6366ba1989c1211fdddf7f137160db50f797",
+        "blob": "76b99a39b00e1d563483057e96ebf26094a670af"
+      },
+      {
+        "path": "integration/wordcraft-v3/craft-v022-B.patch",
+        "bytes": 32330,
+        "blob": "b53136ada332f9c33ef696c0a478d7eeb159fb5b",
+        "sha256": "3c6d6d6d27aa46d2592f7994c96ae2117f63dbd23a1692bb7ed4aa302802c3ce"
+      },
+      {
+        "path": "integration/wordcraft-v3/craft-v022-C.patch",
+        "bytes": 30493,
+        "blob": "4c38c6bb5b519e027abb520d8500740d31360da1",
+        "sha256": "aa64aa20f8b0b52367d2cbd96f07afcef59f7ebcb90bd0f6c129c38cd4b88512"
+      },
+      {
+        "path": "integration/wordcraft-v3/craft-v022-chinese-roundtrip.patch",
+        "bytes": 2257,
+        "blob": "0ba86380011fefdcfb15b07ea9a359e59cc8d772",
+        "sha256": "1ac17bc2702867b0d6fbbcd49f4e618e7bdcd66efc890c53b59297142959f7d2"
+      }
+    ]
+  },
+  "locks": {
+    "Cargo.toml": {
+      "blob": "d65b9a698a4288bdda3b7a48397355d50a571ac7",
+      "substitutions": 41
+    },
+    "Cargo.lock": {
+      "blob": "1cf2ba33b4e829c75bcde7f5f84dee9842f019d7",
+      "substitutions": 112
+    }
+  },
+  "i18n": "02f5956811881daad9ea25c87501671b1e140a97",
+  "pending": [],
+  "fonts": "b076417b5880bd4154bd22f00695b1d28c6bea83",
+  "notices": {
+    "path": "integration/wordcraft-v3/THIRD-PARTY-NOTICES.txt",
+    "bytes": 74652,
+    "blob": "118de5ffe2c483258d4358ff05a8ecf7ea048415",
+    "sha256": "4271782d9f20a0b354b07ec4b6908e7d994b5dbf2ad9de5db404eb59c2d0184e"
+  },
+  "font_manifest": {
+    "path": "fonts/manifest.txt",
+    "bytes": 4190,
+    "sha256": "e825709cd46ff7abe213c141e981c0c11e098195a134951e95dada85eaea778a",
+    "blob": "551bb2af9cc2e4d1d7aeec7fcbec89a95f0db690"
+  },
+  "font_files": [
+    {
+      "path": "fonts/shippori-mincho/ShipporiMincho-Regular.ttf",
+      "bytes": 8677284,
+      "sha256": "769b5269f0f9bc6534b352c0e6bd856a566e03ff788f107191c2d835863570b2",
+      "blob": "cfc25ceb7fd744599d6bde767cb2a01e73b510a4"
+    },
+    {
+      "path": "fonts/biz-ud-pgothic/BIZUDPGothic-Regular.ttf",
+      "bytes": 4669688,
+      "sha256": "258d7156c165f2ff774b6efee637c22c3b950de0d8a10e501137061bc8085d01",
+      "blob": "0753da0963c2fa25c5b5990d13f51842cb34e50d"
+    },
+    {
+      "path": "fonts/biz-ud-pgothic/BIZUDPGothic-Bold.ttf",
+      "bytes": 4640596,
+      "sha256": "30eba52fc837e8b62c97d4b82e6706583149fb7294e3712dd71a655eaea80a90",
+      "blob": "8cfe34552b6106d0a686b376b8047ca562a74847"
+    },
+    {
+      "path": "fonts/biz-ud-mincho/BIZUDMincho-Regular.ttf",
+      "bytes": 6153932,
+      "sha256": "468ee6d9b149ca144809e03841bf18740ecf014e055a00da6ecaf1aaf4165af2",
+      "blob": "b5a3f4cc698be74cd12b13219a3a5bddc8eb95cd"
+    },
+    {
+      "path": "fonts/noto-sans-cjk-sc/NotoSansCJKsc-Regular.otf",
+      "bytes": 16437364,
+      "sha256": "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b",
+      "blob": "dc15562470b4f842321894787a0d066879ccff8b"
+    },
+    {
+      "path": "fonts/noto-sans-arabic/NotoSansArabic.ttf",
+      "bytes": 844676,
+      "sha256": "63111b5b2e074dd48cc67692e0a2726d86ee94c1c37fe8598257b7b4e87e869e",
+      "blob": "f1d01edce4ebaedcbe9a06fc75fec07b304ec3df"
+    },
+    {
+      "path": "fonts/noto-sans-thai/NotoSansThai.ttf",
+      "bytes": 218652,
+      "sha256": "5a1c559bb539583c8a1fd99d1c5b9491e5e14478c9cd2bd0970d5c3096cc9ef8",
+      "blob": "34b48ab6f74867dbfce19410a2f452abef34e3ff"
+    },
+    {
+      "path": "fonts/noto-sans-georgian/NotoSansGeorgian.ttf",
+      "bytes": 231988,
+      "sha256": "dc591156f36842d38996c4a7a17fee9bb58e45da3e2cac7a31b7d33de700adb9",
+      "blob": "2b52bdf12ef35bfe9a18cad49d4e1303d9474e52"
+    },
+    {
+      "path": "fonts/nanum-gothic/NanumGothic-Regular.ttf",
+      "bytes": 2054744,
+      "sha256": "76f45ef4a6bcff344c837c95a7dcc26e017e38b5846d5ae0cdcb5b86be2e2d31",
+      "blob": "2aa2b20905b4136808a0126d8e36e5c0f576715c"
+    },
+    {
+      "path": "fonts/noto-sans-symbols/NotoSansSymbols.ttf",
+      "bytes": 372684,
+      "sha256": "f7e7e04b4a24b6c78893d50cbfd2b2f6cae49617ab047bfef668d252adb128f7",
+      "blob": "a0061bfbcbbec27bf2b280fc8c49ea42cf7cb7ab"
+    },
+    {
+      "path": "fonts/noto-sans-symbols-2/NotoSansSymbols2-Regular.ttf",
+      "bytes": 1233128,
+      "sha256": "7d5fb73b7ca67a6798101741f5d280a3d016a56a197afcd4199dbb57b4b82a21",
+      "blob": "caf89dd0e60e23ac39ce18da823095959d409437"
+    },
+    {
+      "path": "fonts/noto-sans-hebrew/NotoSansHebrew-Regular.ttf",
+      "bytes": 66156,
+      "sha256": "671951828bd5c95db818e5bb12dcea2d0c0dda00311888522be061ee6835125e",
+      "blob": "6024771ee7e88ad6484b8a70117903db70a9cf4b"
+    },
+    {
+      "path": "fonts/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf",
+      "bytes": 277680,
+      "sha256": "573e525d9f4923d34645fe752475419f45f8dec5a8e43f3e83c5c5f43d1f2ff9",
+      "blob": "648906659a6dddcd927a50f166dc1439fd805315"
+    }
+  ],
+  "font_tree": "e81f32412e09de47f8e7aa14dc4e3600a7e6acd5"
+}
