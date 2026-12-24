@@ -1,0 +1,62 @@
+diff --git a/crates/docx/src/read/props.rs b/crates/docx/src/read/props.rs
+--- a/crates/docx/src/read/props.rs
++++ b/crates/docx/src/read/props.rs
+@@ -629,6 +629,14 @@
+                     }
+                 }
+                 "w:jc" => t.align = k.attr("w:val").map(align),
++                "w:tblInd" if e.name == "w:tblPr" => match k.attr("w:type") {
++                    // Only a present DXA indent defaults to zero. Missing type means DXA.
++                    Some("auto" | "pct") => {}
++                    Some("nil") => t.indent = Some(0.0),
++                    None | Some("dxa") if k.attr("w:w").is_none() => t.indent = Some(0.0),
++                    // Keep signed lengths, invalid values and unknown types on the existing path.
++                    _ => t.indent = tw(k, "w:w"),
++                },
+                 "w:tblInd" => t.indent = tw(k, "w:w"),
+                 "w:tblBorders" => t.borders = Some(self.table_borders(k)),
+                 "w:shd" => t.shading = self.shd_fill(k),
+diff --git a/crates/docx/tests/it/table_style_indent.rs b/crates/docx/tests/it/table_style_indent.rs
+--- a/crates/docx/tests/it/table_style_indent.rs
++++ b/crates/docx/tests/it/table_style_indent.rs
+@@ -91,3 +91,40 @@
+     assert!(indented.contains(r#"<w:tblInd w:w="0" w:type="dxa"/>"#), "{indented}");
+     assert_eq!(own(&craft_docx::read(&out).unwrap()), Some(0.0));
+ }
++
++#[test]
++fn direct_table_indent_defaults_survive_two_docx_roundtrips() {
++    let styles = r#"<w:style w:type="table" w:styleId="Indented"><w:name w:val="Indented"/><w:tblPr><w:tblInd w:type="dxa" w:w="720"/></w:tblPr></w:style>"#;
++    let cases = [
++        ("", None),
++        ("<w:tblInd/>", Some(0.0)),
++        (r#"<w:tblInd w:type="dxa"/>"#, Some(0.0)),
++        (r#"<w:tblInd w:type="dxa" w:w="0"/>"#, Some(0.0)),
++        (r#"<w:tblInd w:w="-240"/>"#, Some(-12.0)),
++        (r#"<w:tblInd w:type="dxa" w:w="18pt"/>"#, Some(18.0)),
++        (r#"<w:tblInd w:type="nil"/>"#, Some(0.0)),
++        (r#"<w:tblInd w:type="nil" w:w="720"/>"#, Some(0.0)),
++        (r#"<w:tblInd w:type="auto" w:w="0"/>"#, None),
++        (r#"<w:tblInd w:type="pct" w:w="2500"/>"#, None),
++        (r#"<w:tblInd w:type="dxa" w:w=""/>"#, None),
++        (r#"<w:tblInd w:w="oops"/>"#, None),
++        (r#"<w:tblInd w:type="unknown"/>"#, None),
++        (r#"<w:tblInd w:type="unknown" w:w="120"/>"#, Some(6.0)),
++    ];
++    let body: String = cases.iter().map(|(tag, _)| BODY.replace("</w:tblPr>", &format!("{tag}</w:tblPr>"))).collect();
++    let mut bytes = docx(&body, styles);
++    for pass in 0..=2 {
++        let doc = craft_docx::read(&bytes).unwrap();
++        assert_eq!(doc.styles.table_style("Indented").unwrap().parts.indent, Some(36.0));
++        let tables: Vec<_> = doc.body.iter().filter_map(|b| b.as_table()).collect();
++        assert_eq!(tables.len(), cases.len());
++        for (table, (tag, want)) in tables.iter().zip(cases) {
++            assert_eq!(table.props.style.as_deref(), Some("Indented"));
++            assert_eq!(table.props.indent, want, "pass {pass}: {tag}");
++            assert_eq!((table.props.width, table.props.width_pct), (None, None));
++        }
++        if pass < 2 {
++            bytes = craft_docx::write(&doc).unwrap();
++        }
++    }
++}

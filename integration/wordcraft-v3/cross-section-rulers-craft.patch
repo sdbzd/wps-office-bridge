@@ -1,0 +1,81 @@
+--- a/crates/pages/src/ui/page_rulers.rs
++++ b/crates/pages/src/ui/page_rulers.rs
+@@ -434,6 +434,7 @@
+     id: IdSource,
+     gaps_draggable: bool,
+     face: Option<RulerFace>,
++    editable: bool,
+ }
+
+ impl<'a> PageRulers<'a> {
+@@ -456,7 +457,15 @@
+             id: IdSource::Auto,
+             gaps_draggable: true,
+             face: None,
+-        }
++            editable: true,
++        }
++    }
++
++    /// Shows the ruler strips without editable grips when the visible page belongs to another section.
++    /// In this mode no full-canvas margin control is registered: the document below keeps its input.
++    pub fn editable(mut self, editable: bool) -> Self {
++        self.editable = editable;
++        self
+     }
+
+     /// The face of both rulers ([`TextRuler::face`], [`VerticalRuler::face`]); unset, the scope's component set picks it.
+@@ -552,6 +561,7 @@
+             id,
+             gaps_draggable,
+             face,
++            editable,
+         } = self;
+         let (words, interface_rtl) = {
+             let env = Env::of(ui);
+@@ -581,7 +591,8 @@
+             .extent(extent)
+             .scale(scale)
+             .right_to_left(rtl)
+-            .id_source(id);
++            .id_source(id)
++            .enabled(editable);
+         let mut band = top_strip;
+         if let Some(kind) = kind {
+             horizontal = horizontal.kind(kind).corner(corner);
+@@ -593,19 +604,27 @@
+         let ruler_out = horizontal.show_at(ui, band);
+
+         let vertical_label = Label::from(words.vertical.fill(&[("name", label.as_str())]));
+-        let mut vertical = VerticalRuler::new(vertical_label, page).text(Rangef::new(top as f32, bottom as f32)).unit(unit).rows(rows);
++        let mut vertical = VerticalRuler::new(vertical_label, page).text(Rangef::new(top as f32, bottom as f32)).unit(unit).rows(rows).enabled(editable);
+         if let Some(face) = face {
+             vertical = vertical.face(face);
+         }
+         let vertical = vertical.show_at(ui, left_strip);
+
+-        let margins_label = Label::from(words.margins.fill(&[("name", label.as_str())]));
+-        let margins = MarginHandles::new(margins_label, page, edges)
+-            .gutter(gutter)
+-            .mirrored_even(mirrored_even)
+-            .unit(unit.kind)
+-            .clear_of(&ruler_out.items)
+-            .show_at(ui, canvas_rect);
++        let margins = if editable {
++            let margins_label = Label::from(words.margins.fill(&[("name", label.as_str())]));
++            MarginHandles::new(margins_label, page, edges)
++                .gutter(gutter)
++                .mirrored_even(mirrored_even)
++                .unit(unit.kind)
++                .clear_of(&ruler_out.items)
++                .show_at(ui, canvas_rect)
++        } else {
++            // The strips already paint margin bands. A disabled full-canvas MarginHandles
++            // still registers a click target in the arena and swallows editor presses.
++            MarginHandlesOutput {
++                edit: craft_ui::contract::EditResponse::lifted(vertical.response.clone(), craft_behavior::EditEvents::new(), None),
++            }
++        };
+         PageRulersOutput { ruler: ruler_out, margins, row: vertical.row }
+     }
+ }

@@ -1,0 +1,82 @@
+--- a/crates/docbin/src/tests.rs
++++ b/crates/docbin/src/tests.rs
+@@ -261,3 +261,79 @@
+     let over = read(&aliased_digits_doc(210, 100));
+     assert!(matches!(&over, Err(DocbinError::Limit(m)) if m.contains("repeats")), "{:?}", over.map(|d| all_text(&d).len()));
+ }
++
++// Test an independently assembled ordinary DOC through the application adapter.
++#[test]
++fn native_script_and_position_survive_wordcraft_docbin_bridge() {
++    use wordcraft_doc::props::VertAlign;
++    // A untouched, B super, C sub, D raised, E lowered, F both, G reset,
++    // H short piece PRM CIss. No WpsCustomData or native-only import path.
++    let parts = [
++        Piece { compressed: false, text: "ABCDEFG".into() },
++        Piece { compressed: false, text: "H\r".into() },
++    ];
++    let mut plc = plcpcd(&parts, TEXT_FC);
++    let prm_at = 4 * 3 + 8 + 6;
++    let prm = (0x68_u16 << 1) | (1 << 8);
++    plc[prm_at..prm_at + 2].copy_from_slice(&prm.to_le_bytes());
++    let mut clx = vec![0x02];
++    clx.extend_from_slice(&(plc.len() as u32).to_le_bytes());
++    clx.extend_from_slice(&plc);
++    let mut word = vec![0_u8; 0x1200];
++    let mut fc = TEXT_FC as usize;
++    for part in &parts {
++        let bytes = piece_bytes(part);
++        word[fc..fc + bytes.len()].copy_from_slice(&bytes);
++        fc += bytes.len();
++    }
++    let groups: &[&[u8]] = &[
++        &[], &[0x48,0x2a,1], &[0x48,0x2a,2],
++        &[0x45,0x48,5,0], &[0x45,0x48,0xe4,0xff],
++        &[0x48,0x2a,2,0x45,0x48,5,0],
++        &[0x48,0x2a,0,0x45,0x48,0,0], &[],
++    ];
++    let mut fkp = [0_u8; 512];
++    // Eight CHPX runs, final run includes the paragraph mark.
++    for i in 0..=groups.len() {
++        let cp = if i == groups.len() { 9 } else { i as u32 };
++        fkp[i*4..i*4+4].copy_from_slice(&(TEXT_FC + 2*cp).to_le_bytes());
++    }
++    let mut offset = 80_usize;
++    for (i, grp) in groups.iter().enumerate() {
++        if grp.is_empty() { continue; }
++        fkp[4*(groups.len()+1)+i] = (offset / 2) as u8;
++        fkp[offset] = grp.len() as u8;
++        fkp[offset+1..offset+1+grp.len()].copy_from_slice(grp);
++        offset += 16;
++    }
++    fkp[511] = groups.len() as u8;
++    let pn = 8_u32;
++    word[(pn as usize)*512..(pn as usize+1)*512].copy_from_slice(&fkp);
++    let mut table = vec![0_u8; CLX_AT as usize];
++    table.extend_from_slice(&clx);
++    let bte = table.len() as u32;
++    for val in [TEXT_FC, TEXT_FC+18, pn] {
++        table.extend_from_slice(&val.to_le_bytes());
++    }
++    let fib = fib_bytes(&FibSpec {
++        ccp_text: 9, pairs: vec![(33,CLX_AT,clx.len() as u32),(12,bte,12)],
++        ..Default::default()
++    });
++    word[..fib.len()].copy_from_slice(&fib);
++    let bytes = cfb_file(&[("WordDocument",&word),("0Table",&table)]);
++    let doc = read(&bytes).expect("ordinary binary DOC should open");
++    assert_body_texts(&doc, &["ABCDEFGH"]);
++    let p = doc.body[0].as_para().expect("only paragraph");
++    let mut actual = Vec::new();
++    for run in &p.runs {
++        for _ in 0..run.len {
++            actual.push((run.props.vert_align, run.props.position));
++        }
++    }
++    assert_eq!(actual, vec![
++        (None,None), (Some(VertAlign::Superscript),None),
++        (Some(VertAlign::Subscript),None), (None,Some(2.5)),
++        (None,Some(-14.0)), (Some(VertAlign::Subscript),Some(2.5)),
++        (Some(VertAlign::Baseline),Some(0.0)), (Some(VertAlign::Superscript),None),
++    ]);
++}

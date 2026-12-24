@@ -1,0 +1,140 @@
+--- a/crates/ui-egui/src/canvas/rulers.rs
++++ b/crates/ui-egui/src/canvas/rulers.rs
+@@ -94,12 +94,12 @@
+     let unit = DocUnit::new(unit_kind(app.session.units()), 96.0);
+     let kind = ruler_align(app.canvas.tab_kind).unwrap_or_default();
+ 
+-    // `layout.margins` edits the caret's section, so the margin handles of a page of another section would drag and
+-    // change nothing: the pinned rulers have no read-only handles, so they are shown disabled there.
++    // `layout.margins` edits the caret's section. Keep the visible section's ruler strips, but never register
++    // editable handles (or a disabled full-canvas click target) over another section's page.
+     let same_section = layout.pages.get(caret_pi).is_some_and(|p| p.section == page.section);
+     let margins_editable = on_caret_page || same_section;
+     let output = ui
+-        .add_enabled_ui(margins_editable, |ui| {
++        .scope(|ui| {
+             PageRulers::new(tl!("Rulers"), placed, Bind::given(edges), Bind::given(values.clone()))
+                 .id_salt(("page_rulers", format!("{:?}{:?}", focus.story, focus.path)))
+                 .column((col_x, col_end))
+@@ -112,6 +112,7 @@
+                 .rows(&rows)
+                 .gutter(f64::from(sect.gutter))
+                 .mirrored_even(mirrored)
++                .editable(margins_editable)
+                 .show_at(ui, canvas_rect)
+         })
+         .inner;
+@@ -128,6 +129,12 @@
+         }
+     }
+ 
++    // A ruler showing a different section has no editable controls. If the old margin
++    // gesture disappeared, keep its applied changes just as Cancel(Removed) does.
++    if !margins_editable {
++        settle(app, false);
++        return;
++    }
+     if let Some(k) = output.ruler.kind {
+         app.canvas.tab_kind = doc_align(k);
+     }
+--- a/crates/ui-egui/src/canvas/tests/markup.rs
++++ b/crates/ui-egui/src/canvas/tests/markup.rs
+@@ -291,7 +291,97 @@
+     assert!(h.state().canvas.shown.pages.iter().all(|p| p.page != 0), "page 1 is scrolled out of view");
+     let layout_sections: Vec<usize> = h.state_mut().session.layout().pages.iter().map(|p| p.section).collect();
+     assert_ne!(layout_sections[0], layout_sections[1], "the pages are in different sections");
+-    assert!(h.get_by_label("Left Margin").accesskit_node().is_disabled(), "another section's margins are not editable");
++    assert!(h.query_by_label("Left Margin").is_none(), "another section has no full-canvas margin handles");
++}
++
++/// Cross-section scrolling keeps the old caret, but the passive rulers must not prevent a new body press.
++#[test]
++fn fast_cross_section_scroll_click_edits_visible_body_with_rulers() {
++    use egui_kittest::kittest::NodeT;
++    use egui::{Event, PointerButton, MouseWheelUnit, MouseWheelSource, TouchPhase};
++    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
++    // Same established 40-page fixture as the fast-scroll regression, with a real second section.
++    for i in 0..40 {
++        a.run("text.insert", json!({"text":format!("Page {i:02} edit target ABCDEFGHIJKLMNOPQRSTUVWXYZ")})).unwrap();
++        if i != 39 {
++            a.run("layout.break", json!({"kind":if i == 0 { "nextPage" } else { "page" }})).unwrap();
++        }
++    }
++    a.run("view.ruler", json!({"value":true})).unwrap();
++    a.run("view.commentsPane", json!({"value":false})).unwrap();
++    a.ui.animations = crate::theme::Animations::Off;
++    a.run("caret.docStart", json!({})).unwrap();
++    let mut h = window_dt(a, Some(1.0/60.0));
++    assert_eq!(h.state().session.page_hint, 0);
++    let old = h.state().session.sel.focus.clone();
++    let lay = h.state_mut().session.layout();
++    assert_eq!(lay.pages.len(), 40);
++    let sect0 = lay.pages[0].section;
++    assert_ne!(lay.pages[29].section, sect0);
++    // A view-only jump followed by real wheel events must never move the old caret.
++    h.state_mut().canvas.view.go_to(29);
++    for _ in 0..5 {
++        h.app_frame();
++        if h.state().canvas.page_rects().any(|(page,_)|page==29) { break; }
++    }
++    let at = h.state().canvas.view_rect().expect("canvas").center();
++    h.event(Event::PointerMoved(at));
++    h.app_frame();
++    let before_wheel=h.state().canvas.view.offset.1;
++    for dy in [-300.0,-1200.0] {
++        h.event(Event::MouseWheel { unit:MouseWheelUnit::Point, delta:egui::vec2(0.0,dy), phase:TouchPhase::Move, modifiers:Default::default(), source:MouseWheelSource::Wheel });
++        h.app_frame();
++    }
++    steps(&mut h, 6);
++    assert!(h.state().canvas.view.offset.1 > before_wheel);
++    assert_eq!(h.state().session.sel.focus, old, "wheel does not move the old caret");
++    assert!(h.state().session.view.ruler);
++    assert!(h.state().canvas.shown.pages.iter().all(|p| p.page != 0));
++    let target = (0..h.state().session.doc.body.len()).find_map(|n| {
++        let p=Pos::body(n,0);
++        let c=lay.caret(&p)?;
++        if c.page <= 29 || lay.pages[c.page].section == sect0 { return None; }
++        let at=page_to_screen(h.state_mut(),c.page,c.x+1.0,c.top+c.height*0.5)?;
++        h.state().canvas.view_rect()?.contains(at).then_some((p,c.page,at))
++    });
++    // The wheel can finish halfway down a page (our fixture has one line per page).
++    // If it did, align its visible late page in the VIEW ONLY, without moving the document caret.
++    let target = target.unwrap_or_else(|| {
++        let late = h.state().canvas.shown.pages.iter().map(|p|p.page).filter(|p|*p>29).next().expect("late page after wheel");
++        h.state_mut().canvas.view.go_to(late);
++        for _ in 0..5 {
++            h.app_frame();
++            if h.state().canvas.page_rects().any(|(page,_)|page==late) { break; }
++        }
++        (0..h.state().session.doc.body.len()).find_map(|n| {
++            let p=Pos::body(n,0);
++            let c=lay.caret(&p)?;
++            if c.page!=late || lay.pages[c.page].section==sect0 { return None; }
++            let at=page_to_screen(h.state_mut(),c.page,c.x+1.0,c.top+c.height*0.5)?;
++            h.state().canvas.view_rect()?.contains(at).then_some((p,c.page,at))
++        }).expect("real visible late body line after view-only alignment")
++    });
++    assert_eq!(h.state().session.sel.focus,old,"the original section still owns the old caret");
++    eprintln!("cross-section actual body target={} at={:?}",target.1,target.2);
++    // Old implementation still exposed disabled handles; either absent or disabled is
++    // non-editable. The important red oracle is the ensuing actual body click.
++    assert!(h.query_by_label("Left Margin").is_none_or(|n|n.accesskit_node().is_disabled()));
++    h.event(Event::PointerMoved(target.2));
++    h.event(Event::PointerButton { pos:target.2,button:PointerButton::Primary,pressed:true,modifiers:Default::default() });
++    h.app_frame();
++    h.event(Event::PointerButton { pos:target.2,button:PointerButton::Primary,pressed:false,modifiers:Default::default() });
++    h.app_frame();
++    let got = h.state().session.sel.focus.clone();
++    let got_page=h.state_mut().session.layout().caret(&got).map(|c|c.page);
++    eprintln!("cross-section clicked page={} focus={got:?} got_page={got_page:?}",target.1);
++    assert_eq!(got_page,Some(target.1),"visible body must accept first click even with passive rulers");
++    assert_eq!(got.path,target.0.path,"the cursor is in the actual target paragraph");
++    h.event(Event::Text("CROSS_SECTION_RULER_EDIT".into()));
++    h.app_frame();
++    assert!(h.state().session.doc.para_at(&target.0).unwrap().text.contains("CROSS_SECTION_RULER_EDIT"));
++    assert_eq!(h.state().session.doc.plain_text(StoryRef::Body).matches("CROSS_SECTION_RULER_EDIT").count(),1);
++    steps(&mut h,4);
++    assert!(!h.get_by_label("Left Margin").accesskit_node().is_disabled(),"the new caret section restores editable margin grips");
+ }
+ 
+ /// Tab stops on the ruler: the corner selector picks the kind, a click sets a stop, dragging

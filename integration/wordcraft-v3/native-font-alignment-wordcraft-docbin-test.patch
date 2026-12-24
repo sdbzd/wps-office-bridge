@@ -1,0 +1,73 @@
+diff --git a/crates/docbin/src/tests.rs b/crates/docbin/src/tests.rs
+--- a/crates/docbin/src/tests.rs
++++ b/crates/docbin/src/tests.rs
+@@ -701,3 +701,69 @@
+     let written = craft_doc_binary::write(&shared).expect("shared binary DOC writer");
+     assert_lang(&read(&written).expect("shared writer result should reopen"));
+ }
++
++// Ordinary binary DOC vertical text alignment (not cell alignment).
++// Every 0..4 value is explicit; omitted and invalid remain unset,
++// and a malformed value after a valid one cannot overwrite it.
++#[test]
++fn native_paragraph_font_alignment_survives_wordcraft_docbin_bridge() {
++    use wordcraft_doc::props::TextAlignment;
++    let parts = ["A\r","B\r","C\r","D\r","E\r","F\r","G\r","H\r","I\r"]
++        .map(|text| Piece { compressed: false, text: text.into() });
++    let plc = plcpcd(&parts, TEXT_FC);
++    let mut clx = vec![0x02];
++    clx.extend_from_slice(&(plc.len() as u32).to_le_bytes());
++    clx.extend_from_slice(&plc);
++    let mut word = vec![0_u8; 0x1200];
++    let mut fc = TEXT_FC as usize;
++    for part in &parts {
++        let bytes = piece_bytes(part);
++        word[fc..fc+bytes.len()].copy_from_slice(&bytes);
++        fc += bytes.len();
++    }
++    let groups: &[&[u8]] = &[
++        &[], &[0x39,0x44,0,0], &[0x39,0x44,1,0], &[0x39,0x44,2,0],
++        &[0x39,0x44,3,0], &[0x39,0x44,4,0], &[0x39,0x44,5,0],
++        &[0x39,0x44,4,0,0x39,0x44,0xff,0xff],
++        &[0x39,0x44,0,1],
++    ];
++    let mut fkp = [0_u8; 512];
++    for i in 0..=groups.len() {
++        fkp[i*4..i*4+4].copy_from_slice(&(TEXT_FC + 4*i as u32).to_le_bytes());
++    }
++    // Nine BxPap entries, 13 bytes each. Even lengths use cb=0 and cb'.
++    for (i, grp) in groups.iter().enumerate() {
++        if grp.is_empty() { continue; }
++        let offset = 168 + 16*i;
++        fkp[4*(groups.len()+1)+13*i] = (offset / 2) as u8;
++        let mut data = vec![0, 0]; // istd
++        data.extend_from_slice(grp);
++        assert_eq!(data.len()%2,0);
++        fkp[offset+1] = (data.len()/2) as u8;
++        fkp[offset+2..offset+2+data.len()].copy_from_slice(&data);
++    }
++    fkp[511] = groups.len() as u8;
++    let pn = 8_u32;
++    word[(pn as usize)*512..(pn as usize+1)*512].copy_from_slice(&fkp);
++    let mut table = vec![0_u8; CLX_AT as usize];
++    table.extend_from_slice(&clx);
++    let bte = table.len() as u32;
++    for val in [TEXT_FC,TEXT_FC+36,pn] {
++        table.extend_from_slice(&val.to_le_bytes());
++    }
++    let fib = fib_bytes(&FibSpec {
++        ccp_text:18, pairs:vec![(33,CLX_AT,clx.len() as u32),(13,bte,12)],
++        ..Default::default()
++    });
++    word[..fib.len()].copy_from_slice(&fib);
++    let bytes = cfb_file(&[("WordDocument",&word),("0Table",&table)]);
++    let doc = read(&bytes).expect("ordinary binary DOC should open");
++    assert_body_texts(&doc,&["A","B","C","D","E","F","G","H","I"]);
++    let actual: Vec<_> = doc.body.iter().filter_map(|b| b.as_para())
++        .map(|p| p.props.text_alignment).collect();
++    assert_eq!(actual,vec![
++        None, Some(TextAlignment::Top), Some(TextAlignment::Center),
++        Some(TextAlignment::Baseline), Some(TextAlignment::Bottom), Some(TextAlignment::Auto),
++        None, Some(TextAlignment::Auto), None,
++    ]);
++}

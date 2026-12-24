@@ -1,0 +1,78 @@
+diff --git a/crates/docx/tests/it/roundtrip.rs b/crates/docx/tests/it/roundtrip.rs
+--- a/crates/docx/tests/it/roundtrip.rs
++++ b/crates/docx/tests/it/roundtrip.rs
+@@ -177,10 +177,8 @@
+         indent_first_chars: Some(-1.0),
+         space_before: Some(6.0),
+         space_after: Some(12.0),
+-        // Read and written by craft-docx from storytold/craft-libs#1282 on; WordCraft takes them
+-        // over once it uses that revision.
+-        space_before_lines: None,
+-        space_after_lines: None,
++        space_before_lines: Some(0.5),
++        space_after_lines: Some(0.0),
+         space_before_auto: Some(true),
+         space_after_auto: Some(false),
+         line_spacing: Some(LineSpacing::Multiple(1.5)),
+diff --git a/crates/docx/src/model_bridge.rs b/crates/docx/src/model_bridge.rs
+--- a/crates/docx/src/model_bridge.rs
++++ b/crates/docx/src/model_bridge.rs
+@@ -743,6 +743,58 @@
+         source
+     }
+ 
++    /// Both WordCraft's serde bridge and actual DOCX writer must preserve independent line units.
++    #[test]
++    fn line_spacing_units_survive_two_wordcraft_docx_roundtrips() {
++        use wordcraft_doc::{Document, Paragraph, para_block};
++        use wordcraft_doc::props::{CharProps, ParaProps};
++        use wordcraft_doc::styles::{Style, StyleKind};
++
++        let base = ParaProps { space_before: Some(9.0), space_before_lines: Some(1.0),
++            space_after: Some(2.0), space_after_lines: Some(0.5), ..Default::default() };
++        let child = ParaProps { space_after: Some(4.0), space_after_lines: Some(0.0), ..Default::default() };
++        let expected = [
++            ParaProps { style: Some("LineUnitsBase".into()), space_before: Some(3.0), ..Default::default() },
++            ParaProps { style: Some("LineUnitsChild".into()), space_before_lines: Some(0.0), ..Default::default() },
++            ParaProps { space_before: Some(2.0), space_before_lines: Some(-0.2),
++                space_after: Some(3.0), space_after_lines: Some(316.8), ..Default::default() },
++            ParaProps { space_before_lines: Some(0.25), space_before_auto: Some(true),
++                space_after_lines: Some(0.5), space_after_auto: Some(false), ..Default::default() },
++            ParaProps { space_before: Some(5.0), space_after: Some(6.0), ..Default::default() },
++        ];
++        let mut d = Document::new();
++        d.body = expected.iter().enumerate().map(|(i, p)| {
++            let mut para = Paragraph::with_text(&format!("line-unit-{i}"), CharProps::default());
++            para.props = p.clone();
++            para_block(para)
++        }).collect();
++        let styles = Arc::make_mut(&mut d.styles);
++        styles.upsert(Style { id: "LineUnitsBase".into(), name: "Line Units Base".into(),
++            kind: StyleKind::Paragraph, based_on: Some("Normal".into()), para: base.clone(), ..Default::default() });
++        styles.upsert(Style { id: "LineUnitsChild".into(), name: "Line Units Child".into(),
++            kind: StyleKind::Paragraph, based_on: Some("LineUnitsBase".into()), para: child.clone(), ..Default::default() });
++
++        for pass in 0..=2 {
++            assert_eq!(d.styles.get("LineUnitsBase").expect("base style").para, base);
++            let st = d.styles.get("LineUnitsChild").expect("derived style");
++            assert_eq!(st.based_on.as_deref(), Some("LineUnitsBase"));
++            assert_eq!(st.para, child);
++            let got = d.body.iter().filter_map(|b| b.as_para()).collect::<Vec<_>>();
++            assert_eq!(got.len(), expected.len());
++            let want_points = [(12.0, 6.0), (9.0, 4.0), (2.0, 1584.0), (14.0, 6.0), (5.0, 6.0)];
++            for (i, (p, want)) in got.iter().zip(&expected).enumerate() {
++                assert_eq!(&p.props, want, "pass {pass}, paragraph {i}");
++                assert_eq!(p.plain_text(), format!("line-unit-{i}"));
++                let r = d.styles.resolve_para(&p.props);
++                assert_eq!((r.space_before, r.space_after), want_points[i], "pass {pass}, paragraph {i}");
++            }
++            if pass < 2 {
++                let bytes = crate::write(&d).expect("write");
++                d = crate::read(&bytes).expect("read");
++            }
++        }
++    }
++
+     fn objects(doc: &wordcraft_doc::Document) -> Vec<wordcraft_doc::para::InlineObject> {
+         doc.body.first().and_then(|b| b.as_para()).map(|p| p.objects.clone()).unwrap_or_default()
+     }

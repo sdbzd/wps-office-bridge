@@ -1,0 +1,95 @@
+diff --git a/crates/doc-binary/src/fmt.rs b/crates/doc-binary/src/fmt.rs
+--- a/crates/doc-binary/src/fmt.rs
++++ b/crates/doc-binary/src/fmt.rs
+@@ -28,3 +28,7 @@
+ const C_FTC_BI: u16 = 0x4A5E; // complex-script font index (sprmCFtcBi)
++const C_LID0_80: u16 = 0x486D; // Western language, legacy alias
++const C_LID1_80: u16 = 0x486E; // East Asian language, legacy alias
++const C_LID0: u16 = 0x4873; // Western language
++const C_LID1: u16 = 0x4874; // East Asian language
+ const C_HIGHLIGHT: u16 = 0x2A0C;
+ const C_ISTD: u16 = 0x4A30; // character style
+@@ -297,6 +301,18 @@
+         C_FTC_BI => {
+             if let Some(name) = u16_of(prl).and_then(|i| fonts.get(i as usize)) {
+                 p.font_cs = Some(name.clone());
+             }
+         }
++        C_LID0_80 | C_LID0 => {
++            // Only measured, reversible LCIDs. Unsupported/neutral operands
++            // retain the current/inherited language; do not guess a locale.
++            if prl.operand == [0x09, 0x04] {
++                p.lang = Some("en-US".into());
++            }
++        }
++        C_LID1_80 | C_LID1 => {
++            if prl.operand == [0x04, 0x08] {
++                p.lang_ea = Some("zh-CN".into());
++            }
++        }
+         C_HIGHLIGHT => {
+@@ -827,3 +843,64 @@
+         assert_eq!(p.keep_next, base.keep_next);
+     }
+ }
++
++#[cfg(test)]
++#[test]
++fn native_bilingual_language_preserves_measured_aliases_without_locale_guessing() {
++    let base = CharProps {
++        lang: Some("en-GB".into()),
++        lang_ea: Some("ja-JP".into()),
++        lang_bidi: Some("ar-SA".into()),
++        ..Default::default()
++    };
++    let mut p = CharProps::default();
++    let apply = |p: &mut CharProps, op: u16, operand: &[u8]| {
++        apply_char(p, &Prl { op, operand }, &base, &[]);
++    };
++    // Neutral/undefined, unsupported LCIDs and malformed widths do not
++    // invent a tag or overwrite inherited language on the other axis.
++    for op in [C_LID0_80, C_LID0, C_LID1_80, C_LID1] {
++        for operand in [&[][..], &[0][..], &[0, 0][..], &[0, 4][..], &[4, 0][..], &[0x11, 4][..], &[9, 4, 0][..]] {
++            apply(&mut p, op, operand);
++            assert_eq!(p.lang, None);
++            assert_eq!(p.lang_ea, None);
++            assert_eq!(p.lang_bidi, None);
++        }
++    }
++    for op in [C_LID0_80, C_LID0] {
++        let mut p = CharProps::default();
++        apply(&mut p, op, &[9, 4]);
++        assert_eq!(p.lang.as_deref(), Some("en-US"));
++        assert_eq!(p.lang_ea, None);
++        assert_eq!(p.lang_bidi, None);
++        let mut resolved = base.clone();
++        resolved.overlay(&p);
++        assert_eq!(resolved.lang.as_deref(), Some("en-US"));
++        assert_eq!(resolved.lang_ea.as_deref(), Some("ja-JP"));
++        assert_eq!(resolved.lang_bidi.as_deref(), Some("ar-SA"));
++    }
++    for op in [C_LID1_80, C_LID1] {
++        let mut p = CharProps::default();
++        apply(&mut p, op, &[4, 8]);
++        assert_eq!(p.lang, None);
++        assert_eq!(p.lang_ea.as_deref(), Some("zh-CN"));
++        assert_eq!(p.lang_bidi, None);
++    }
++    // Both MS-DOC aliases and both byte orders of the two independent fields.
++    for bytes in [
++        [0x6d, 0x48, 9, 4, 0x74, 0x48, 4, 8],
++        [0x6e, 0x48, 4, 8, 0x73, 0x48, 9, 4],
++    ] {
++        let mut p = base.clone();
++        for prl in sprm::iter(&bytes) {
++            apply_char(&mut p, &prl, &base, &[]);
++        }
++        assert_eq!(p.lang.as_deref(), Some("en-US"));
++        assert_eq!(p.lang_ea.as_deref(), Some("zh-CN"));
++        assert_eq!(p.lang_bidi.as_deref(), Some("ar-SA"));
++        apply(&mut p, C_LID0, &[0x11, 0x04]);
++        apply(&mut p, C_LID1, &[0, 0]);
++        assert_eq!(p.lang.as_deref(), Some("en-US"));
++        assert_eq!(p.lang_ea.as_deref(), Some("zh-CN"));
++    }
++}

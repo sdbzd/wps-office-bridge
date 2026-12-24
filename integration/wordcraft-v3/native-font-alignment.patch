@@ -1,0 +1,76 @@
+diff --git a/crates/doc-binary/src/fmt.rs b/crates/doc-binary/src/fmt.rs
+--- a/crates/doc-binary/src/fmt.rs
++++ b/crates/doc-binary/src/fmt.rs
+@@ -2,7 +2,7 @@
+ 
+ use craft_wordmodel::Rgb;
+ use craft_wordmodel::props::{
+-    Align, Border, BorderStyle, Borders, CharProps, Highlight, LineSpacing, ParaProps, TabAlign, TabLeader, TabStop, TextColor, Underline, VertAlign,
++    Align, Border, BorderStyle, Borders, CharProps, Highlight, LineSpacing, ParaProps, TabAlign, TabLeader, TabStop, TextAlignment, TextColor, Underline, VertAlign,
+ };
+ use craft_wordmodel::styles::{Style, StyleKind, StyleSheet};
+ 
+@@ -49,6 +49,7 @@
+ const P_DYA_BEFORE: u16 = 0xA413;
+ const P_DYA_AFTER: u16 = 0xA414;
+ const P_DYA_LINE: u16 = 0x6412;
++const P_WALIGN_FONT: u16 = 0x4439; // sprmPWAlignFont: vertical alignment within text lines
+ const P_WORD_WRAP: u16 = 0x2434; // sprmPFWordWrap, Bool8; 0 allows character-level breaks
+ const P_KEEP: u16 = 0x2405; // keep lines together
+ const P_KEEP_FOLLOW: u16 = 0x2406; // keep with next
+@@ -445,6 +446,21 @@
+                 });
+             }
+         }
++        P_WALIGN_FONT => {
++            // MS-DOC: unsigned 16-bit ST_TextAlignment, 4 is explicit auto.
++            // Absent/malformed/unknown does not replace inherited formatting.
++            let alignment = match prl.operand {
++                [0, 0] => Some(TextAlignment::Top),
++                [1, 0] => Some(TextAlignment::Center),
++                [2, 0] => Some(TextAlignment::Baseline),
++                [3, 0] => Some(TextAlignment::Bottom),
++                [4, 0] => Some(TextAlignment::Auto),
++                _ => None,
++            };
++            if let Some(a) = alignment {
++                p.text_alignment = Some(a);
++            }
++        }
+         P_WORD_WRAP => match prl.operand {
+             [0] => p.word_wrap = Some(false),
+             [1] => p.word_wrap = Some(true),
+@@ -904,3 +920,33 @@
+         assert_eq!(p.lang_ea.as_deref(), Some("zh-CN"));
+     }
+ }
++
++#[cfg(test)]
++#[test]
++fn native_text_alignment_preserves_explicit_auto_and_inherited_state() {
++    let mut p = ParaProps { align: Some(Align::Right), word_wrap: Some(false), ..Default::default() };
++    let bad: &[&[u8]] = &[&[], &[1], &[5, 0], &[0, 1], &[0xff, 0xff], &[4, 0, 0]];
++    for v in bad {
++        apply_para(&mut p, &Prl { op: P_WALIGN_FONT, operand: v });
++        assert_eq!(p.text_alignment, None);
++    }
++    for (value, want) in [
++        (0, TextAlignment::Top), (1, TextAlignment::Center),
++        (2, TextAlignment::Baseline), (3, TextAlignment::Bottom),
++        (4, TextAlignment::Auto),
++    ] {
++        apply_chain_para(&mut p, &[0x39, 0x44, value, 0]);
++        assert_eq!(p.text_alignment, Some(want));
++        for v in bad {
++            apply_para(&mut p, &Prl { op: P_WALIGN_FONT, operand: v });
++            assert_eq!(p.text_alignment, Some(want));
++        }
++        assert_eq!(p.align, Some(Align::Right));
++        assert_eq!(p.word_wrap, Some(false));
++    }
++    let inherited = ParaProps { text_alignment: Some(TextAlignment::Baseline), ..Default::default() };
++    let mut direct = ParaProps::default();
++    assert_eq!(inherited.clone().overlaid(&direct).text_alignment, Some(TextAlignment::Baseline));
++    apply_chain_para(&mut direct, &[0x39, 0x44, 4, 0]);
++    assert_eq!(inherited.overlaid(&direct).text_alignment, Some(TextAlignment::Auto));
++}

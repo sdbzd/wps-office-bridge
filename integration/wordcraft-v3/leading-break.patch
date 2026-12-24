@@ -1,0 +1,81 @@
+diff --git a/crates/layout/src/flow.rs b/crates/layout/src/flow.rs
+--- a/crates/layout/src/flow.rs
++++ b/crates/layout/src/flow.rs
+@@ -604,6 +604,16 @@
+     /// the break wherever this goes, so moving it would only leave its page empty (#6919).
+     fn keep_together(&self, ctx: &mut Ctx, pb: &mut PageBuilder, rooms: Rooms, before: f32) -> f32 {
+         let rp = &self.pl.rp;
++        // A leading manual break with text after it ends this page even when
++        // the break line itself does not fit. Moving the whole kept paragraph
++        // first would advance twice. A standalone break still needs its line.
++        if rp.keep_lines
++            && !pb.web
++            && self.l0 == 0
++            && self.pl.lines.first().is_some_and(|l| l.end == LineEnd::PageBreak && self.stays_at_bottom(pb, l))
++        {
++            return before;
++        }
+         let keep_next = rp.keep_next && (pb.web || !holds_break(&self.pl));
+         // A terminal page-break mark stays with the break and draws no bottom border there.
+         let break_mark = !pb.web && ends_in_break_mark(self.p, &self.pl);
+diff --git a/crates/layout/tests/leading_break.rs b/crates/layout/tests/leading_break.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/layout/tests/leading_break.rs
+@@ -0,0 +1,56 @@
++//! Keep lines together must not move a leading forced break to a page of its own.
++use std::sync::Arc;
++use wordcraft_doc::{Block, Document, Paragraph, StoryRef, props::LineSpacing};
++use wordcraft_layout::{LayoutCache, LayoutOptions, Placed, layout};
++
++fn pages(pre: &str, next: &str, keep: bool) -> (usize, Vec<usize>) {
++    let mut doc = Document::new();
++    doc.last_section.page_h = 240.0;
++    doc.last_section.margin_top = 72.0;
++    doc.last_section.margin_bottom = 72.0;
++    let paragraph = |text: &str, kept: bool| {
++        let mut p = Paragraph::with_text(text, Default::default());
++        p.props.line_spacing = Some(LineSpacing::Exactly(24.0));
++        p.props.space_before = Some(0.0);
++        p.props.space_after = Some(0.0);
++        p.props.widow_control = Some(false);
++        p.props.keep_lines = Some(kept);
++        Arc::new(Block::Para(p))
++    };
++    doc.body = vec![paragraph(pre, false), paragraph(next, keep)];
++    let placed = layout(&doc, &mut LayoutCache::new(), &LayoutOptions::default());
++    let mut at = Vec::new();
++    for (i, page) in placed.pages.iter().enumerate() {
++        for item in &page.items {
++            if let Placed::Lines { story: StoryRef::Body, path, l0, l1, .. } = item
++                && path.0.as_slice() == [1]
++            {
++                at.extend((*l0..*l1).map(|_| i + 1));
++            }
++        }
++    }
++    (placed.pages.len(), at)
++}
++
++#[test]
++fn kept_heading_with_leading_manual_break_does_not_insert_an_empty_page() {
++    assert!(wordcraft_fonts::FontDb::init_test_fonts());
++    let full = "A\nB\nC\nD";
++    let nearly = "A\nB\nC";
++    let heading = "\u{c}Heading";
++    let unkept = pages(full, heading, false);
++    let kept = pages(full, heading, true);
++    let one_spare = pages(nearly, heading, true);
++    let regular = pages(nearly, "Heading\nSecond", true);
++    let terminal = pages(full, "\u{c}", true);
++    let content = pages(full, "Text\u{c}Heading", true);
++    let double = pages(full, "\u{c}\u{c}Heading", true);
++    println!("unkept={unkept:?} kept={kept:?} spare={one_spare:?} regular={regular:?} terminal={terminal:?} content={content:?} double={double:?}");
++    assert_eq!(unkept, (2, vec![1, 2]));
++    assert_eq!(regular, (2, vec![2, 2]));
++    assert_eq!(terminal, (3, vec![2, 2]));
++    assert_eq!(content, (3, vec![2, 3]));
++    assert_eq!(kept, unkept);
++    assert_eq!(one_spare, unkept);
++    assert_eq!(double, (3, vec![1, 2, 3]));
++}

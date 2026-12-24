@@ -1,0 +1,3172 @@
+diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -26,6 +26,7 @@
+ mod list;
+ mod media;
+ mod metadata;
++mod native_table_layout;
+ mod notes;
+ mod officeart;
+ mod piece;
+@@ -254,12 +255,114 @@
+ /// [`read_with_password`] with caller-chosen [`Limits`]. The caps are not clamped to the
+ /// defaults, so a caller may raise them above what [`read`] allows.
+ pub fn read_with_limits(bytes: &[u8], password: Option<&str>, limits: Limits) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, password, limits, false, false, false, false, false, NativeTypography::Disabled)
++}
++
++/// Decode an independently identified native WPS binary solely for immediate
++/// DOCX export. Do not use this disposable model for native binary saving.
++/// The normal read and DOCX-read paths never opt into the compatibility switch.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, Limits::default(), true, false, false, false, false, NativeTypography::Disabled)
++}
++
++/// Preserve the native DOP spacing mode on a fresh, independently identified
++/// WPS binary for immediate DOCX export. Do not use this model for binary save.
++///
++/// # Errors
++/// Returns the normal binary import errors.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_spacing(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, Limits::default(), true, true, false, false, false, NativeTypography::Disabled)
++}
++
++/// The already verified TOC and DOP routes plus explicit widow/orphan settings
++/// from a fresh, independently identified WPS original; not a native save path.
++///
++/// # Errors
++/// Returns the normal binary import errors.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_widow(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, Limits::default(), true, true, true, false, false, NativeTypography::Disabled)
++}
++
++/// Narrow, disposable DOCX test export of an independently verified native WPS source.
++///
++/// # Errors
++/// Returns the normal binary import errors.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_table_layout(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, Limits::default(), true, true, true, true, false, NativeTypography::Disabled)
++}
++
++/// The independently identified native WPS test export with one source-backed
++/// compatibility bit in addition to the already verified native export options.
++///
++/// # Errors
++/// Returns the normal binary import errors.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_split_page_break(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, Limits::default(), true, true, true, true, true, NativeTypography::Disabled)
++}
++
++/// Test-only WPS import retaining explicit native grid and width balance.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_east_asia(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, Limits::default(), true, true, true, true, true, NativeTypography::Full)
++}
++
++/// Isolated export used to verify signed native tracking without changing grids or width balancing.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_tracking(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, Limits::default(), true, true, true, true, true, NativeTypography::TrackingOnly)
++}
++
++/// Test-only native export: preserve explicit header/footer text-box insets.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_header_insets(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, Limits::default(), true, true, true, true, true, NativeTypography::TrackingAndHeaderInsets)
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum NativeTypography { Disabled, Full, TrackingOnly, TrackingAndHeaderInsets, TrackingHeaderInsetsAndPage, TrackingHeaderPageAndDxaBalance, RequireNativeWps }
++
++/// Test-only native export: preserve directly formatted PAGE results in header text boxes.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_header_page(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, Limits::default(), true, true, true, true, true, NativeTypography::TrackingHeaderInsetsAndPage)
++}
++
++/// Isolated native WPS output for corroborated absolute-width tables and DOP balancing.
++#[doc(hidden)]
++pub fn read_native_wps_for_docx_export_with_dxa_balance(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, Limits::default(), true, true, true, true, true, NativeTypography::TrackingHeaderPageAndDxaBalance)
++}
++
++/// Export-only import: require native WPS provenance, not merely a .wps filename.
++pub fn read_checked_native_wps_for_docx(bytes: &[u8]) -> Result<Document, DocbinError> {
++    read_limited_with_docx_toc(bytes, None, Limits::default(), true, true, true, true, true, NativeTypography::RequireNativeWps)
++}
++
++#[allow(clippy::too_many_arguments)]
++fn read_limited_with_docx_toc(
++    bytes: &[u8], password: Option<&str>, limits: Limits, native_wps_docx_toc: bool, native_wps_docx_spacing: bool,
++    native_wps_docx_widow: bool, native_wps_docx_table_layout: bool, native_wps_docx_split_page_break: bool, native_typography: NativeTypography,
++) -> Result<Document, DocbinError> {
+     let comp = open_container(bytes)?;
+     let mut word = stream(&comp, "WordDocument")?.ok_or_else(|| DocbinError::NotWord("no WordDocument stream".into()))?;
+     if word.len() as u64 > MAX_STREAM {
+         return Err(DocbinError::Limit(format!("WordDocument stream is {} bytes", word.len())));
+     }
++    let require_native = native_typography == NativeTypography::RequireNativeWps;
++    let native_typography = if require_native {
++        NativeTypography::TrackingHeaderPageAndDxaBalance
++    } else {
++        native_typography
++    };
+     if word6::is_word6(&word) {
++        if require_native {
++            return Err(DocbinError::NotWord("native WPS export does not support Word 6".into()));
++        }
+         return read_word6(&comp, &word, limits);
+     }
+     let enc = fib::peek_encryption(&word);
+@@ -267,6 +370,15 @@
+     // since files written by other writers sometimes carry the wrong bit.
+     let which = if let Some(e) = enc { e.which_tbl_stm } else { fib::Fib::parse(&word)?.which_tbl_stm };
+     let named = if which { "1Table" } else { "0Table" };
++    let native_origin = comp.has_stream("WpsCustomData") && comp.has_stream(named);
++    if require_native {
++        if enc.is_some() {
++            return Err(DocbinError::PasswordRequired);
++        }
++        if !native_origin {
++            return Err(DocbinError::NotWord("native WPS export requires root WpsCustomData and the FIB-selected table".into()));
++        }
++    }
+     let other = if which { "0Table" } else { "1Table" };
+     let mut table = match stream(&comp, named)? {
+         Some(t) => t,
+@@ -314,15 +426,51 @@
+     // Word opens Word 97-2003 files in compatibility mode 11 (Word 2003); the model's default
+     // 15 would apply Word 2013+ justification and line-breaking rules to them.
+     doc.settings.compat_mode = Some(11);
++    if require_native {
++        if let Some(tab) = checked_native_dop_default_tab(&table, fib.pair(fib::pair::DOP), fib.dop_version(&word), native_origin) {
++            doc.settings.default_tab = tab;
++        }
++        doc.settings.underline_trailing_spaces = checked_native_dop_trailing_underline(
++            &table, fib.pair(fib::pair::DOP), fib.dop_version(&word), native_origin,
++        );
++    }
++    // A caller-proven native import plus a root WPS stream, never a filename
++    // inference. Use only the table named by the successfully parsed FIB.
++    if native_wps_docx_spacing && native_origin {
++        doc.settings.character_spacing_control = native_dop_character_spacing(&table, fib.pair(fib::pair::DOP), fib.dop_version(&word));
++    }
++    if native_wps_docx_split_page_break && native_origin {
++        doc.settings.split_pg_break_and_para_mark =
++            native_dop_split_page_break(&table, fib.pair(fib::pair::DOP), fib.dop_version(&word));
++    }
+     if let Some(core) = metadata::read(&comp) {
+         doc.core = core;
+     }
+     doc.body.clear();
+-    doc.styles = Arc::new(fmt::stylesheet(&raw_styles, &fonts, standard_fonts));
++    let native_wps_docx_widow =
++        native_wps_docx_widow && native_origin;
++    let native_wps_docx_table_layout = native_wps_docx_table_layout && native_table_layout::source_gate(
++        true,
++        native_origin,
++        &table,
++        fib.pair(fib::pair::STSHF),
++    );
++    doc.styles = Arc::new(fmt::stylesheet_with_native_widow(&raw_styles, &fonts, standard_fonts, native_wps_docx_widow));
+     doc.numbering = Arc::new(list::parse(&table, &fib, &fonts));
+     let sheet: StyleSheet = StyleSheet::clone(&doc.styles);
+     let revs = rmark::Revisions::new(&table, &fib);
+-    let sects = sections::parse(&word, &table, &fib, &revs);
++    let native_typography_source = native_typography != NativeTypography::Disabled
++        && comp.has_stream("WpsCustomData") && comp.has_stream(named);
++    let native_layout = native_typography_source && native_typography == NativeTypography::Full;
++    let native_tracking = native_typography_source;
++    let balance_mode = native_typography_source && native_typography == NativeTypography::TrackingHeaderPageAndDxaBalance;
++    let source_balance = (native_layout || balance_mode)
++        .then(|| native_dop_balance_single_double(&table, fib.pair(fib::pair::DOP), fib.dop_version(&word)))
++        .flatten();
++    if native_layout {
++        doc.settings.balance_single_double_width = source_balance;
++    }
++    let sects = sections::parse(&word, &table, &fib, &revs, native_layout, native_typography_source);
+     let stories = sections::header_stories(&table, &fib);
+     // Subdocument layout in the CP space: main document, footnotes, headers, comments,
+     // endnotes, text boxes, header text boxes.
+@@ -357,6 +505,16 @@
+         marks: &marks,
+         drawn: &[],
+         sect_ends: &[],
++        native_wps_docx_toc: false,
++        native_wps_docx_widow,
++        native_wps_docx_table_layout,
++        native_wps_docx_preferred_dxa: false,
++        native_wps_docx_padded_dxa: false,
++        native_wps_docx_blank_cell_spacing: false,
++        native_wps_docx_tracking: native_tracking,
++        native_main_textbox_overflow: false,
++        native_header_page: false,
++        native_wps_docx_grid_adherence: native_layout,
+         chars: &chars,
+         paragraphs: &paragraphs,
+         work: &work,
+@@ -379,8 +537,30 @@
+             if doc.parts.len() >= MAX_PARTS || tb_stories.contains_key(&spid) {
+                 continue;
+             }
+-            let blocks = story_blocks(&ctx, a, b, &mut pics)?;
+-            tb_stories.insert(spid, doc.add_part(PartKind::TextBox, blocks));
++            let header_text_shape =
++                (pair == fib::pair::PLCF_HDR_TXBX_TXT && !art.main.contains_key(&spid))
++                    .then(|| art.header.get(&spid)).flatten().and_then(|node| match node {
++                        officeart::Node::Shape(shape)
++                            if shape.props.pib.is_none() && (shape.textbox || shape.spt == 202) => Some(shape),
++                        _ => None,
++                    });
++            let story_ctx = WalkCtx {
++                // Only the checked native importer and the main-story textbox PLC.
++                // Grouped textbox stories are independently linked by SPID.
++                native_main_textbox_overflow: require_native && native_origin && pair == fib::pair::PLCF_TXBX_TXT,
++                native_header_page: native_tracking && header_text_shape.is_some()
++                    && matches!(native_typography, NativeTypography::TrackingHeaderInsetsAndPage | NativeTypography::TrackingHeaderPageAndDxaBalance),
++                ..ctx
++            };
++            let blocks = story_blocks(&story_ctx, a, b, &mut pics)?;
++            let id = doc.add_part(PartKind::TextBox, blocks);
++            if native_tracking && matches!(native_typography,
++                NativeTypography::TrackingAndHeaderInsets | NativeTypography::TrackingHeaderInsetsAndPage | NativeTypography::TrackingHeaderPageAndDxaBalance)
++                && let (Some(part), Some(shape)) = (doc.parts.get_mut(&id), header_text_shape)
++            {
++                part.body.inset = shape.props.explicit_text_insets();
++            }
++            tb_stories.insert(spid, id);
+         }
+     }
+     let build = drawing::Build { bstore: &art.bstore, delay: &word, stories: &tb_stories };
+@@ -435,12 +615,18 @@
+     note_links.sort_by_key(|(cp, _, _)| *cp);
+     let mut sect_ends: Vec<u32> = sects.iter().map(|s| s.end_cp).collect();
+     sect_ends.sort_unstable();
+-    let ctx = WalkCtx { notes: &note_links, sect_ends: &sect_ends, ..ctx };
++    let ctx = WalkCtx { notes: &note_links, sect_ends: &sect_ends, native_wps_docx_toc, ..ctx };
+ 
+     // Sections: each section's properties attach to the paragraph that ends it (its story of
+     // header/footer parts included); the section reaching the end of the text is the final one.
+-    let mut paras = walk(&ctx, 0, fib.ccp.text, &mut pics);
+-    ctx.check_budgets()?;
++    let main_ctx = WalkCtx {
++        native_wps_docx_preferred_dxa: native_wps_docx_table_layout && balance_mode,
++        native_wps_docx_padded_dxa: require_native,
++        native_wps_docx_blank_cell_spacing: require_native,
++        ..ctx
++    };
++    let mut paras = walk(&main_ctx, 0, fib.ccp.text, &mut pics);
++    main_ctx.check_budgets()?;
+     // The first paragraph ending at each CP, found once rather than by a scan per section.
+     let mut ending: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+     for (i, p) in paras.iter().enumerate() {
+@@ -470,7 +656,19 @@
+ 
+     doc.media.extend(pics.media);
+     doc.revisions = revs.take();
+-    doc.body = table::assemble(paras);
++    let (body, applied_dxa) = table::assemble_with_dxa_report(
++        paras, source_balance == Some(true), require_native.then_some(doc.styles.as_ref()),
++    );
++    doc.body = body;
++    if require_native {
++        // Preserve the checked native setting independently of whether this
++        // document happened to take the #75 preferred-width layout path.
++        doc.settings.balance_single_double_width = checked_native_dop_width_balance(
++            &table, fib.pair(fib::pair::DOP), fib.dop_version(&word), native_origin,
++        );
++    } else if applied_dxa && source_balance == Some(true) {
++        doc.settings.balance_single_double_width = source_balance;
++    }
+     doc.ensure_nonempty();
+     work.log();
+     Ok(doc)
+@@ -512,6 +710,16 @@
+         marks: &[],
+         drawn: &[],
+         sect_ends: &[],
++        native_wps_docx_toc: false,
++        native_wps_docx_widow: false,
++        native_wps_docx_table_layout: false,
++        native_wps_docx_preferred_dxa: false,
++        native_wps_docx_padded_dxa: false,
++        native_wps_docx_blank_cell_spacing: false,
++        native_wps_docx_tracking: false,
++        native_main_textbox_overflow: false,
++        native_header_page: false,
++        native_wps_docx_grid_adherence: false,
+         chars: &chars,
+         paragraphs: &paragraphs,
+         work: &work,
+@@ -602,6 +810,24 @@
+     /// Where sections end (main-document CPs, sorted): the section mark (0x0C) just before
+     /// each ends the section's last paragraph, it isn't a page break inside it.
+     sect_ends: &'a [u32],
++    /// Only a fresh, independently identified native WPS body intended for DOCX export.
++    native_wps_docx_toc: bool,
++    /// Independently classified fresh WPS binary only, not a global DOC default.
++    native_wps_docx_widow: bool,
++    /// Fresh native-WPS proof and unmodified root table style, only for DOCX.
++    native_wps_docx_table_layout: bool,
++    native_wps_docx_preferred_dxa: bool,
++    /// Checked main story only; no layout effect for generic DOC exports.
++    native_wps_docx_padded_dxa: bool,
++    /// Checked native WPS export, main story only, not ordinary DOC or header guards.
++    native_wps_docx_blank_cell_spacing: bool,
++    /// Only direct native WPS CHPX/PRM tracking in the independent export profile.
++    native_wps_docx_tracking: bool,
++    /// Checked native main-story textbox direct PAPX; never a generic DOC default.
++    native_main_textbox_overflow: bool,
++    native_header_page: bool,
++    /// Keep vertical-grid adherence independent of signed character spacing.
++    native_wps_docx_grid_adherence: bool,
+     /// Characters still allowed across every story walk of this document. Story ranges (headers,
+     /// footnotes, text boxes) are hostile and can each span a whole subdocument, so thousands of
+     /// them could otherwise materialise the same text thousands of times; this bounds the total.
+@@ -645,7 +871,13 @@
+ 
+     /// Spends one character; false (and the overrun noted) when none are left.
+     fn spend(&self) -> bool {
+-        match self.left.get().checked_sub(1) {
++        self.spend_many(1)
++    }
++
++    // A verified TOC fast path visits its ASCII instruction CPs in the
++    // validation pass, then skips them in the walk. Charge those CPs too.
++    fn spend_many(&self, count: u64) -> bool {
++        match self.left.get().checked_sub(count) {
+             Some(left) => {
+                 self.left.set(left);
+                 true
+@@ -745,6 +977,316 @@
+     }
+ }
+ 
++// The existing scalar field reader deliberately keeps its old behavior everywhere
++// except a complete, bounded TOC with known inline child fields.
++struct TocPlan {
++    end: u32,
++    fields: std::vec::IntoIter<TocField>,
++}
++
++struct TocField {
++    start: u32,
++    result: u32,
++    end: u32,
++    kind: TocKind,
++}
++
++enum TocKind {
++    Root(String),
++    Link(String, String),
++    Page(String),
++}
++
++fn toc_prefix(ctx: &WalkCtx<'_>, start: u32, cp_end: u32) -> Option<u32> {
++    // Inspect only a short ASCII prefix before invoking the full validator.
++    let mut peek = start.checked_add(1)?;
++    let mut keyword = String::new();
++    for _ in 0..12 {
++        if peek >= cp_end { return None; }
++        let (ch, n) = ctx.pieces.char_at(ctx.word, peek).ok()?;
++        peek = peek.checked_add(n)?;
++        if ch == ' ' && keyword.is_empty() {
++            continue;
++        }
++        if ch == '\u{14}' && keyword.eq_ignore_ascii_case("TOC") { return Some(peek); }
++        if ch == ' ' { break; }
++        if !ch.is_ascii_alphabetic() || keyword.len() == 3 { return None; }
++        keyword.push(ch);
++    }
++    if !keyword.eq_ignore_ascii_case("TOC") { return None; }
++    for _ in 0..244 {
++        if peek >= cp_end { return None; }
++        let (ch, units) = ctx.pieces.char_at(ctx.word, peek).ok()?;
++        peek = peek.checked_add(units)?;
++        if ch == '\u{14}' { return Some(peek); }
++        if !ch.is_ascii() || ch.is_ascii_control() { return None; }
++    }
++    None
++}
++
++
++fn is_section_mark(ctx: &WalkCtx<'_>, cp: u32, ch: char) -> bool {
++    ch == '\u{C}' && ctx.sect_ends.binary_search(&cp.saturating_add(1)).is_ok()
++}
++
++fn overlay_paragraph<'a>(papx: &'a [u8], prm: PrmRef<'_>, work: &Work) -> std::borrow::Cow<'a, [u8]> {
++    // Apply the piece holding the mark's paragraph/table modifiers after PAPX.
++    let extra = prm_paragraph_sprms(prm, work);
++    if extra.is_empty() {
++        std::borrow::Cow::Borrowed(papx)
++    } else {
++        // Re-frame Prls so trailing PAPX padding cannot absorb the first Prm.
++        let mut joined: Vec<_> = sprm::iter(papx)
++            .flat_map(|p| p.op.to_le_bytes().into_iter().chain(p.operand.iter().copied()))
++            .collect();
++        joined.extend_from_slice(&extra);
++        std::borrow::Cow::Owned(joined)
++    }
++}
++
++fn is_plain_toc_mark(ctx: &WalkCtx<'_>, cp: u32, ch: char, probe: &Work) -> Option<()> {
++    if ch == '\u{7}' { return None; }
++    let fc = ctx.pieces.fc_of_cp(cp)?;
++    let (_, papx) = ctx.papx_bins.papx(ctx.word, fc);
++    plain_toc_paragraph(papx, ctx.pieces.piece_prm(cp), ctx.work, probe)
++}
++
++fn plain_toc_paragraph(papx: &[u8], prm: PrmRef<'_>, import: &Work, probe: &Work) -> Option<()> {
++    // External PAPX can carry table membership. Speculative TOC ownership
++    // declines it rather than expanding it twice or touching the Data stream.
++    if papx.starts_with(&[0x46, 0x66]) { return None; }
++    if let PrmRef::Grpprl { grpprl: Some(g), .. } = prm
++        && import.left.get().min(probe.left.get()) < g.len() as u64
++    {
++        return None; // No reliable effective PAPX with an exhausted budget.
++    }
++    // The TOC scan has its own bounded Prm budget. Do not spend the
++    // importer's charge for a hypothetical paragraph, especially on rejection.
++    let effective = overlay_paragraph(papx, prm, probe);
++    // Decline if either has table membership; a budget exhaustion could later
++    // omit an overlay that cleared raw membership. Speculation must not
++    // register format revisions.
++    if table::decode_with_revs(&effective, None).is_table()
++        || table::decode_with_revs(papx, None).is_table()
++    {
++        return None;
++    }
++    Some(())
++}
++
++fn toc_closing_mark(ctx: &WalkCtx<'_>, mut cp: u32, limit: u32, probe: &Work) -> Option<u32> {
++    while cp < limit {
++        if !ctx.work.charge(1, Cost::Formatting) { return None; }
++        let (ch, units) = ctx.pieces.char_at(ctx.word, cp).ok()?;
++        if matches!(ch, '\r' | '\u{7}') || is_section_mark(ctx, cp, ch) {
++            is_plain_toc_mark(ctx, cp, ch, probe)?;
++            return Some(cp);
++        }
++        cp = cp.checked_add(units)?;
++    }
++    None
++}
++
++// Recover cached text only if the full remaining story was inspected and the
++// sole open frame is the recognized root. Closed or indeterminate cases
++// retain legacy scalar behavior.
++fn toc_definitely_unterminated(ctx: &WalkCtx<'_>, mut cp: u32, cp_end: u32) -> bool {
++    if cp_end.saturating_sub(cp) > 32768 { return false; }
++    let mut nested = Vec::<bool>::new();
++    while cp < cp_end {
++        if !ctx.work.charge(1, Cost::Formatting) { return false; }
++        let Ok((ch, units)) = ctx.pieces.char_at(ctx.word, cp) else { return false };
++        match ch {
++            '\u{13}' if nested.len() < 16 => nested.push(false),
++            '\u{13}' => return false,
++            '\u{14}' if nested.last() == Some(&false) => *nested.last_mut().unwrap() = true,
++            '\u{14}' => return false,
++            '\u{15}' if nested.pop().is_none() => return false,
++            '\u{15}' => {}
++            _ => {}
++        }
++        let Some(next) = cp.checked_add(units) else { return false };
++        cp = next;
++    }
++    cp == cp_end && nested.is_empty()
++}
++
++// A local link and a bare, unquoted TOC switch must agree with the
++// actual CP nesting. This does not reinterpret general field instructions.
++fn toc_docx_words(src: &str) -> Option<Vec<(&str, bool)>> {
++    if !src.is_ascii() || src.len() > 256 { return None; }
++    let b = src.as_bytes();
++    let mut i = 0;
++    let mut result = Vec::new();
++    while i < b.len() {
++        if b[i].is_ascii_whitespace() { i += 1; continue; }
++        if b[i] == b'"' {
++            i += 1;
++            let start = i;
++            while i < b.len() && b[i] != b'"' {
++                if b[i] == b'\\' && b.get(i + 1) == Some(&b'"') { i += 2; }
++                else { i += 1; }
++            }
++            if i == b.len() { return None; }
++            result.push((&src[start..i], true));
++            i += 1;
++            if i < b.len() && !b[i].is_ascii_whitespace() { return None; }
++        } else {
++            let start = i;
++            while i < b.len() && !b[i].is_ascii_whitespace() {
++                if b[i] == b'"' { return None; }
++                i += 1;
++            }
++            result.push((&src[start..i], false));
++        }
++    }
++    Some(result)
++}
++
++fn toc_docx_inherits_h(root: &str, parent: &str, local: &str, child: &str) -> bool {
++    let Some(root) = toc_docx_words(root) else { return false };
++    let Some(parent) = toc_docx_words(parent) else { return false };
++    let Some(child) = toc_docx_words(child) else { return false };
++    let has_h = |xs: &[(&str, bool)]| xs.iter().any(|(s, q)| !q && s.eq_ignore_ascii_case(r"\h"));
++    let Some(anchor) = local.strip_prefix('#') else { return false };
++    // Restrict transfer to an unambiguous document-local HYPERLINK \l;
++    // reject URL fragments, conflicting local switches and additional args.
++    matches!(parent.as_slice(), [(h, false), (l, false), (a, _)]
++        if h.eq_ignore_ascii_case("HYPERLINK") && l.eq_ignore_ascii_case(r"\l") && *a == anchor)
++        && root.first().is_some_and(|(s, q)| !q && s.eq_ignore_ascii_case("TOC"))
++        && has_h(&root[1..])
++        && child.len() >= 2 && !child[0].1 && child[0].0.eq_ignore_ascii_case("PAGEREF")
++        && child[1].0 == anchor && !has_h(&child[2..])
++}
++
++fn toc_decimal_result(ctx: &WalkCtx<'_>, mut cp: u32, end: u32) -> bool {
++    let len = end.saturating_sub(cp);
++    if !(1..=10).contains(&len) { return false; }
++    let mut digits = 0u32;
++    while cp < end {
++        if !ctx.work.charge(1, Cost::Formatting) { return false; }
++        let Ok((c, n)) = ctx.pieces.char_at(ctx.word, cp) else { return false };
++        let Some(d) = c.to_digit(10) else { return false };
++        let Some(next) = digits.checked_mul(10).and_then(|v| v.checked_add(d)) else { return false };
++        digits = next;
++        cp += n;
++    }
++    cp == end && digits > 0
++}
++
++#[cfg(test)]
++#[test]
++fn only_explicit_native_toc_link_intent_is_transferred() {
++    let linked = r#"HYPERLINK \l "_Toc42""#;
++    let root = r#"TOC \o "1-2" \H \u"#;
++    assert!(toc_docx_inherits_h(root, linked, "#_Toc42", r#"pageref "_Toc42""#));
++    assert!(toc_docx_inherits_h(root, r"HYPERLINK \l _Toc42", "#_Toc42", "PAGEREF _Toc42"));
++    assert!(!toc_docx_inherits_h(r#"TOC \t "fake \h""#, linked, "#_Toc42", "PAGEREF _Toc42"));
++    assert!(!toc_docx_inherits_h(root, linked, "#_Toc42", r"PAGEREF _Toc42 \h"));
++    assert!(!toc_docx_inherits_h(root, linked, "#_Toc42", "PAGEREF _Toc43"));
++    assert!(!toc_docx_inherits_h(root, r##"HYPERLINK "#" \l "_Toc42""##, "#_Toc42", "PAGEREF _Toc42"));
++    assert!(!toc_docx_inherits_h(root, r"HYPERLINK \l _Toc1 \l _Toc42", "#_Toc42", "PAGEREF _Toc42"));
++    assert!(!toc_docx_inherits_h(root, r#"HYPERLINK "https://example.org" \l "_Toc42""#,
++        "#_Toc42", "PAGEREF _Toc42"));
++}
++
++fn toc_plan(ctx: &WalkCtx<'_>, story_start: u32, start: u32, cp_end: u32) -> Option<TocPlan> {
++    let limit = cp_end.min(start.saturating_add(32768));
++    let probe = Work::new(u64::from(limit - start));
++    let mut cp = start;
++    let mut fields: Vec<TocField> = Vec::new();
++    let mut open = Vec::<usize>::new();
++    let mut paras = 0;
++    while cp < limit {
++        if !ctx.work.charge(1, Cost::Formatting) { return None; }
++        let (ch, units) = ctx.pieces.char_at(ctx.word, cp).ok()?;
++        match ch {
++            '\u{13}' => {
++                if fields.len() >= 1024 || open.len() >= 3 { return None; }
++                let level = open.len();
++                let mut instr = String::new();
++                let mut p = cp.checked_add(1)?;
++                loop {
++                    if p >= limit || instr.len() >= 256 || !ctx.work.charge(1, Cost::Formatting) {
++                        return None;
++                    }
++                    let (ch, n) = ctx.pieces.char_at(ctx.word, p).ok()?;
++                    p = p.checked_add(n)?;
++                    if ch == '\u{14}' { break; }
++                    if !ch.is_ascii() || ch.is_ascii_control() { return None; }
++                    instr.push(ch);
++                }
++                // Instructions cannot contain bookmarks whose position the fast path would move.
++                let at = ctx.marks.partition_point(|(mark, _)| *mark <= cp);
++                if ctx.marks.get(at).is_some_and(|(mark, _)| *mark < p) { return None; }
++                let instr = instr.trim().to_owned();
++                let mut tokens = instr.split_ascii_whitespace();
++                let name = tokens.next()?;
++                // The WPS structured local-link proof was main-story only.
++                // Upstream now keeps subdocument bookmarks too; do not let
++                // a header/note bookmark attest an unrelated main TOC link.
++                let main_marks = ctx.marks.partition_point(|(mark, _)| *mark < cp_end);
++                let valid_anchor = |s: &str| {
++                    story_start == 0 && s.len() <= 64 && s.starts_with('_')
++                        && s.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
++                        && ctx.work.charge(main_marks as u64, Cost::Formatting)
++                        && ctx.marks[..main_marks].iter().any(|(_, m)| matches!(m, notes::Mark::Start(t) if t == s))
++                };
++                let kind = match level {
++                    0 if fields.is_empty() && name.eq_ignore_ascii_case("TOC") => TocKind::Root(instr),
++                    1 if name.eq_ignore_ascii_case("HYPERLINK") => {
++                        let link = hyperlink_target(&instr)?;
++                        if !valid_anchor(link.strip_prefix('#')?) { return None; }
++                        TocKind::Link(link, instr)
++                    }
++                    2 if name.eq_ignore_ascii_case("PAGEREF") => {
++                        let target = tokens.next()?.trim_matches('"');
++                        if !valid_anchor(target) { return None; }
++                        TocKind::Page(instr)
++                    }
++                    _ => return None,
++                };
++                open.push(fields.len());
++                fields.push(TocField {start: cp, result: p, end: 0, kind});
++                cp = p;
++                continue;
++            }
++            '\u{15}' => {
++                let idx = open.pop()?;
++                fields[idx].end = cp;
++                // open is precisely [outer TOC, nearest HYPERLINK] here.
++                // Collecting from the native CP walk preserves field order and
++                // does not conflate equal text or a preceding split title link.
++                if ctx.native_wps_docx_toc && let [outer, parent] = open.as_slice()
++                    && let (TocKind::Root(root), TocKind::Link(local, native_parent), TocKind::Page(page)) =
++                        (&fields[*outer].kind, &fields[*parent].kind, &fields[idx].kind)
++                    && toc_docx_inherits_h(root, native_parent, local, page)
++                    && toc_decimal_result(ctx, fields[idx].result, cp)
++                    && let TocKind::Page(page) = &mut fields[idx].kind
++                {
++                    page.push_str(r" \h");
++                }
++                if open.is_empty() {
++                    let closing = toc_closing_mark(ctx, cp.checked_add(units)?, limit, &probe)?;
++                    if ctx.chars.left.get() < u64::from(closing-start) || ctx.paragraphs.left.get() <= paras {
++                        return None;
++                    }
++                    return Some(TocPlan {end: cp, fields: fields.into_iter()});
++                }
++            }
++            '\r' if open.len() == 1 => {
++                // Avoid extending a range field across separate table cell block lists.
++                is_plain_toc_mark(ctx, cp, ch, &probe)?;
++                paras+=1;
++            }
++            '\r' | '\u{7}' | '\u{C}' | '\u{14}' => return None,
++            _ => {}
++        }
++        cp = cp.checked_add(units)?;
++    }
++    None
++}
++
+ /// One story walk's bookmark boundaries: only those in its own range, since the CPs are in the
+ /// whole document's CP space and those before the range belong to earlier stories.
+ struct MarkWalk<'a> {
+@@ -763,6 +1305,10 @@
+         MarkWalk { marks: marks[first..].iter().peekable(), open: std::collections::BTreeMap::new(), work }
+     }
+ 
++    fn next_before(&mut self, cp: u32) -> bool {
++        self.marks.peek().is_some_and(|&&(mark, _)| mark < cp)
++    }
++
+     /// Emit the boundaries up to `cp` as inline objects. `<=` so a boundary inside a skipped
+     /// stretch is still emitted (late) rather than blocking every later one.
+     ///
+@@ -838,6 +1384,10 @@
+     // the end character, then emitted as one object (hyperlinks keep their result text).
+     let mut field: Option<FieldBuild> = None;
+     let mut fmt = FmtState::default();
++    let mut plan = None::<(u32, std::iter::Peekable<std::vec::IntoIter<TocField>>)>;
++    let mut frames = Vec::<(u32, TocKind)>::new();
++    let mut link = None::<String>;
++    let mut hidden_toc_instruction_end = cp_start;
+     while cp < cp_end {
+         marks.emit_through(cp, &mut pb);
+         let (c, units) = match ctx.pieces.char_at(ctx.word, cp) {
+@@ -852,8 +1402,60 @@
+         if !ctx.chars.spend() {
+             break;
+         }
++        if cp < hidden_toc_instruction_end {
++            cp += units;
++            continue; // The normal mark walk still visits each skipped CP.
++        }
++        if c == '\u{13}' && field.is_none() && plan.is_none()
++            && let Some(sep_after) = toc_prefix(ctx, cp, cp_end)
++        {
++            plan = toc_plan(ctx, cp_start, cp, cp_end).map(|p| (p.end, p.fields.peekable()));
++            if plan.is_none() && toc_definitely_unterminated(ctx, sep_after, cp_end) {
++                // An unclosed outer TOC must not swallow its cached result or
++                // remaining story; complete unsupported fields stay legacy.
++                // A validated short ASCII instruction may contain native
++                // bookmark CPs. Consume it silently through the regular walk
++                // instead of skipping those boundaries, including at story EOF.
++                if marks.next_before(sep_after) {
++                    hidden_toc_instruction_end = sep_after;
++                    cp += units;
++                } else {
++                    if !ctx.chars.spend_many(u64::from(sep_after - cp - 1)) { break; }
++                    cp = sep_after;
++                }
++                continue;
++            }
++        }
++        if let Some((end, fields)) = &mut plan {
++            if fields.peek().is_some_and(|f| f.start == cp) {
++                let f = fields.next().expect("matched planned TOC field");
++                match &f.kind {
++                    TocKind::Root(instr) | TocKind::Page(instr) => {
++                        pb.push('\u{FFFC}', anchor_props(ctx, cp));
++                        pb.objects.push(InlineObject::FieldStart { instr: instr.clone(), locked:false, dirty:false });
++                    }
++                    TocKind::Link(target, _) => link = Some(target.clone()),
++                }
++                frames.push((f.end, f.kind));
++                if !ctx.chars.spend_many(u64::from(f.result - cp - 1)) { break; }
++                cp=f.result;
++                continue;
++            }
++            if frames.last().is_some_and(|(end, _)| *end == cp) {
++                match frames.pop().expect("matched planned TOC end").1 {
++                    TocKind::Root(_) | TocKind::Page(_) => {
++                        pb.push('\u{FFFC}', anchor_props(ctx, cp));
++                        pb.objects.push(InlineObject::FieldEnd);
++                    }
++                    TocKind::Link(_, _) => link = None,
++                }
++                if cp == *end { plan = None; }
++                cp=cp.saturating_add(1);
++                continue;
++            }
++        }
+         // A section mark (0x0C) at a section's end is that section's last paragraph mark.
+-        let section_mark = c == '\u{C}' && ctx.sect_ends.binary_search(&cp.saturating_add(1)).is_ok();
++        let section_mark = is_section_mark(ctx, cp, c);
+         match c {
+             '\r' | '\u{7}' | '\u{C}' if c != '\u{C}' || section_mark => {
+                 if !ctx.paragraphs.spend() {
+@@ -861,34 +1463,70 @@
+                 }
+                 // Paragraph mark: its PAPX covers the FC range of the paragraph it ends, so
+                 // querying at the mark's own FC finds that paragraph's properties.
+-                let fc_mark = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
+-                let (istd, papx) = ctx.papx_bins.papx(ctx.word, fc_mark);
+-                // The Prm of the piece holding the mark adds its paragraph sprms after the PAPX's
+-                // ([MS-DOC] §2.4.6.1, step 5), as Word 6/95's fast saves record a paragraph change.
+-                let extra = prm_paragraph_sprms(ctx.pieces.piece_prm(cp), ctx.work);
+-                let combined;
+-                let papx: &[u8] = if extra.is_empty() {
+-                    papx
+-                } else {
+-                    // Re-framed from its Prls, so that a pad byte at its end can't swallow the
+-                    // first appended opcode.
+-                    let mut v: Vec<u8> = sprm::iter(papx).flat_map(|p| p.op.to_le_bytes().into_iter().chain(p.operand.iter().copied())).collect();
+-                    v.extend_from_slice(&extra);
+-                    combined = v;
+-                    &combined
+-                };
++                let fc_mark = ctx.pieces.fc_of_cp(cp);
++                let (istd, raw_papx) = ctx.papx_bins.papx(ctx.word, fc_mark.unwrap_or(0));
++                let papx = paragraph_papx_with_budget(raw_papx, ctx.data, ctx.work);
++                let papx = overlay_paragraph(papx, ctx.pieces.piece_prm(cp), ctx.work);
++                let papx = papx.as_ref();
+                 if let Some(st) = ctx.raw_styles.get(istd as usize).filter(|s| !s.name.is_empty()) {
+                     pb.props.style = Some(fmt::style_id(&st.name));
+                 }
+                 let mut row = table::decode_with_revs(papx, Some(ctx.revs));
++                if ctx.native_wps_docx_table_layout && row.ttp && matches!(ctx.pieces.piece_prm(cp), PrmRef::None) {
++                    row.native_layout_unset = native_table_layout::row_unset(papx);
++                    if ctx.native_wps_docx_preferred_dxa {
++                        let checked_main = ctx.native_wps_docx_padded_dxa && fc_mark.is_some();
++                        row.native_preferred_dxa = native_table_layout::preferred_dxa_span(papx, checked_main);
++                        if checked_main && row.native_preferred_dxa.is_none() && row.in_table
++                            && row.depth == 1 && c == '\u{7}'
++                            && !raw_papx.starts_with(&[0x46, 0x66])
++                        {
++                            row.native_autofit_dxa = native_table_layout::autofit_dxa_width(papx);
++                        }
++                    }
++                }
++                if ctx.native_wps_docx_preferred_dxa && ctx.native_wps_docx_padded_dxa
++                    && row.is_table() && !row.ttp
++                {
++                    let vetoes = if fc_mark.is_none()
++                        || !matches!(ctx.pieces.piece_prm(cp), PrmRef::None)
++                        || !ctx.work.charge(papx.len() as u64, Cost::Formatting)
++                    {
++                        (true, true)
++                    } else {
++                        native_table_layout::nonrow_dxa_vetoes(papx)
++                    };
++                    row.native_padded_dxa_blocked = vetoes.0;
++                    row.native_declared_dxa_blocked = vetoes.1;
++                }
+                 row.cell_mark = c == '\u{7}';
++                if ctx.native_wps_docx_blank_cell_spacing && fc_mark.is_some()
++                    && row.cell_mark && row.in_table && !row.ttp && row.depth <= 1
++                    && pb.text.is_empty() && pb.objects.is_empty()
++                    && matches!(ctx.pieces.piece_prm(cp), PrmRef::None)
++                    && ctx.work.charge(papx.len() as u64, Cost::Formatting)
++                {
++                    row.native_empty_cell_exact_line = checked_native_empty_cell_exact_line(papx);
++                }
+                 // Only table marks keep their table context; a plain paragraph would carry
+                 // a `RowInfo` (about 300 bytes) it never uses.
+                 let row = row.is_table().then(|| Box::new(row));
+-                apply_para_sprms(&mut pb.props, papx, ctx.revs);
++                apply_para_sprms(&mut pb.props, papx, ctx.revs, ctx.native_wps_docx_grid_adherence);
++                if ctx.native_main_textbox_overflow && c == '\r' && row.is_none() && fc_mark.is_some()
++                    && matches!(ctx.pieces.piece_prm(cp), PrmRef::None)
++                    && ctx.work.charge(papx.len() as u64, Cost::Formatting)
++                    && let Some(value) = native_direct_textbox_overflow(papx)
++                {
++                    pb.props.overflow_punct = Some(value);
++                }
++                if ctx.native_wps_docx_widow {
++                    // Do not inject the current setting into old tracked-property snapshots.
++                    let direct = fmt::native_widow_control(papx, None);
++                    pb.props.widow_control = native_widow_piece_override(direct, ctx.pieces.piece_prm(cp));
++                }
+                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
+                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
+-                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
++                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs, ctx.native_wps_docx_tracking);
+                 let done = std::mem::take(&mut pb);
+                 out.push(ParaOut {
+                     para: Paragraph {
+@@ -930,7 +1568,7 @@
+                         f.depth -= 1;
+                         field = Some(f);
+                     } else {
+-                        finish_field(&mut pb, f, ctx.work);
++                        finish_field(&mut pb, f, ctx.work, ctx.native_header_page);
+                     }
+                 }
+                 cp = cp.saturating_add(1);
+@@ -946,7 +1584,7 @@
+                         // Every anchor of a picture gets its own copy of the alt text; the
+                         // copies are charged to the work budget (#3709).
+                         let alt = if ctx.work.charge(p.alt.len() as u64, Cost::AltText) { p.alt.clone() } else { String::new() };
+-                        let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
++                        let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs, ctx.native_wps_docx_tracking);
+                         pb.push('\u{FFFC}', props);
+                         pb.objects.push(InlineObject::Image {
+                             media: p.key.clone(),
+@@ -983,16 +1621,16 @@
+                     pb.objects.push(InlineObject::NoteRef { kind: *kind, id: *id, custom: String::new() });
+                 }
+             }
+-            '\t' => push_formatted(&mut pb, cp, '\t', ctx, field.as_mut(), &mut fmt),
+-            '\u{B}' => push_formatted(&mut pb, cp, '\n', ctx, field.as_mut(), &mut fmt),
+-            '\u{C}' => push_formatted(&mut pb, cp, '\u{C}', ctx, field.as_mut(), &mut fmt),
+-            '\u{E}' => push_formatted(&mut pb, cp, '\u{E}', ctx, field.as_mut(), &mut fmt),
+-            '\u{1E}' => push_formatted(&mut pb, cp, '\u{2011}', ctx, field.as_mut(), &mut fmt),
+-            '\u{1F}' => push_formatted(&mut pb, cp, '\u{AD}', ctx, field.as_mut(), &mut fmt),
++            '\t' => push_formatted(&mut pb, cp, '\t', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{B}' => push_formatted(&mut pb, cp, '\n', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{C}' => push_formatted(&mut pb, cp, '\u{C}', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{E}' => push_formatted(&mut pb, cp, '\u{E}', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{1E}' => push_formatted(&mut pb, cp, '\u{2011}', ctx, field.as_mut(), link.as_deref(), &mut fmt),
++            '\u{1F}' => push_formatted(&mut pb, cp, '\u{AD}', ctx, field.as_mut(), link.as_deref(), &mut fmt),
+             // Object anchors, comment references and other special characters are dropped
+             // (or handled by later passes).
+             c if (c as u32) < 0x20 => {}
+-            c => push_formatted(&mut pb, cp, c, ctx, field.as_mut(), &mut fmt),
++            c => push_formatted(&mut pb, cp, c, ctx, field.as_mut(), link.as_deref(), &mut fmt),
+         }
+         cp = cp.saturating_add(units);
+     }
+@@ -1024,6 +1662,7 @@
+ #[derive(Default)]
+ struct FieldResult {
+     text: String,
++    direct_numeric_format: bool,
+     /// (byte length in `text`, formatting) in order; adjacent runs differ.
+     runs: Vec<(usize, CharProps)>,
+ }
+@@ -1065,7 +1704,7 @@
+ /// The target is copied once per run of equally formatted result text, not per character,
+ /// and each copy is charged to `work` ([`MAX_WORK`]); once that is spent the rest of the
+ /// result is kept as plain text (#3708).
+-fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
++fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work, native_header_page: bool) {
+     let instr = f.instr.trim().to_string();
+     let result = f.sep.unwrap_or_default();
+     if let Some(target) = hyperlink_target(&instr) {
+@@ -1088,10 +1727,89 @@
+         }
+         return;
+     }
+-    pb.push('\u{FFFC}', f.anchor);
++    let mut anchor = f.anchor;
++    if native_header_page && let Some(props) = formatted_page_result(&instr, &result) {
++        anchor.font.clone_from(&props.font);
++        anchor.font_ea.clone_from(&props.font_ea);
++        anchor.size = props.size;
++    }
++    pb.push('\u{FFFC}', anchor);
+     pb.objects.push(InlineObject::Field { instr, result: result.text, locked: false, dirty: false, code: false, form: String::new() });
+ }
+ 
++// Do not copy revisions, styles, mixed formatting, or substitute the cached PAGE value.
++fn formatted_page_result<'a>(instr: &str, result: &'a FieldResult) -> Option<&'a CharProps> {
++    let mut words = instr.split_ascii_whitespace();
++    if !words.next()?.eq_ignore_ascii_case("PAGE") {
++        return None;
++    }
++    if let Some(switch) = words.next()
++        && (switch != r"\*" || !words.next()?.eq_ignore_ascii_case("MERGEFORMAT") || words.next().is_some())
++    {
++        return None;
++    }
++    let [(len, props)] = result.runs.as_slice() else { return None };
++    (result.direct_numeric_format && *len == result.text.len()).then_some(props)
++}
++
++// Only explicitly stored, uniform script font and size on the cache digits. Refuse
++// any disagreement with the effective run (including a character PRM override).
++fn explicit_page_run(grpprl: &[u8], props: &CharProps, fonts: &[String]) -> bool {
++    let mut ids = [None; 4];
++    let mut sizes = [None; 2];
++    for prl in sprm::iter(grpprl) {
++        let slot = match prl.op {
++            0x4A4F => &mut ids[0], 0x4A50 => &mut ids[1], 0x4A51 => &mut ids[2],
++            0x4A5E => &mut ids[3], 0x4A43 => &mut sizes[0], 0x4A61 => &mut sizes[1],
++            _ => continue,
++        };
++        let Ok(bytes) = <[u8; 2]>::try_from(prl.operand) else { return false };
++        if slot.replace(u16::from_le_bytes(bytes)).is_some() { return false }
++    }
++    let [Some(font), Some(ea), Some(hansi), Some(cs)] = ids else { return false };
++    let [Some(size), Some(bidi_size)] = sizes else { return false };
++    if font != ea || font != hansi || font != cs || size != bidi_size || !(2..=3276).contains(&size) {
++        return false;
++    }
++    let Some(name) = fonts.get(font as usize).filter(|n| !n.is_empty()) else { return false };
++    props.font.as_ref() == Some(name) && props.font_ea.as_ref() == Some(name)
++        && props.size == Some(f32::from(size) / 2.0)
++}
++
++#[cfg(test)]
++#[test]
++fn native_header_page_preserves_only_explicit_uniform_numeric_format() {
++    let grpprl = [
++        0x43, 0x4a, 28, 0, 0x4f, 0x4a, 1, 0, 0x50, 0x4a, 1, 0,
++        0x51, 0x4a, 1, 0, 0x5e, 0x4a, 1, 0, 0x61, 0x4a, 28, 0,
++    ];
++    let font = String::from("宋体");
++    let fonts = [String::from("other"), font.clone()];
++    let props = CharProps {
++        font: Some(font.clone()),
++        font_ea: Some(font),
++        size: Some(14.0),
++        ..Default::default()
++    };
++    assert!(explicit_page_run(&grpprl, &props, &fonts));
++    assert!(!explicit_page_run(&grpprl[4..], &props, &fonts));
++    assert!(!explicit_page_run(&grpprl, &CharProps { size: Some(12.0), ..props.clone() }, &fonts));
++    let mut mixed = grpprl;
++    mixed[14] = 0;
++    assert!(!explicit_page_run(&mixed, &props, &fonts));
++    let mut result = FieldResult {
++        text: "12".into(), direct_numeric_format: true, runs: vec![(2, props.clone())],
++    };
++    assert_eq!(formatted_page_result(r"PAGE \* MERGEFORMAT", &result), Some(&props));
++    assert!(formatted_page_result("NUMPAGES", &result).is_none());
++    assert!(formatted_page_result(r"PAGE \# 000", &result).is_none());
++    result.direct_numeric_format = false;
++    assert!(formatted_page_result("PAGE", &result).is_none());
++    result.direct_numeric_format = true;
++    result.runs.push((1, CharProps { size: Some(12.0), ..props }));
++    assert!(formatted_page_result("PAGE", &result).is_none());
++}
++
+ /// `sprmCPicLocation` from a CHPX grpprl: the fc of the picture in the Data stream.
+ fn pic_location(chpx: &[u8]) -> Option<u32> {
+     for prl in sprm::iter(chpx) {
+@@ -1134,7 +1852,7 @@
+ /// plus the piece's Prm, over the paragraph style's base character props. Inside a field,
+ /// the character is recorded into the instruction or the cached result instead of (or as
+ /// well as) the visible text.
+-fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, field: Option<&mut FieldBuild>, st: &mut FmtState<'a>) {
++fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, field: Option<&mut FieldBuild>, link: Option<&str>, st: &mut FmtState<'a>) {
+     // The piece and the CHPX run of the previous character usually cover this one too.
+     let span = match st.span.filter(|s| s.contains(cp)) {
+         Some(s) => Some(s),
+@@ -1166,7 +1884,7 @@
+             }
+         };
+         let piece_prm = ctx.pieces.piece_prm(cp);
+-        let props = char_props_with_revs(grpprl, piece_prm, ctx.fonts, base, ctx.work, ctx.revs);
++        let props = char_props_with_revs(grpprl, piece_prm, ctx.fonts, base, ctx.work, ctx.revs, ctx.native_wps_docx_tracking);
+         st.memo = Some(FmtMemo { chpx: grpprl, prm, style: style.map(str::to_owned), props });
+         st.generation += 1;
+     }
+@@ -1174,11 +1892,16 @@
+     // A symbol character (Insert › Symbol) is stored as the placeholder U+0028 with
+     // sprmCSymbol carrying the font and the character code ([MS-DOC] §2.6.1).
+     let symbol = if c == '(' { symbol_operand(grpprl) } else { None };
+-    if field.is_none() && symbol.is_none() {
++    if field.is_none() && link.is_none() && symbol.is_none() {
+         pb.push_shared(c, &m.props, st.generation);
+         return;
+     }
+     let mut props = m.props.clone();
++    if let Some(link) = link
++        && ctx.work.charge(link.len() as u64, Cost::LinkTarget)
++    {
++        props.link = Some(link.to_owned());
++    }
+     let mut c = c;
+     if let Some((ftc, xchar)) = symbol {
+         if let Some(font) = ctx.fonts.get(usize::from(ftc)) {
+@@ -1192,7 +1915,12 @@
+         Some(f) => match f.sep.as_mut() {
+             // Inside a field, characters are recorded for the field object instead of shown;
+             // `finish_field` emits the visible text (hyperlink runs or one object anchor).
+-            Some(result) => result.push(c, props),
++            Some(result) => {
++                let direct = ctx.native_header_page && c.is_ascii_digit()
++                    && explicit_page_run(grpprl, &props, ctx.fonts);
++                result.direct_numeric_format = (result.text.is_empty() || result.direct_numeric_format) && direct;
++                result.push(c, props);
++            },
+             None => f.instr.push(c),
+         },
+         None => pb.push(c, props),
+@@ -1251,9 +1979,142 @@
+     out
+ }
+ 
++/// Read a leading sprmPHugePapx's PrcData without following nested redirects.
++fn resolve_huge_para_papx<'a>(raw: &[u8], data: &'a [u8]) -> Option<&'a [u8]> {
++    let [0x46, 0x66, a, b, c, d, ..] = *raw else { return None };
++    let start = i32::from_le_bytes([a, b, c, d]);
++    let start = usize::try_from(start).ok()?;
++    let tail = data.get(start..)?;
++    let count = i16::from_le_bytes(*tail.first_chunk::<2>()?);
++    if !(0..=0x3fa2).contains(&count) { return None; }
++    tail.get(2..2+count as usize)
++}
++
++fn paragraph_papx_with_budget<'a>(raw: &'a [u8], data: &'a [u8], work: &Work) -> &'a [u8] {
++    resolve_huge_para_papx(raw, data)
++        .filter(|expanded| work.charge(expanded.len() as u64, Cost::Formatting))
++        .unwrap_or(raw)
++}
++
++#[cfg(test)]
++#[test]
++fn external_papx_respects_shared_formatting_budget() {
++    let work = Work::new(2);
++    let reference = [0x46, 0x66, 0, 0, 0, 0];
++    let data = [2, 0, 0, 0];
++    assert_eq!(paragraph_papx_with_budget(&reference, &data, &work), &[0, 0]);
++    assert_eq!(paragraph_papx_with_budget(&reference, &data, &work), &reference);
++    assert_eq!(work.dropped(), vec![Cost::Formatting]);
++}
++
++// MS-DOC sprmPFUsePgsuSettings (0x2447): direct paragraph vertical-grid adherence.
++/* Accessed only by the native WPS East-Asian export profile until corpus verification. */
++fn native_wps_grid_adherence(bytes: &[u8]) -> Option<bool> {
++    match bytes {
++        [0] => Some(false),
++        [1] => Some(true),
++        _ => None,
++    }
++}
++#[cfg(test)]
++#[test]
++fn native_grid_adherence_preserves_explicit_off_and_on() {
++    for (bytes, expected) in [(&[0][..], Some(false)), (&[1][..], Some(true)), (&[2][..], None), (&[][..], None)] {
++        assert_eq!(native_wps_grid_adherence(bytes), expected);
++    }
++}
++
++/// Exact line height from a genuine native cell marker's complete grpprl. The
++/// generic formatter's fallback for other LSPD encodings is not source proof.
++fn checked_native_empty_cell_exact_line(papx: &[u8]) -> Option<f32> {
++    let mut seen = 0;
++    let mut exact = None;
++    for sprm in sprm::iter(papx) {
++        seen += 2 + sprm.operand.len();
++        if sprm.op == 0x6412 { // sprmPDyaLine: signed twips + fMultLinespace
++            exact = match sprm.operand {
++                [lo, hi, 0, 0] => {
++                    let twips = -i32::from(i16::from_le_bytes([*lo, *hi]));
++                    (14..=31680).contains(&twips).then_some(twips as f32 / 20.0)
++                }
++                _ => None,
++            };
++        }
++    }
++    // PAPX may have a single zero alignment byte, but no incomplete property.
++    if !matches!(papx.get(seen..)?, [] | [0]) {
++        return None;
++    }
++    exact
++}
++
++#[test]
++fn checked_native_empty_cell_line_requires_complete_exact_sprm() {
++    let exact = [0x12, 0x64, 0xd0, 0xfd, 0, 0]; // -560 twips, not multiple
++    assert_eq!(checked_native_empty_cell_exact_line(&exact), Some(28.0));
++    let other = [0x12, 0x64, 0xd4, 0xfe, 0, 0]; // -300 twips
++    assert_eq!(checked_native_empty_cell_exact_line(&other), Some(15.0));
++    let positive = [0x12, 0x64, 0x2c, 0x01, 0, 0];
++    assert_eq!(checked_native_empty_cell_exact_line(&positive), None);
++    for bad in [[1, 0], [2, 0], [0, 1]] {
++        let mut multiple = exact;
++        multiple[4..].copy_from_slice(&bad);
++        assert_eq!(checked_native_empty_cell_exact_line(&multiple), None);
++    }
++    assert_eq!(checked_native_empty_cell_exact_line(&exact[..5]), None);
++    assert_eq!(checked_native_empty_cell_exact_line(&[exact.as_slice(), &[0]].concat()), Some(28.0));
++    assert_eq!(checked_native_empty_cell_exact_line(&[exact.as_slice(), &[0x12, 0x64]].concat()), None);
++    assert_eq!(checked_native_empty_cell_exact_line(&[exact.as_slice(), &positive].concat()), None);
++}
++
++// Decode direct PAPX only. The legacy short-PRM map aliases 0x33 to 0x2435
++// even though 0x33 denotes widow control, not overflow punctuation.
++fn native_direct_textbox_overflow(papx: &[u8]) -> Option<bool> {
++    let mut value = None;
++    let mut consumed = 0;
++    for prl in sprm::iter(papx) {
++        consumed += 2 + prl.operand.len();
++        match prl.op {
++            rmark::P_WALL | rmark::P_PROP_RMARK | rmark::P_PROP_RMARK_90 => return None,
++            0x2435 if value.is_none() => value = Some(match prl.operand {
++                [0] => false,
++                [1] => true,
++                _ => return None,
++            }),
++            0x2435 => return None,
++            _ => {}
++        }
++    }
++    // The generic iterator drops malformed tails. Accept only complete Prls
++    // and the single zero PAPX alignment byte already accepted by the reader.
++    if !matches!(papx.get(consumed..)?, [] | [0]) {
++        return None;
++    }
++    value
++}
++
++#[test]
++fn native_direct_textbox_overflow_keeps_on_off_and_rejects_ambiguity() {
++    for (raw, expect) in [
++        (&[0x35, 0x24, 1][..], Some(true)),
++        (&[0x35, 0x24, 0][..], Some(false)),
++        (&[0x35, 0x24, 1, 0][..], Some(true)),
++        (&[0x35, 0x24, 2][..], None),
++        (&[0x35, 0x24][..], None),
++        (&[0x31, 0x24, 1][..], None),
++        (&[0x35, 0x24, 1, 0x35, 0x24, 0][..], None),
++        (&[0x35, 0x24, 1, 0x35, 0x24][..], None),
++        (&[0x35, 0x24, 1, 0x35][..], None),
++        (&[0x35, 0x24, 1, 0x64, 0x26, 1][..], None),
++        (&[][..], None),
++    ] {
++        assert_eq!(native_direct_textbox_overflow(raw), expect);
++    }
++}
++
+ /// Apply paragraph sprms from `papx`, including numbering and tracked formatting revisions
+ /// (`sprmPWall` + `sprmPPropRMark`).
+-fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], revs: &rmark::Revisions) {
++fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], revs: &rmark::Revisions, native_wps_grid: bool) {
+     let mut ilvl = 0u8;
+     let mut ilfo = 0i32;
+     let mut old_para: Option<craft_wordmodel::props::ParaProps> = None;
+@@ -1279,6 +2140,11 @@
+                 };
+             }
+             rmark::P_PROP_RMARK | rmark::P_PROP_RMARK_90 => para_rmark.apply(prl.operand),
++            0x2447 if native_wps_grid => {
++                if let Some(value) = native_wps_grid_adherence(prl.operand) {
++                    props.snap_to_grid = Some(value);
++                }
++            }
+             _ if prl.sgc() == 1 => fmt::apply_para(props, &prl),
+             _ => {}
+         }
+@@ -1295,9 +2161,27 @@
+     }
+ }
+ 
++// MS-DOC sprmCDxaSpace (XAS): signed two-byte spacing adjustment.
++fn native_signed_tracking(bytes: &[u8]) -> Option<f32> {
++    let [a, b] = bytes else { return None; };
++    let twips = i16::from_le_bytes([*a, *b]);
++    (-31680..=31680).contains(&twips).then_some(f32::from(twips) / 20.0)
++}
++
++#[cfg(test)]
++#[test]
++fn native_signed_tracking_keeps_explicit_zero_and_rejects_invalid_operands() {
++    for twips in [-31680_i16, -4, 0, 8, 31680] {
++        assert_eq!(native_signed_tracking(&twips.to_le_bytes()), Some(f32::from(twips) / 20.0));
++    }
++    assert_eq!(native_signed_tracking(&i16::MIN.to_le_bytes()), None);
++    assert_eq!(native_signed_tracking(&[0xfc]), None);
++}
++
+ /// Character props from a CHPX grpprl and a piece's Prm, including tracked insertions,
+ /// deletions, and formatting revisions (`sprmCWall` + `sprmCPropRMark`).
+-fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base: &CharProps, work: &Work, revs: &rmark::Revisions) -> CharProps {
++#[allow(clippy::too_many_arguments)]
++fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base: &CharProps, work: &Work, revs: &rmark::Revisions, native_tracking: bool) -> CharProps {
+     let mut p = base.clone();
+     let mut old: Option<CharProps> = None;
+     let mut prop_rmark = rmark::PropRMark::default();
+@@ -1308,6 +2192,9 @@
+         match prl.op {
+             rmark::C_WALL => old = if rmark::wall_on(prl.operand) { Some(p.clone()) } else { None },
+             rmark::C_PROP_RMARK90 | rmark::C_PROP_RMARK => prop_rmark.apply(prl.operand),
++            0x8840 if native_tracking => {
++                if let Some(spacing) = native_signed_tracking(prl.operand) { p.spacing = Some(spacing); }
++            }
+             _ => fmt::apply_char(&mut p, prl, base, fonts),
+         }
+     };
+@@ -1343,6 +2230,323 @@
+     p
+ }
+ 
++/// Complex PRM Prls are already overlaid in budgeted PAPX. For a simple
++/// Prm0, index 0x33 is widow control in MS-DOC, not overflow punctuation.
++fn native_widow_piece_override(prior: Option<bool>, prm: PrmRef<'_>) -> Option<bool> {
++    match prm {
++        PrmRef::Sprm0 { isprm: 0x33, val: 0 } => Some(false),
++        PrmRef::Sprm0 { isprm: 0x33, val: 1 } => Some(true),
++        _ => prior,
++    }
++}
++
++#[cfg(test)]
++#[test]
++#[allow(clippy::expect_used)]
++fn native_widow_docx_preserves_own_style_and_direct_overrides_only() {
++    use craft_wordmodel::{Block, ParaProps, Style};
++    let mut doc = Document::from_text("inherited off
++explicit on
++inherited on
++explicit off
++implicit");
++    let st = |id: &str, parent: Option<&str>, widow_control| Style {
++        id: id.into(), name: id.into(), based_on: parent.map(str::to_owned),
++        para: ParaProps { widow_control, indent_left: Some(4.0), ..Default::default() },
++        ..Default::default()
++    };
++    let styles = Arc::make_mut(&mut doc.styles);
++    // The binary writer folds document defaults into root styles: make the
++    // implicit control really absent in the generated binary.
++    styles.default_para.widow_control = None;
++    styles.styles = vec![st("Normal", None, Some(false)), st("Child", Some("Normal"), None),
++                        st("ForceOn", Some("Normal"), Some(true)), st("Implicit", None, None)];
++    let expected = [("Child", None), ("Child", Some(true)), ("ForceOn", None),
++                    ("ForceOn", Some(false)), ("Implicit", None)];
++    for (item, (id, val)) in doc.body.iter_mut().zip(expected) {
++        if let Block::Para(p) = Arc::make_mut(item) {
++            p.props.style = Some(id.into());
++            p.props.widow_control = val;
++            p.props.space_after = Some(7.0);
++        }
++    }
++    let stock = write(&doc).expect("DOC fixture");
++    let comp = open_container(&stock).expect("CFB");
++    let word = stream(&comp, "WordDocument").expect("WordDocument").expect("required");
++    let fib = fib::Fib::parse(&word).expect("FIB");
++    let named = if fib.which_tbl_stm { "1Table" } else { "0Table" };
++    let table = stream(&comp, named).expect("Table").expect("required");
++    let data = stream(&comp, "Data").expect("Data").unwrap_or_default();
++    let native = craft_cfb::write_streams(craft_cfb::Version::V3, &[
++        ("WordDocument", &word), (named, &table), ("Data", &data), ("WpsCustomData", b"synthetic"),
++    ]).expect("synthetic container");
++    let old = read_native_wps_for_docx_export_with_spacing(&native).expect("baseline");
++    let new = read_native_wps_for_docx_export_with_widow(&native).expect("native");
++    let ordinary = read_native_wps_for_docx_export_with_widow(&stock).expect("DOC");
++    let flags = |d: &Document| d.body.iter().filter_map(|b| b.as_para()).map(|p| p.props.widow_control).collect::<Vec<_>>();
++    assert_eq!(flags(&old), vec![None; expected.len()]);
++    assert_eq!(flags(&ordinary), flags(&old));
++    assert_eq!(flags(&new), expected.map(|(_, value)| value));
++    for (id, raw) in [("Normal",Some(false)),("Child",None),("ForceOn",Some(true)),("Implicit",None)] {
++        let got = new.styles.styles.iter().find(|s| s.id == id).expect("style");
++        let before = old.styles.styles.iter().find(|s| s.id == id).expect("baseline style");
++        let plain = ordinary.styles.styles.iter().find(|s| s.id == id).expect("plain DOC style");
++        assert_eq!(got.para.widow_control, raw);
++        assert_eq!(plain.para.widow_control, None);
++        let mut copy = got.para.clone();
++        copy.widow_control = None;
++        assert_eq!(copy, before.para);
++    }
++    let effective = new.body.iter().filter_map(|b| b.as_para())
++        .map(|p| new.styles.resolve_para(&p.props).widow_control).collect::<Vec<_>>();
++    assert_eq!(effective, vec![false, true, true, false, true]);
++    for (a,b) in old.body.iter().zip(new.body.iter()) {
++        let mut got = b.as_para().expect("candidate paragraph").props.clone();
++        got.widow_control = None;
++        assert_eq!(got, a.as_para().expect("baseline paragraph").props);
++    }
++    assert_eq!(fmt::native_widow_control(&[0x31, 0x24, 1, 0x31, 0x24, 0x81], None), Some(true));
++    assert_eq!(fmt::native_widow_control(&[0x35, 0x24, 0], None), None);
++    assert_eq!(native_widow_piece_override(Some(false), PrmRef::Sprm0 { isprm: 0x33, val: 1 }), Some(true));
++}
++
++/// MS-DOC DopBase.dxaTab at byte +10 is the authored automatic tab interval in twips.
++/// Keep the native lane bounded to the checked WPS Dop2003 layout and the interval
++/// already supported by the DOCX model's reader/writer (1 through 1584 points).
++/// Missing, zero or out-of-range data leaves the existing 36-point default alone.
++fn checked_native_dop_default_tab(
++    table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>, checked_origin: bool,
++) -> Option<f32> {
++    let (fc, len) = pair?;
++    if !checked_origin || version != Some(0x010C) || len != 616 {
++        return None;
++    }
++    let fc = usize::try_from(fc).ok()?;
++    let dop = table.get(fc..fc.checked_add(616)?)?;
++    let twips = u16::from_le_bytes(dop.get(10..12)?.try_into().ok()?);
++    (20..=31_680).contains(&twips).then_some(f32::from(twips) / 20.0)
++}
++
++#[test]
++fn checked_native_default_tab_preserves_interval_and_rejects_unproven_data() {
++    let mut table = [0u8; 620];
++    let pair = Some((4, 616));
++    let version = Some(0x010C);
++    for (twips, expected) in [(420u16, Some(21.0)), (720, Some(36.0)), (1440, Some(72.0)), (20, Some(1.0)),
++        (31_680, Some(1584.0)), (0, None), (19, None), (31_681, None), (0x8000, None), (0xffff, None)] {
++        table[14..16].copy_from_slice(&twips.to_le_bytes());
++        assert_eq!(checked_native_dop_default_tab(&table, pair, version, true), expected);
++    }
++    table[14..16].copy_from_slice(&420u16.to_le_bytes());
++    assert_eq!(checked_native_dop_default_tab(&table, pair, version, false), None);
++    assert_eq!(checked_native_dop_default_tab(&table, pair, Some(0x00C1), true), None);
++    assert_eq!(checked_native_dop_default_tab(&table, pair, None, true), None);
++    assert_eq!(checked_native_dop_default_tab(&table, None, version, true), None);
++    assert_eq!(checked_native_dop_default_tab(&table, Some((4, 615)), version, true), None);
++    assert_eq!(checked_native_dop_default_tab(&table[..619], pair, version, true), None);
++    assert_eq!(checked_native_dop_default_tab(&table, Some((u32::MAX, 616)), version, true), None);
++}
++
++/// MS-DOC Copts60 fDntULTrlSpc, the inverse of OOXML w:ulTrailSpace.
++/// Interpret only independently corroborated copies of this bit; other flags
++/// may disagree without bearing on whether trailing spaces are underlined.
++fn checked_native_dop_trailing_underline(
++    table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>, checked_origin: bool,
++) -> Option<bool> {
++    let (fc, len) = pair?;
++    if !checked_origin || version != Some(0x010C) || len != 616 {
++        return None;
++    }
++    let fc = usize::try_from(fc).ok()?;
++    let dop = table.get(fc..fc.checked_add(616)?)?;
++    let bit = |off: usize| dop[off + 1] & 0x40 != 0;
++    let a = bit(8);
++    (a == bit(84) && a == bit(508)).then_some(!a)
++}
++
++#[test]
++fn checked_native_trailing_underline_is_independent_and_fail_closed() {
++    let mut table = [0u8; 620];
++    let pair = Some((4, 616));
++    let v = Some(0x010C);
++    let read = |table: &[u8]| checked_native_dop_trailing_underline(table, pair, v, true);
++    for hi in [0, 0x40, 0x80, 0xc0] {
++        for off in [9, 85, 509] { table[4 + off] = hi; }
++        assert_eq!(read(&table), Some(hi & 0x40 == 0));
++        table[4 + 85] ^= 0x80;
++        assert_eq!(read(&table), Some(hi & 0x40 == 0));
++        table[4 + 85] ^= 0x40;
++        assert_eq!(read(&table), None);
++    }
++    assert_eq!(read(&table[..619]), None);
++    assert_eq!(checked_native_dop_trailing_underline(&table, pair, v, false), None);
++    assert_eq!(checked_native_dop_trailing_underline(&table, pair, Some(0x00C1), true), None);
++    assert_eq!(checked_native_dop_trailing_underline(&table, Some((4, 615)), v, true), None);
++}
++
++/// Preserve the width-balance flag only for a known, provenance-checked WPS DOP.
++/// MS-DOC DopBase.Copts60 begins at +8, not at +6 (fEmbedFonts lives there).
++/// Dop95.Copts80 and Dop2000.Copts repeat its low word: +84 and +508.
++fn checked_native_dop_width_balance(
++    table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>,
++    checked_origin: bool,
++) -> Option<bool> {
++    let (start, len) = pair?;
++    if !checked_origin || version != Some(0x010C) || len != 616 {
++        return None;
++    }
++    let start = usize::try_from(start).ok()?;
++    let dop = table.get(start..start.checked_add(616)?)?;
++    let bit = |off: usize| u16::from_le_bytes([dop[off], dop[off + 1]]) & 0x8000 != 0;
++    let a = bit(8);
++    (a == bit(84) && a == bit(508)).then_some(!a)
++}
++
++#[test]
++fn checked_native_dop_width_balance_requires_three_coherent_copts() {
++    let mut source = [0; 620];
++    let p = Some((4, 616));
++    let v = Some(0x010C);
++    assert_eq!(checked_native_dop_width_balance(&source, p, v, true), Some(true));
++    source[4 + 7] ^= 0x80; // fEmbedFonts is not a balance flag.
++    assert_eq!(checked_native_dop_width_balance(&source, p, v, true), Some(true));
++    for byte in [9, 85, 509] { source[4 + byte] |= 0x80; }
++    assert_eq!(checked_native_dop_width_balance(&source, p, v, true), Some(false));
++    assert_eq!(checked_native_dop_width_balance(&source, p, v, false), None);
++    assert_eq!(checked_native_dop_width_balance(&source[..619], p, v, true), None);
++    assert_eq!(checked_native_dop_width_balance(&source, p, Some(0x00C1), true), None);
++    assert_eq!(checked_native_dop_width_balance(&source, p, None, true), None);
++    assert_eq!(checked_native_dop_width_balance(&source, Some((4, 615)), v, true), None);
++    source[4 + 85] ^= 0x80;
++    assert_eq!(checked_native_dop_width_balance(&source, p, v, true), None);
++}
++
++// MS-DOC Copts60.fDntBlnSbDbWid is inverse to the XML option.
++fn native_dop_balance_single_double(table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>) -> Option<bool> {
++    let (start, len) = pair?;
++    if version != Some(0x010C) || len != 616 { return None; }
++    let start = usize::try_from(start).ok()?;
++    let dop = table.get(start..start.checked_add(616)?)?;
++    let bit = |off: usize| Some(u16::from_le_bytes(dop.get(off..off + 2)?.try_into().ok()?) & 0x8000 != 0);
++    let old = bit(6)?;
++    let later = bit(84)?;
++    (old == later && later == bit(508)?).then_some(!later)
++}
++
++#[cfg(test)]
++#[test]
++fn native_balance_is_inverse_and_rejects_conflicts() {
++    let mut bytes = [0u8; 616];
++    let pair = Some((0, 616));
++    assert_eq!(native_dop_balance_single_double(&bytes, pair, Some(0x010C)), Some(true));
++    for i in [7, 85, 509] { bytes[i] |= 0x80; }
++    assert_eq!(native_dop_balance_single_double(&bytes, pair, Some(0x010C)), Some(false));
++    assert_eq!(native_dop_balance_single_double(&bytes, pair, None), None);
++    assert_eq!(native_dop_balance_single_double(&bytes[..615], pair, Some(0x010C)), None);
++    bytes[85] = 0;
++    assert_eq!(native_dop_balance_single_double(&bytes, pair, Some(0x010C)), None);
++}
++
++// MS-DOC Dop2003 contains Dop2000; Dop2000.Copts begins at byte 508.
++// Its second 32-bit word at 512 has fSplitPgBreakAndParaMark in bit 27.
++fn native_dop_split_page_break(table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>) -> Option<bool> {
++    let (fc, lcb) = pair?;
++    // Narrow to the known validated Dop2003 layout; absence/older/newer or
++    // malformed structures have no model override, not an explicit Off.
++    if version != Some(0x010C) || lcb != 616 {
++        return None;
++    }
++    let start = usize::try_from(fc).ok()?;
++    let dop = table.get(start..start.checked_add(616)?)?;
++    // The two copies of the older compatibility word must agree per MS-DOC.
++    if dop.get(84..88)? != dop.get(508..512)? {
++        return None;
++    }
++    let flags = u32::from_le_bytes(dop.get(512..516)?.try_into().ok()?);
++    Some(flags & (1 << 27) != 0)
++}
++
++#[cfg(test)]
++#[test]
++#[allow(clippy::expect_used)]
++fn native_dop_split_page_break_has_off_and_unknown_distinct() {
++    let mut dop = [0u8; 616];
++    let pair = Some((0,616));
++    dop[512..516].copy_from_slice(&0xfdfc_c000u32.to_le_bytes());
++    assert_eq!(native_dop_split_page_break(&dop, pair, Some(0x010C)), Some(true));
++    dop[515] &= !(1 << 3); // exact bit 27, neighbouring flags unmodified
++    assert_eq!(native_dop_split_page_break(&dop, pair, Some(0x010C)), Some(false));
++    assert_eq!(native_dop_split_page_break(&dop, pair, None), None);
++    assert_eq!(native_dop_split_page_break(&dop, pair, Some(0x0112)), None);
++    assert_eq!(native_dop_split_page_break(&dop, None, Some(0x010C)), None);
++    assert_eq!(native_dop_split_page_break(&dop, Some((0, 500)), Some(0x010C)), None);
++    assert_eq!(native_dop_split_page_break(&dop[..615], pair, Some(0x010C)), None);
++    dop[84] = 1;
++    assert_eq!(native_dop_split_page_break(&dop, pair, Some(0x010C)), None);
++
++    let ordinary = write(&Document::from_text("ordinary binary Word")).expect("valid ordinary DOC");
++    let doc = read_native_wps_for_docx_export_with_split_page_break(&ordinary).expect("standard DOC preserved");
++    assert_eq!(doc.settings.split_pg_break_and_para_mark, None);
++}
++
++// MS-DOC: Dop97 starts with an 88-byte Dop95 and a 2-byte adt.
++// DopTypography.iJustification is bits 1..=2 of its little-endian flag word.
++fn native_dop_character_spacing(table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>) -> Option<craft_wordmodel::CharacterSpacingControl> {
++    use craft_wordmodel::CharacterSpacingControl;
++    let (fc, lcb) = pair?;
++    // Admit only exact Dop97 and Dop2003 structures; do not guess from length alone.
++    if !matches!((version?, lcb), (0x00C1, 500) | (0x010C, 616)) { return None; }
++    let start = usize::try_from(fc).ok()?;
++    let end = start.checked_add(usize::try_from(lcb).ok()?)?;
++    let flags = u16::from_le_bytes(table.get(start..end)?.get(90..92)?.try_into().ok()?);
++    match (flags >> 1) & 3 {
++        0 => Some(CharacterSpacingControl::DoNotCompress),
++        1 => Some(CharacterSpacingControl::CompressPunctuation),
++        2 => Some(CharacterSpacingControl::CompressPunctuationAndJapaneseKana),
++        _ => None,
++    }
++}
++
++#[cfg(test)]
++#[test]
++#[allow(clippy::expect_used)]
++fn native_dop_spacing_is_opt_in_and_preserves_explicit_off() {
++    use craft_wordmodel::CharacterSpacingControl;
++    // Generate a normal readable .doc, then vary precisely the DOP flag and
++    // presence of the WPS stream. With no marker even mode 1 must not transfer.
++    let stock = write(&Document::from_text("标点，测试。")).expect("DOC fixture");
++    let comp = open_container(&stock).expect("CFB");
++    let word = stream(&comp, "WordDocument").expect("WordDocument").expect("required");
++    let fib = fib::Fib::parse(&word).expect("FIB");
++    let named = if fib.which_tbl_stm { "1Table" } else { "0Table" };
++    let mut table = stream(&comp, named).expect("Table").expect("required");
++    let data = stream(&comp, "Data").expect("Data").unwrap_or_default();
++    let (start, size) = fib.pair(fib::pair::DOP).expect("DOP pair");
++    let at = usize::try_from(start).expect("offset") + 90;
++    let make = |bytes: &[u8], wps: bool| {
++        let mut parts = vec![("WordDocument", word.as_slice()), (named, bytes), ("Data", data.as_slice())];
++        if wps { parts.push(("WpsCustomData", b"test stream")); }
++        craft_cfb::write_streams(craft_cfb::Version::V3, &parts).expect("synthetic CFB")
++    };
++    for (bits, expected) in [
++        (0u8, Some(CharacterSpacingControl::DoNotCompress)),
++        (2, Some(CharacterSpacingControl::CompressPunctuation)),
++        (4, Some(CharacterSpacingControl::CompressPunctuationAndJapaneseKana)),
++        (6, None),
++    ] {
++        table[at] = (table[at] & !6) | bits;
++        let native = make(&table, true);
++        let doc = make(&table, false);
++        assert_eq!(read_native_wps_for_docx_export_with_spacing(&native).expect("native").settings.character_spacing_control, expected);
++        assert_eq!(read_native_wps_for_docx_export_with_spacing(&doc).expect("DOC").settings.character_spacing_control, None);
++        assert_eq!(read_native_wps_for_docx_export(&native).expect("opt out").settings.character_spacing_control, None);
++        assert_eq!(read(&native).expect("binary read").settings.character_spacing_control, None);
++    }
++    assert_eq!(native_dop_character_spacing(&table[..at + 1], Some((start, size)), Some(0x00C1)), None);
++    assert_eq!(native_dop_character_spacing(&table, Some((start, size)), Some(0x010C)), None);
++    assert_eq!(native_dop_character_spacing(&table, Some((start, size)), None), None);
++}
++
+ /// Read a root-level stream fully; `None` if it is absent or cannot be read. A stream larger than
+ /// [`MAX_STREAM`] is [`DocbinError::Limit`], and nothing is allocated for it.
+ fn stream(comp: &craft_cfb::CompoundFile<'_>, name: &str) -> Result<Option<Vec<u8>>, DocbinError> {
+@@ -1355,3 +2559,22 @@
+ 
+ #[cfg(test)]
+ mod tests;
++
++#[cfg(test)]
++#[test]
++fn speculative_table_prm_leaves_budget_for_actual_paragraph() {
++    let grpprl = [0x16, 0x24, 1]; // sprmPFInTable
++    let prm = PrmRef::Grpprl { index: 0, grpprl: Some(&grpprl) };
++    let import = Work::new(grpprl.len() as u64);
++    let probe = Work::new(grpprl.len() as u64);
++    assert!(plain_toc_paragraph(&[], prm, &import, &probe).is_none());
++    assert_eq!(import.left.get(), grpprl.len() as u64);
++    assert_eq!(probe.left.get(), 0);
++    let effective = overlay_paragraph(&[], prm, &import);
++    assert!(table::decode_with_revs(&effective, None).is_table());
++    assert_eq!(import.left.get(), 0);
++    assert!(import.dropped().is_empty());
++    let import = Work::new(grpprl.len() as u64);
++    assert!(plain_toc_paragraph(&[], prm, &import, &probe).is_none());
++    assert_eq!(import.left.get(), grpprl.len() as u64);
++}
+diff --git a/crates/doc-binary/src/notes.rs b/crates/doc-binary/src/notes.rs
+--- a/crates/doc-binary/src/notes.rs
++++ b/crates/doc-binary/src/notes.rs
+@@ -68,13 +68,55 @@
+ /// walk. Hidden bookmarks (leading `_`) are kept: the engine can decide.
+ pub(crate) fn parse_bookmarks(table: &[u8], fib: &crate::fib::Fib) -> Vec<(u32, Mark)> {
+     let names = fib.pair(crate::fib::pair::STTBF_BKMK).and_then(|(fc, lcb)| sttb_strings(table, fc, lcb)).unwrap_or_default();
+-    let starts = fib.pair(crate::fib::pair::PLCF_BKF).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 4)).unwrap_or_default();
+-    let ends = fib.pair(crate::fib::pair::PLCF_BKL).and_then(|(fc, lcb)| plc_of(table, fc, lcb, 0)).unwrap_or_default();
+-    let n = starts.len().saturating_sub(1).min(ends.len().saturating_sub(1)).min(names.len()).min(MAX);
++    let starts_pair = fib.pair(crate::fib::pair::PLCF_BKF);
++    let ends_pair = fib.pair(crate::fib::pair::PLCF_BKL);
++    let starts = starts_pair.and_then(|(fc, lcb)| plc_of(table, fc, lcb, 4)).unwrap_or_default();
++    let count = names.len().min(MAX);
++    let cp_bytes = (count + 1) * 4;
++    // A canonical PlcfBkl stores only CPs. PlcfBkf owns the references to
++    // those ends, and can legitimately refer to them out of name order.
++    let Some((fc, start_lcb)) = starts_pair else { return Vec::new() };
++    let Some((_, end_lcb)) = ends_pair else { return Vec::new() };
++    if start_lcb as usize != cp_bytes + count * 4 { return Vec::new(); }
++    let indexed = if end_lcb as usize == cp_bytes {
++        let at = fc as usize;
++        let Some(records) = at.checked_add(cp_bytes).and_then(|first|
++            at.checked_add(start_lcb as usize).and_then(|last| table.get(first..last)))
++        else { return Vec::new(); };
++        Some(records)
++    } else if end_lcb as usize == cp_bytes + count * 2 {
++        None // The historical two-byte-row representation in its exact shape.
++    } else {
++        return Vec::new();
++    };
++    let mut uses = vec![0u8; count];
++    if let Some(records) = indexed {
++        for r in records.chunks_exact(4) {
++            let i = usize::from(u16::from_le_bytes([r[0], r[1]]));
++            if let Some(n) = uses.get_mut(i) { *n = n.saturating_add(1); }
++        }
++    }
++    let ends = ends_pair.and_then(|(fc, lcb)| plc_of(table, fc, lcb, if indexed.is_some() { 0 } else { 2 })).unwrap_or_default();
++    let n = starts.len().saturating_sub(1).min(ends.len().saturating_sub(1)).min(count);
+     let mut out = Vec::with_capacity(n * 2);
+     for i in 0..n {
+-        let (Some(&a), Some(&b)) = (starts.get(i), ends.get(i)) else { break };
+-        if b < a {
++        let idx = if let Some(records) = indexed {
++            let Some(bytes) = records.get(i * 4..i * 4 + 2) else { continue };
++            usize::from(u16::from_le_bytes([bytes[0], bytes[1]]))
++        } else {
++            i
++        };
++        // Drop every start claiming an ambiguous/out-of-range canonical end.
++        if idx >= ends.len().saturating_sub(1)
++            || (indexed.is_some() && uses.get(idx) != Some(&1))
++        { continue; }
++        let (Some(&a), Some(&b)) = (starts.get(i), ends.get(idx)) else { continue };
++        // The WPS TOC anchor proof retains only exact main-story CP
++        // boundaries; an indexed main bookmark ending at/beyond ccp.text
++        // would be moved by the story model. Do not use it as a TOC target.
++        // Subdocument CPs belong to the whole-document space: preserve
++        // upstream header/note bookmarks and its story-end closure.
++        if b < a || (indexed.is_some() && a < fib.ccp.text && b >= fib.ccp.text) {
+             continue;
+         }
+         if let Some(name) = names.get(i) {
+diff --git a/crates/doc-binary/src/tests.rs b/crates/doc-binary/src/tests.rs
+--- a/crates/doc-binary/src/tests.rs
++++ b/crates/doc-binary/src/tests.rs
+@@ -1919,7 +1919,7 @@
+             (2, plc(&[3, ccp], &1u16.to_le_bytes())),
+             (3, plc(&[0, 10], &[])),
+             (21, sttbf_bkmk(&names)),
+-            (22, plc(&[starts.as_slice(), &[limit]].concat(), &[0; 16])),
++            (22, plc(&[starts.as_slice(), &[limit]].concat(), &[0,0,0,0, 1,0,0,0, 2,0,0,0, 3,0,0,0])),
+             (23, plc(&[ends.as_slice(), &[limit]].concat(), &[])),
+         ],
+         ..structured_spec(text, ccp)
+@@ -1945,7 +1945,7 @@
+     let spec = StructSpec {
+         text,
+         header_stories: vec!["Header text\r\r"],
+-        extra_pairs: vec![(21, sttbf_bkmk(&["body", "head"])), (22, plc(&[0, 4, 18], &[0; 8])), (23, plc(&[3, 10, 18], &[]))],
++        extra_pairs: vec![(21, sttbf_bkmk(&["body", "head"])), (22, plc(&[0, 4, 18], &[0,0,0,0, 1,0,0,0])), (23, plc(&[3, 10, 18], &[]))],
+         ..structured_spec(text, ccp)
+     };
+     let doc = read(&struct_doc(&spec)).expect("opens");
+@@ -1971,7 +1971,7 @@
+                 (2, plc(&[3, ccp], &1u16.to_le_bytes())),
+                 (3, plc(&[0, 10], &[])),
+                 (21, sttbf_bkmk(&["body", "note", "tail", "head"])),
+-                (22, plc(&[starts.as_slice(), &[34]].concat(), &[0; 16])),
++                (22, plc(&[starts.as_slice(), &[34]].concat(), &[0,0,0,0, 1,0,0,0, 2,0,0,0, 3,0,0,0])),
+                 (23, plc(&[ends.as_slice(), &[34]].concat(), &[])),
+             ],
+             ..structured_spec(text, ccp)
+@@ -3185,7 +3185,7 @@
+         anchor: craft_wordmodel::props::CharProps::default(),
+     };
+     let work = super::Work::new(u64::MAX);
+-    super::finish_field(&mut super::ParaBuild::default(), f, &work);
++    super::finish_field(&mut super::ParaBuild::default(), f, &work, false);
+     assert_eq!(u64::MAX - work.left.get(), ("http://".len() + n) as u64, "one copy of the target");
+ }
+ 
+@@ -3205,7 +3205,7 @@
+     };
+     let mut pb = super::ParaBuild::default();
+     let budget = super::Work::new(10_000);
+-    super::finish_field(&mut pb, f, &budget);
++    super::finish_field(&mut pb, f, &budget, false);
+     assert_eq!(pb.text.len(), 1000, "all text kept");
+     let linked: usize = pb.runs.iter().filter_map(|r| r.props.link.as_ref()).map(|l| l.len()).sum();
+     assert!(linked <= 10_000, "linked bytes {linked}");
+@@ -3269,9 +3269,9 @@
+     let work = super::Work::new(g.len() as u64 + 1);
+     let base = CharProps::default();
+     let revs = crate::rmark::Revisions::none();
+-    let first = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs);
++    let first = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs, false);
+     assert_eq!(first.bold, Some(true));
+-    let second = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs);
++    let second = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs, false);
+     assert_eq!(second.bold, None);
+     assert_eq!(work.left.get(), 1);
+     assert_eq!(work.dropped(), [super::Cost::Formatting]);
+@@ -3343,7 +3343,7 @@
+     }
+     let f = super::FieldBuild { depth: 1, instr: "HYPERLINK \"http://x\"".into(), sep: Some(result), anchor: CharProps::default() };
+     let mut pb = super::ParaBuild::default();
+-    super::finish_field(&mut pb, f, &super::Work::new(u64::MAX));
++    super::finish_field(&mut pb, f, &super::Work::new(u64::MAX), false);
+     assert_eq!(pb.text, "a\u{e9}\u{20ac}bc");
+     assert_eq!(pb.runs.iter().map(|r| r.len).collect::<Vec<_>>(), [3, 4, 1]);
+     assert!(pb.runs.iter().all(|r| r.props.link.as_deref() == Some("http://x")));
+@@ -3743,3 +3743,278 @@
+     assert_eq!(tbl.rows[0].cells[0].props.width, Some(90.0));
+     assert_eq!(tbl.rows[0].cells[0].props.fmt_change.as_deref().and_then(|c| c.old.width), Some(72.0));
+ }
++
++
++fn scalar_toc(d: &craft_wordmodel::Document) -> bool {
++    use craft_wordmodel::{Block, InlineObject};
++    fn has(b: &Block) -> bool {
++        if let Some(p)=b.as_para() {
++            return p.objects.iter().any(|o| matches!(o,InlineObject::Field{instr,..} if instr.trim_start().starts_with("TOC ")))
++        }
++        if let Some(t)=b.as_table() {
++            return t.rows.iter().flat_map(|r|&r.cells).flat_map(|c|c.blocks.iter()).any(|b| has(b));
++        }
++        false
++    }
++    d.body.iter().any(|b| has(b))
++}
++
++#[test]
++fn recognized_unterminated_toc_keeps_surrounding_text() {
++    use craft_wordmodel::StoryRef;
++    let text = "before\r\x13TOC \\h\x14list\rkeep_after\r";
++    let d=read(&struct_doc(&structured_spec(text,text.len() as u32))).unwrap();
++    assert!(!scalar_toc(&d));
++    assert!(d.field_ranges(StoryRef::Body).is_empty());
++    let out=d.plain_text(StoryRef::Body);
++    assert!(out.contains("before") && out.contains("list") && out.contains("keep_after"),"{out:?}");
++}
++
++#[test]
++fn complete_unsupported_toc_retains_legacy_scalar_field() {
++    use craft_wordmodel::StoryRef;
++    for text in [
++        "before\r\x13TOC \\h\x14\x13PAGEREF _existing\x144\x15\x15\rkeep_after\r",
++        "before\r\x13TOC \\h\x14\x13HYPERLINK \\l _stale\x14item\x15\x15\rkeep_after\r",
++        "before\r\x13TOC \\h\x14\x13HYPERLINK \\l OrdinaryMark\x14item\x15\x15\rkeep_after\r",
++        "before\r\x13TOC \\h\x14\x13PAGE\x14\x13PAGE\x14\x13PAGE\x141\x15\x15\x15\x15\rkeep_after\r",
++    ] {
++        let count=text.len() as u32;
++        let mut spec=structured_spec(text,count);
++        spec.extra_pairs=vec![(21,sttbf_bkmk(&["_existing","OrdinaryMark"])),
++            (22,plc(&[1,3,count],&[0,0,0,0,1,0,0,0])),(23,plc(&[2,4,count],&[]))];
++        let d=read(&struct_doc(&spec)).unwrap();
++        assert!(d.field_ranges(StoryRef::Body).is_empty(), "{text:?}");
++        assert!(!d.has_unbalanced_field_ranges(), "{text:?}");
++        assert!(scalar_toc(&d), "{text:?}");
++        assert!(d.plain_text(StoryRef::Body).contains("keep_after"), "{text:?}");
++    }
++}
++
++#[test]
++fn overlong_toc_is_not_materialized_as_a_range() {
++    use craft_wordmodel::StoryRef;
++    let text: &'static str=Box::leak(format!("before\r\x13TOC \\h\x14{}\x15\rkeep_after\r","T".repeat(33000)).into_boxed_str());
++    let d=read(&struct_doc(&structured_spec(text,text.len() as u32))).unwrap();
++    assert!(d.field_ranges(StoryRef::Body).is_empty());
++    assert!(scalar_toc(&d));
++    assert!(!d.has_unbalanced_field_ranges());
++    assert!(d.plain_text(StoryRef::Body).contains("keep_after"));
++}
++
++#[test]
++fn toc_checks_closing_paragraph_ownership() {
++    use craft_wordmodel::StoryRef;
++    let text = "\x13TOC \\h\x14body\rclosing\x15\rkeep_after\r";
++    let start = text.find("closing").unwrap() as u32;
++    let out = text.find("keep_after").unwrap() as u32;
++    let mut spec = structured_spec(text,text.len() as u32);
++    let plain = read(&struct_doc(&spec)).unwrap();
++    assert_eq!(plain.field_ranges(StoryRef::Body).len(),1);
++    spec.papx_entries = vec![(0,0,vec![]),(start,0,grpprl(&[(0x2416,&[1])])),(out,0,vec![])];
++    let crossing = read(&struct_doc(&spec)).unwrap();
++    assert!(crossing.body.iter().any(|b| b.as_table().is_some()));
++    assert!(crossing.field_ranges(StoryRef::Body).is_empty());
++    assert!(!crossing.has_unbalanced_field_ranges());
++    assert!(scalar_toc(&crossing));
++    assert!(crossing.plain_text(StoryRef::Body).contains("keep_after"));
++}
++
++#[test]
++fn toc_checks_effective_piece_prm_table_ownership() {
++    use craft_wordmodel::StoryRef;
++    let spec = RichSpec {
++        text:"\x13TOC \\h\x14item\x15\rkeep_after\r",
++        styles:vec![(1,0x0FFF,"Normal",Vec::new(),Vec::new())],
++        fonts:vec!["Times New Roman"], chpx_runs:vec![(0,Vec::new())],
++        papx_entries:vec![(0,0,Vec::new())],
++    };
++    let plain=read(&rich_doc(&spec)).unwrap();
++    assert_eq!(plain.field_ranges(StoryRef::Body).len(),1);
++    let effective=read(&rich_doc_with(&spec,&RichExtra {
++        prm:1,prcs:vec![grpprl(&[(0x2416,&[1])])],..Default::default()
++    })).unwrap();
++    assert!(effective.body.iter().any(|b| b.as_table().is_some()));
++    assert!(effective.field_ranges(StoryRef::Body).is_empty());
++    assert!(!effective.has_unbalanced_field_ranges());
++    assert!(scalar_toc(&effective));
++}
++
++#[test]
++fn indexed_bookmarks_retain_distinct_end_offsets_and_reject_invalid_rows() {
++    use craft_wordmodel::InlineObject;
++    let text="abcde\r";
++    let count=text.len() as u32;
++    let fixtures=[
++        ((1,0),0,vec![("A",true,1),("B",true,2),("B",false,3),("A",false,4)]),
++        ((0,0),0,vec![]),
++        ((2,0),0,vec![("B",true,2),("B",false,3)]),
++        ((1,0),1,vec![]),
++        ((1,0),4,vec![("A",true,1),("B",true,2),("A",false,3),("B",false,4)]),
++    ];
++    for ((i,j),extra,want) in fixtures {
++        let mut spec=structured_spec(text,count);
++        let starts=plc(&[1,2,count], &[i,0,0,0,j,0,0,0]);
++        let ends=plc(&[3,4,count], &[0,0,0,0][..extra]);
++        spec.extra_pairs=vec![(21,sttbf_bkmk(&["A","B"])),(22,starts),(23,ends)];
++        let doc=read(&struct_doc(&spec)).unwrap();
++        let p=para0(&doc);
++        let mut offset=0;
++        let mut actual=vec![];
++        let mut objs=p.objects.iter();
++        for ch in p.text.chars() {
++            if ch=='\u{FFFC}' {
++                match objs.next().unwrap() {
++                    InlineObject::BookmarkStart{name} => actual.push((name.as_str(),true,offset)),
++                    InlineObject::BookmarkEnd{name} => actual.push((name.as_str(),false,offset)),
++                    _ => panic!("unexpected object"),
++                }
++            } else {
++                offset+=1;
++            }
++        }
++        assert_eq!(actual,want);
++    }
++}
++
++#[test]
++fn a_canonical_bookmark_at_story_end_does_not_emit_an_orphan() {
++    use craft_wordmodel::InlineObject;
++    let text = "abcde\r";
++    let end = text.len() as u32;
++    let mut spec = structured_spec(text, end);
++    // A's canonical indexed end is after the terminal paragraph mark, where
++    // the model cannot place it exactly. B's ordinary match must remain.
++    spec.extra_pairs = vec![
++        (21, sttbf_bkmk(&["A", "B"])),
++        (22, plc(&[1, 2, end], &[1, 0, 0, 0, 0, 0, 0, 0])),
++        (23, plc(&[3, end, end], &[])),
++    ];
++    let doc = read(&struct_doc(&spec)).unwrap();
++    let p = para0(&doc);
++    let mut position = 0;
++    let mut objects = p.objects.iter();
++    let mut marks = vec![];
++    for ch in p.text.chars() {
++        if ch == '\u{FFFC}' {
++            match objects.next().unwrap() {
++                InlineObject::BookmarkStart { name } => marks.push((name.as_str(), true, position)),
++                InlineObject::BookmarkEnd { name } => marks.push((name.as_str(), false, position)),
++                _ => panic!("unexpected object"),
++            }
++        } else {
++            position += 1;
++        }
++    }
++    assert_eq!(marks, [("B", true, 2), ("B", false, 3)]);
++    assert_eq!(p.text.replace('\u{FFFC}', ""), "abcde");
++    assert_eq!(doc.body.len(), 1);
++}
++
++
++#[test]
++fn toc_pointing_to_declined_terminal_bookmark_uses_legacy_fallback() {
++    use craft_wordmodel::{InlineObject, StoryRef};
++    let text = "\x13TOC \\h\x14\x13HYPERLINK \\l _terminal\x14item\x15\x15\rheading\r";
++    let end = text.len() as u32;
++    let start = text.find("heading").unwrap() as u32;
++    let mut spec = structured_spec(text, end);
++    spec.extra_pairs = vec![
++        (21, sttbf_bkmk(&["_terminal"])),
++        (22, plc(&[start, end], &[0, 0, 0, 0])),
++        (23, plc(&[end, end], &[])),
++    ];
++    let d = read(&struct_doc(&spec)).unwrap();
++    assert!(scalar_toc(&d));
++    assert!(d.field_ranges(StoryRef::Body).is_empty());
++    assert!(!d.has_unbalanced_field_ranges());
++    for para in d.body.iter().filter_map(|b| b.as_para()) {
++        assert!(!para.runs.iter().any(|r| r.props.link.as_deref() == Some("#_terminal")));
++        assert!(!para.objects.iter().any(|o| matches!(o,
++            InlineObject::BookmarkStart { name } | InlineObject::BookmarkEnd { name } if name == "_terminal")));
++    }
++    assert!(d.plain_text(StoryRef::Body).contains("heading"));
++}
++
++#[test]
++fn structured_toc_fast_path_respects_caller_character_limit() {
++    use craft_wordmodel::StoryRef;
++    let text = "intro\r\x13TOC \\h\x14interior\rclosing\x15\rkeep_after\r";
++    let bytes = struct_doc(&structured_spec(text,text.len() as u32));
++    let cap = text.chars().count() as u64;
++    let complete = super::read_with_limits(&bytes, None, super::Limits {
++        max_chars: cap, ..super::Limits::default()
++    }).expect("exact real-character cap");
++    assert_eq!(complete.field_ranges(StoryRef::Body).len(),1);
++    assert!(complete.plain_text(StoryRef::Body).contains("keep_after"));
++    assert!(matches!(super::read_with_limits(&bytes,None,super::Limits {
++        max_chars: cap-1, ..super::Limits::default()
++    }), Err(super::DocbinError::Limit(_))), "no partial TOC success after character cap");
++    let budget=super::CharBudget::new(100,5);
++    assert!(budget.spend_many(5));
++    assert_eq!(budget.left.get(),0);
++    assert!(!budget.spend_many(1) && budget.exceeded.get());
++}
++
++#[test]
++fn combined_toc_declines_external_papx_table_ownership() {
++    use craft_wordmodel::StoryRef;
++    let text = "intro\r\x13TOC \\h\x14interior\rclosing\x15\rkeep_after\r";
++    let plain=read(&struct_doc(&structured_spec(text,text.len() as u32))).unwrap();
++    assert_eq!(plain.field_ranges(StoryRef::Body).len(),1);
++    let offset = |s| text.find(s).unwrap() as u32;
++    let table_sprms = grpprl(&[(0x2416,&[1])]);
++    for (table_paragraph, next_paragraph) in [("\x13TOC","closing"),("closing","keep_after")] {
++        let mut spec = structured_spec(text,text.len() as u32);
++        spec.data_stream = [(table_sprms.len() as u16).to_le_bytes().to_vec(), table_sprms.clone()].concat();
++        spec.papx_entries = vec![
++            (0,0,vec![]),
++            (offset(table_paragraph),0,vec![0x46,0x66,0,0,0,0]),
++            (offset(next_paragraph),0,vec![]),
++        ];
++        let parsed=read(&struct_doc(&spec)).unwrap();
++        assert!(parsed.body.iter().any(|b| b.as_table().is_some()),"{table_paragraph}");
++        assert!(parsed.field_ranges(StoryRef::Body).is_empty(),"{table_paragraph}");
++        assert!(!parsed.has_unbalanced_field_ranges());
++        assert!(scalar_toc(&parsed));
++        assert!(parsed.plain_text(StoryRef::Body).contains("keep_after"));
++    }
++}
++
++#[test]
++fn unterminated_toc_retains_instruction_bookmarks_even_at_story_end() {
++    use craft_wordmodel::{InlineObject, StoryRef};
++    for (text,start,close,expected,second) in [
++        ("A\x13TOC \\h\x14xyz\rpost\r",3,10,"A<B>x</B>yz",Some("post")),
++        ("A\x13TOC \\h\x14",0,7,"<B>A</B>",None),
++    ] {
++        let end=text.len() as u32;
++        let mut spec=structured_spec(text,end);
++        spec.extra_pairs=vec![
++            (21,sttbf_bkmk(&["B"])),
++            (22,plc(&[start,end],&[0,0,0,0])),
++            (23,plc(&[close,end],&[])),
++        ];
++        let d=read(&struct_doc(&spec)).unwrap();
++        assert!(d.field_ranges(StoryRef::Body).is_empty());
++        assert!(!d.has_unbalanced_field_ranges());
++        assert!(!scalar_toc(&d));
++        let mut paras=d.body.iter().filter_map(|b| b.as_para());
++        let first=paras.next().unwrap();
++        let mut objects=first.objects.iter();
++        let mut annotated=String::new();
++        for c in first.text.chars() {
++            match c {
++                '\u{FFFC}' => match objects.next().unwrap() {
++                    InlineObject::BookmarkStart { name } if name=="B" => annotated.push_str("<B>"),
++                    InlineObject::BookmarkEnd { name } if name=="B" => annotated.push_str("</B>"),
++                    unexpected => panic!("unexpected object {unexpected:?}"),
++                },
++                _ => annotated.push(c),
++            }
++        }
++        assert_eq!(annotated,expected);
++        assert!(objects.next().is_none());
++        assert_eq!(paras.next().map(|p|p.text.as_str()),second);
++    }
++}
+diff --git a/crates/doc-binary/src/fib.rs b/crates/doc-binary/src/fib.rs
+--- a/crates/doc-binary/src/fib.rs
++++ b/crates/doc-binary/src/fib.rs
+@@ -32,6 +32,7 @@
+     pub(crate) const STTBF_BKMK: usize = 21;
+     pub(crate) const PLCF_BKF: usize = 22;
+     pub(crate) const PLCF_BKL: usize = 23;
++    pub(crate) const DOP: usize = 31;
+     pub(crate) const CLX: usize = 33;
+     /// `fcPlcSpaMom` / `fcPlcSpaHdr`: floating shape anchors of the main document / headers.
+     pub(crate) const PLC_SPA_MOM: usize = 40;
+@@ -122,6 +123,18 @@
+         Some((fc, lcb))
+     }
+ 
++    /// Exact FIB versions for which the WPS DOCX-spacing lane knows the DOP layout.
++    pub(crate) fn dop_version(&self, word: &[u8]) -> Option<u16> {
++        let at = (OFF_CB_RG_FCLCB + 2).checked_add(self.pairs.len().checked_mul(4)?)?;
++        let tail = word.get(at..)?;
++        let u16le = |s: &[u8]| Some(u16::from_le_bytes(s.first_chunk::<2>().copied()?));
++        match (self.pairs.len(), u16le(word.get(2..)?)?, u16le(tail)?) {
++            (186, 0x00C1, 0) => Some(0x00C1),
++            (328, 0x00C1, 2) if tail.len() >= 6 && u16le(tail.get(2..)?)? == 0x010C => Some(0x010C),
++            _ => None,
++        }
++    }
++
+     /// Parse the FIB from the head of the WordDocument stream.
+     pub(crate) fn parse(word: &[u8]) -> Result<Fib, DocbinError> {
+         let u16le = |at: usize| -> u16 { u16::from_le_bytes([word.get(at).copied().unwrap_or(0), word.get(at + 1).copied().unwrap_or(0)]) };
+diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
+--- a/crates/doc-binary/src/table.rs
++++ b/crates/doc-binary/src/table.rs
+@@ -5,9 +5,9 @@
+ 
+ use craft_wordmodel::Rgb;
+ use craft_wordmodel::para::Paragraph;
+-use craft_wordmodel::props::{Align, Borders, CellProps, HeightRule, PropChange, RowProps, TableProps, VAlign, VMerge};
++use craft_wordmodel::props::{Align, Borders, CellProps, HeightRule, LineSpacing, PropChange, RowProps, TableProps, VAlign, VMerge};
+ use craft_wordmodel::table::{Cell, Row, Table};
+-use craft_wordmodel::{Block, Blocks, para_block};
++use craft_wordmodel::{Block, Blocks, StyleKind, StyleSheet, para_block};
+ 
+ use crate::fmt;
+ use crate::rmark::{self, PropRMark, Revisions};
+@@ -57,12 +57,26 @@
+     pub(crate) ttp: bool,
+     /// The mark itself was 0x07 (a cell end), set by the walker.
+     pub(crate) cell_mark: bool,
++    /// Verified exact line spacing in a checked native non-TTP blank cell mark.
++    pub(crate) native_empty_cell_exact_line: Option<f32>,
+     /// Table depth from `sprmPItap` (0 or 1 supported; deeper tables degrade to paragraphs).
+     pub(crate) depth: u32,
+     /// Cell-edge positions (points) from `sprmTDefTable` — [MS-DOC] defines them per row,
+     /// so each row keeps its own; ascending in well-formed rows, the first edge usually 0
+     /// (the row origin). Rows without a `sprmTDefTable` keep this empty.
+     pub(crate) edges: Vec<f32>,
++    grid_edges_complete: bool,
++    /// This row has independently proven source defaults for the isolated DOCX route.
++    pub(crate) native_layout_unset: bool,
++    pub(crate) native_preferred_dxa: Option<crate::native_table_layout::PreferredDxa>,
++    pub(crate) native_padded_dxa_blocked: bool,
++    pub(crate) native_declared_dxa_blocked: bool,
++    pub(crate) native_autofit_dxa: Option<u16>,
++    cell_padding: Vec<[Option<f32>; 4]>,
++    tc_vmerge: Vec<VMerge>,
++    tc_valign: Vec<Option<VAlign>>,
++    tc_borders: Vec<Option<Borders>>,
++    vmerge_direct: u64,
+     height: Option<f32>,
+     height_rule: HeightRule,
+     header: bool,
+@@ -162,7 +176,26 @@
+             P_IN_TABLE => r.in_table = prl.operand.first().copied().unwrap_or(0) != 0,
+             P_TTP => r.ttp = prl.operand.first().copied().unwrap_or(0) != 0,
+             P_ITAP => r.depth = i32_of(&prl).unwrap_or(0).max(0) as u32,
+-            T_DEF_TABLE => r.edges = def_table_edges(prl.operand),
++            T_DEF_TABLE => {
++                r.edges = def_table_edges(prl.operand);
++                r.tc_vmerge.clear();
++                r.tc_valign.clear();
++                let complete = complete_tc80_row(prl.operand, r.edges.len());
++                r.grid_edges_complete = complete.is_some();
++                if let Some(tcs) = complete {
++                    r.tc_vmerge.extend(tcs.chunks_exact(20).map(|c| match (c[0] >> 5) & 3 {
++                        1 => VMerge::Continue,
++                        3 => VMerge::Restart,
++                        _ => VMerge::None,
++                    }));
++                    // TCGRF bits 7–8: zero must not override styles.
++                    r.tc_valign.extend(tcs.chunks_exact(20).map(|c| match (u16::from_le_bytes([c[0], c[1]]) >> 7) & 3 {
++                        1 => Some(VAlign::Center),
++                        2 => Some(VAlign::Bottom),
++                        _ => None,
++                    }));
++                }
++            }
+             T_TABLE_HEADER => r.header = prl.operand.first().copied().unwrap_or(0) != 0,
+             T_CANT_SPLIT | T_CANT_SPLIT_90 => r.cant_split = prl.operand.first().copied().unwrap_or(0) != 0,
+             T_ROW_HEIGHT => {
+@@ -198,6 +231,9 @@
+             T_VERT_MERGE => {
+                 // cb, itc, flag: 1 = continues the merge from above, 3 = restarts it.
+                 if let [_, itc, flag, ..] = prl.operand {
++                    if matches!(flag, 0 | 1 | 3) && (*itc as usize) < MAX_COLS {
++                        r.vmerge_direct |= 1 << itc;
++                    }
+                     let m = match flag {
+                         3 => VMerge::Restart,
+                         1 => VMerge::Continue,
+@@ -264,13 +300,13 @@
+                 }
+             }
+             T_VERT_ALIGN => {
+-                if let [_, a, b, va, ..] = prl.operand {
++                if let [3, a, b, va @ 0..=2] = *prl.operand && a < b {
+                     let v = match va {
+                         1 => VAlign::Center,
+                         2 => VAlign::Bottom,
+                         _ => VAlign::Top,
+                     };
+-                    for c in *a..(*b).min(MAX_COLS as u8) {
++                    for c in a..b.min(MAX_COLS as u8) {
+                         set(&mut r.valign, c, v);
+                     }
+                 }
+@@ -291,9 +327,136 @@
+         r.fmt_rev = Some(rev);
+         r.old = Some(snap);
+     }
++    if r.ttp && r.grid_edges_complete && r.merges.is_empty() && r.fmt_rev.is_none() {
++        r.cell_padding = direct_cell_padding(papx, r.edges.len().saturating_sub(1));
++        r.tc_borders = unambiguous_tc80_lines(papx, r.edges.len().saturating_sub(1));
++    }
+     r
+ }
+ 
++// Retain explicit single-line TC80 sides when no row/range border competes.
++// The first cut does not resolve zero/nil, diagonals, RTL, or mixed border precedence.
++fn unambiguous_tc80_lines(papx: &[u8], count: usize) -> Vec<Option<Borders>> {
++    if count == 0 || count > MAX_COLS {
++        return Vec::new();
++    }
++    let mut tc80 = None;
++    let mut colors = [None; 4];
++    for prl in sprm::iter(papx) {
++        match prl.op {
++            T_DEF_TABLE if tc80.is_none() => {
++                let start = 3 + (count + 1) * 2;
++                if prl.operand.get(2) != Some(&(count as u8)) {
++                    return Vec::new();
++                }
++                tc80 = prl.operand.get(start..start + count * 20);
++                if tc80.is_none() {
++                    return Vec::new();
++                }
++            }
++            T_DEF_TABLE | 0xd605 | 0xd613 | 0xd620 | 0xd62f | 0xd662
++            | 0x560b | 0x5664 | rmark::T_WALL | rmark::T_PROP_RMARK => return Vec::new(),
++            op @ 0xd61a..=0xd61d => {
++                let expected = 4 * count;
++                if prl.operand.first().map(|b| usize::from(*b)) != Some(expected) || prl.operand.len() != 1 + expected {
++                    return Vec::new();
++                }
++                colors[usize::from(op - 0xd61a)] = Some(&prl.operand[1..]);
++            }
++            _ => {}
++        }
++    }
++    let Some(tc80) = tc80 else { return Vec::new() };
++    tc80.chunks_exact(20).enumerate().map(|(i, c)| {
++        let side = |k: usize| {
++            let raw = &c[4 + k * 4..8 + k * 4];
++            let [2..=96, 1, 0..=16, 0..=31] = raw else { return None };
++            let mut b = fmt::brc80(raw)?;
++            if let Some(cv) = colors[k] {
++                b.color = match &cv[i * 4..i * 4 + 4] {
++                    [r, g, b, 0] => Some(Rgb(*r, *g, *b)),
++                    [0, 0, 0, 255] => None,
++                    _ => return None,
++                };
++            }
++            Some(b)
++        };
++        let b = Borders { top: side(0), left: side(1), bottom: side(2), right: side(3), ..Default::default() };
++        b.any_visible().then_some(b)
++    }).collect()
++}
++
++// We preserve concrete twip margin values, not cell spacing (0xd633),
++/// legacy positioning gaps, style-dependent or unspecified size types.
++fn direct_cell_padding(papx: &[u8], count: usize) -> Vec<[Option<f32>; 4]> {
++    if count == 0 || count > MAX_COLS {
++        return Vec::new();
++    }
++    let mut default = [None; 4];
++    let mut direct = Vec::new();
++    for prl in sprm::iter(papx) {
++        if !matches!(prl.op, 0xd632 | 0xd634) {
++            continue;
++        }
++        let [6, first, lim, mask, 3, lo, hi] = *prl.operand else { continue; };
++        let value = i16::from_le_bytes([lo, hi]);
++        if mask == 0 || mask > 15 || !(0..=31_680).contains(&value) {
++            continue;
++        }
++        let sides = |target: &mut [Option<f32>; 4]| {
++            for (side, bit) in target.iter_mut().zip([1, 2, 4, 8]) {
++                if mask & bit != 0 {
++                    *side = Some(f32::from(value) / 20.0);
++                }
++            }
++        };
++        if prl.op == 0xd634 {
++            if (first, lim) == (0, 1) {
++                sides(&mut default);
++            }
++        } else if first < lim && usize::from(lim) <= count {
++            if direct.is_empty() {
++                direct.resize(count, [None; 4]);
++            }
++            for margins in &mut direct[usize::from(first)..usize::from(lim)] {
++                sides(margins);
++            }
++        }
++    }
++    if default.iter().any(Option::is_some) {
++        direct.resize(count, [None; 4]);
++        for margins in &mut direct {
++            for (side, inherited) in margins.iter_mut().zip(default) {
++                *side = side.or(inherited);
++            }
++        }
++    }
++    direct
++}
++
++/// Full TC80 records for a row whose edge count and ordinary cell flags agree.
++fn complete_tc80_row(operand: &[u8], edge_count: usize) -> Option<&[u8]> {
++    let n = usize::from(*operand.get(2)?);
++    if n == 0 || n > MAX_COLS || edge_count != n + 1 {
++        return None;
++    }
++    let tc = 3 + 2 * (n + 1);
++    let cells = operand.get(tc..tc + 20 * n)?;
++    cells.chunks_exact(20).all(|c| c[0] & 3 == 0).then_some(cells)
++}
++
++#[cfg(test)]
++#[test]
++fn tc80_fallback_requires_a_complete_ordinary_row() {
++    let mut row = [0; 27];
++    row[2] = 1;
++    assert_eq!(complete_tc80_row(&row, 2).map(<[u8]>::len), Some(20));
++    assert_eq!(complete_tc80_row(&row[..26], 2), None);
++    assert_eq!(complete_tc80_row(&row, 3), None);
++    row[7] = 1;
++    assert_eq!(complete_tc80_row(&row, 2), None);
++}
++
+ /// A finished paragraph plus the bookkeeping the block assembly needs.
+ pub(crate) struct ParaOut {
+     pub(crate) para: Paragraph,
+@@ -307,8 +470,28 @@
+ /// Rows that never close (or tables nested deeper than we model) degrade to paragraphs so
+ /// no text is lost.
+ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
++    assemble_with_dxa_report(paras, false, None).0
++}
++
++pub(crate) fn assemble_with_dxa_report(
++    paras: Vec<ParaOut>, source_balance: bool, native_blank_styles: Option<&StyleSheet>,
++) -> (Blocks, bool) {
++    // Model paragraph styles already include their raw STSH base chain. Copy
++    // only spacing values, with direct mark properties taking precedence, so
++    // its heading/numbering/character formatting cannot leak into a blank.
++    let mut native_style_spacing = std::collections::HashMap::new();
++    if let Some(styles) = native_blank_styles {
++        for st in &styles.styles {
++            let spaces = (st.kind == StyleKind::Paragraph).then_some((
++                st.para.space_before, st.para.space_after,
++            ));
++            native_style_spacing.entry(st.id.as_str()).or_insert(spaces);
++        }
++    }
++    let mut applied_dxa = false;
+     let mut out: Blocks = Vec::new();
+     let mut rows: Vec<Row> = Vec::new();
++    let mut row_grids: Vec<(Vec<f32>, Vec<VMerge>, u64)> = Vec::new();
+     let mut cells: Vec<Cell> = Vec::new();
+     let mut cell: Blocks = Vec::new();
+     let mut grid: Vec<f32> = Vec::new();
+@@ -319,7 +502,25 @@
+     let mut old_indent: Option<Option<f32>> = None;
+     let mut open = false;
+     let mut depth_seen = 0u32;
++    let mut native_layout_unset = true;
++    let mut dxa_consistent = true;
++    let mut dxa_span = None;
++    let mut dxa_has_range = false;
++    let mut dxa_has_checked_padding = false;
++    let mut dxa_padded_blocked = false;
++    #[derive(Clone, Copy, PartialEq)]
++    enum DeclaredWidth { Fixed(u16), AutoFit(u16) }
++    let mut dxa_declared = None;
++    let mut dxa_declared_blocked = false;
+ 
++    // A table taking the new lane may only change tblLayout. Do not let
++    // these newly admitted padding records activate #75's expanded-width rule.
++    let preferred_grid = |span: Option<(i16, i16)>, consistent: bool, has_range: bool,
++                          checked_padding: bool, blocked: bool, depth: u32| {
++        span.filter(|_| consistent && (source_balance || has_range)
++            && (!checked_padding || (!has_range && !blocked && depth == 1)))
++    };
++
+     fn flush_cell(cells: &mut Vec<Cell>, cell: &mut Blocks) {
+         let mut blocks = std::mem::take(cell);
+         if blocks.is_empty() {
+@@ -374,9 +575,27 @@
+     }
+     fn build_row(mut cells: Vec<Cell>, info: &RowInfo) -> Row {
+         // Per-cell overrides first (sprm cell indices count pre-merge cells), then merges.
++        let tc_matches_cells = info.ttp && info.grid_edges_complete
++            && info.edges.len() == cells.len() + 1 && info.merges.is_empty()
++            && info.fmt_rev.is_none();
+         for (i, c) in cells.iter_mut().enumerate() {
+             let idx = i as u8;
+             apply_cell_props(&mut c.props, idx, info);
++            if tc_matches_cells {
++                if c.props.valign.is_none() {
++                    c.props.valign = info.tc_valign.get(i).copied().flatten();
++                }
++                if let Some(bs) = info.tc_borders.get(i) {
++                    c.props.borders = *bs;
++                }
++                if let Some(&padding) = info.cell_padding.get(i) {
++                    if let [Some(top), Some(left), Some(bottom), Some(right)] = padding {
++                        c.props.margins = Some([top, left, bottom, right]);
++                    } else if padding.iter().any(Option::is_some) {
++                        c.props.partial_margins = Some(padding);
++                    }
++                }
++            }
+             if let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref()) {
+                 let mut old_props = CellProps { span: 1, ..Default::default() };
+                 apply_cell_props(&mut old_props, idx, old_info);
+@@ -428,7 +647,67 @@
+         }
+         Row { props: row_props, cells, controls: Default::default() }
+     }
+-    fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool) {
++    // A row's physical widths alone do not convey its positions on the shared
++    // OOXML grid. Map only complete, strictly increasing, common-origin TDef rows;
++    // leave malformed/legacy shapes and revisions on their existing path.
++    fn shared_grid(rows: &mut [Row], row_edges: &[(Vec<f32>, Vec<VMerge>, u64)]) -> Option<Vec<f32>> {
++        if rows.len() != row_edges.len() {
++            return None;
++        }
++        let origin = *row_edges.first()?.0.first()?;
++        let mut all = std::collections::BTreeSet::new();
++        for (r, (e, _, _)) in rows.iter().zip(row_edges) {
++            if e.len() != r.cells.len() + 1 || e.first() != Some(&origin)
++                || e.windows(2).any(|w| w[0] >= w[1])
++                || r.cells.iter().any(|c| c.span() != 1 || c.props.fmt_change.is_some())
++                || r.props.fmt_change.is_some()
++            {
++                return None;
++            }
++            for x in e {
++                // These values originate in signed twips.
++                all.insert((x * 20.0).round() as i16);
++                if all.len() > MAX_COLS + 1 {
++                    return None;
++                }
++            }
++        }
++        let all: Vec<_> = all.into_iter().collect();
++        // TC continuations only follow a merge covering the identical extent
++        // in the immediately preceding row. Preserve all cell block content.
++        let mut previous = Vec::new();
++        let mut next = Vec::new();
++        for (r, (e, tc, direct)) in rows.iter_mut().zip(row_edges) {
++            next.clear();
++            let mut pos = e.iter().map(|x| all.partition_point(|at| *at < (x * 20.0).round() as i16));
++            let mut i = pos.next().unwrap_or(0);
++            for (index, (c, j)) in r.cells.iter_mut().zip(pos).enumerate() {
++                c.props.span = (j - i) as u32;
++                let continues = previous.binary_search(&(i, j)).is_ok();
++                if direct & (1 << index) == 0 {
++                    match tc.get(index) {
++                        Some(VMerge::Restart) => c.props.vmerge = VMerge::Restart,
++                        Some(VMerge::Continue) if continues => c.props.vmerge = VMerge::Continue,
++                        _ => {}
++                    }
++                }
++                if c.props.vmerge == VMerge::Restart
++                    || c.props.vmerge == VMerge::Continue && continues
++                {
++                    next.push((i, j));
++                }
++                i = j;
++            }
++            r.props.grid_after = (all.len() - 1 - i) as u32;
++            std::mem::swap(&mut previous, &mut next);
++        }
++        Some(all.windows(2).map(|w| (i32::from(w[1]) - i32::from(w[0])) as f32 / 20.0).collect())
++    }
++    #[allow(clippy::too_many_arguments)]
++    fn flush_table(out: &mut Blocks, rows: &mut Vec<Row>, row_grids: &mut Vec<(Vec<f32>, Vec<VMerge>, u64)>,
++                   cells: &mut Vec<Cell>, cell: &mut Blocks, grid: &[f32], props: &TableProps, nested: bool,
++                   native_layout_unset: bool, preferred_dxa: Option<(i16, i16)>, has_expanded_width_hint: bool,
++                   checked_declared: Option<DeclaredWidth>, applied_dxa: &mut bool) {
+         if !cells.is_empty() || !cell.is_empty() {
+             flush_cell(cells, cell);
+             // A stray trailing row (no TTP of its own): size its cells from the grid.
+@@ -451,21 +730,48 @@
+                 }
+             }
+         } else {
++            let complete_rows = rows.len() == row_grids.len();
++            let legacy_grid = complete_rows && native_layout_unset
++                && crate::native_table_layout::constant_grid(row_grids.iter().map(|(edges, _, _)| edges.as_slice()));
++            let preferred_grid = complete_rows && preferred_dxa.is_some() && rows.len() >= 2
++                && row_grids.iter().all(|(edges, _, _)| !edges.is_empty());
++            let common = shared_grid(rows, row_grids);
++            let mut props = props.clone();
++            if (legacy_grid || preferred_grid) && common.is_some() {
++                *applied_dxa |= preferred_grid && !legacy_grid && !props.fixed && !has_expanded_width_hint;
++                if preferred_grid && props.width.is_none() && props.width_pct.is_none() {
++                    if let Some(DeclaredWidth::Fixed(twips)) = checked_declared {
++                        props.width = Some(f32::from(twips) / 20.0);
++                    } else if has_expanded_width_hint && let Some((left, right)) = preferred_dxa {
++                        // Existing #75 path; unchanged for non-checked and prior positives.
++                        props.width = Some((i32::from(right) - i32::from(left)) as f32 / 20.0);
++                    }
++                }
++                props.fixed = true;
++            } else if let Some(DeclaredWidth::AutoFit(twips)) = checked_declared
++                && !props.fixed && props.width.is_none() && props.width_pct.is_none()
++                && complete_rows && common.is_some()
++                && crate::native_table_layout::constant_grid(row_grids.iter().map(|(e, _, _)| e.as_slice()))
++            {
++                // No grid, cell, layout or document balance changes on this path.
++                props.width = Some(f32::from(twips) / 20.0);
++            }
+             out.push(Arc::new(Block::Table(Table {
+-                props: props.clone(),
+-                grid: grid.to_vec(),
++                props,
++                grid: common.unwrap_or_else(|| grid.to_vec()),
+                 rows: std::mem::take(rows),
+                 controls: Default::default(),
+             })));
+         }
+         rows.clear();
++        row_grids.clear();
+     }
+ 
+     for p in paras {
+         let Some(info) = p.row else {
+             if open {
+                 finalize_table_change(&mut props, tbl_rev.take(), old_borders.take(), old_align.take(), old_indent.take());
+-                flush_table(&mut out, &mut rows, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
++                flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, preferred_grid(dxa_span, dxa_consistent, dxa_has_range, dxa_has_checked_padding, dxa_padded_blocked, depth_seen), dxa_has_range, dxa_declared.filter(|_| !dxa_declared_blocked && depth_seen == 1), &mut applied_dxa);
+                 grid.clear();
+                 // Table props are per-table (first row carrying the sprm wins within the
+                 // table): reset the accumulator so one table's borders, align, indent and
+@@ -475,6 +781,14 @@
+                 props = TableProps::default();
+                 open = false;
+                 depth_seen = 0;
++                native_layout_unset = true;
++                dxa_consistent = true;
++                dxa_span = None;
++                dxa_has_range = false;
++                dxa_has_checked_padding = false;
++                dxa_padded_blocked = false;
++                dxa_declared = None;
++                dxa_declared_blocked = false;
+             }
+             out.push(para_block(p.para));
+             continue;
+@@ -483,6 +797,8 @@
+             open = true;
+         }
+         depth_seen = depth_seen.max(info.depth);
++        dxa_padded_blocked |= info.native_padded_dxa_blocked || info.fmt_rev.is_some();
++        dxa_declared_blocked |= info.native_declared_dxa_blocked || info.fmt_rev.is_some();
+         if grid.is_empty() {
+             // Column widths from the table's first `sprmTDefTable`.
+             grid = info.edges.windows(2).take(MAX_COLS).map(|w| (w[1] - w[0]).max(0.0)).collect();
+@@ -530,13 +846,46 @@
+             let row_end_only = row_end_only && !cells.is_empty();
+             if !p.para.text.is_empty() {
+                 cell.push(para_block(p.para));
++            } else if native_blank_styles.is_some() && !info.ttp && info.in_table && info.depth <= 1
++                && cell.is_empty() && p.para.runs.is_empty() && p.para.objects.is_empty()
++                && p.para.section.is_none() && p.para.props.fmt_change.is_none()
++                && let Some(line) = info.native_empty_cell_exact_line
++            {
++                let mut blank = Paragraph::new();
++                let (before, after) = p.para.props.style.as_deref()
++                    .and_then(|id| native_style_spacing.get(id).copied().flatten())
++                    .unwrap_or_default();
++                blank.props.line_spacing = Some(LineSpacing::Exactly(line));
++                if p.para.props.space_before_auto != Some(true) {
++                    blank.props.space_before = p.para.props.space_before.or(before);
++                }
++                if p.para.props.space_after_auto != Some(true) {
++                    blank.props.space_after = p.para.props.space_after.or(after);
++                }
++                cell.push(para_block(blank));
+             }
+             if !row_end_only {
+                 flush_cell(&mut cells, &mut cell);
+             }
+             if info.ttp {
++                native_layout_unset &= info.native_layout_unset && info.depth <= 1;
++                let declared = if let Some(e) = info.native_preferred_dxa.filter(|_| info.depth <= 1) {
++                    dxa_has_range |= e.expanded_hint;
++                    dxa_has_checked_padding |= e.checked_padding;
++                    dxa_consistent &= *dxa_span.get_or_insert(e.span) == e.span;
++                    e.checked_declared.map(DeclaredWidth::Fixed)
++                } else {
++                    dxa_consistent = false;
++                    info.native_autofit_dxa.map(DeclaredWidth::AutoFit)
++                };
++                if let Some(w) = declared {
++                    dxa_declared_blocked |= *dxa_declared.get_or_insert(w) != w;
++                } else {
++                    dxa_declared_blocked = true;
++                }
+                 let row = build_row(std::mem::take(&mut cells), &info);
+                 rows.push(row);
++                row_grids.push(if info.grid_edges_complete && info.merges.is_empty() && info.fmt_rev.is_none() { (info.edges, info.tc_vmerge, info.vmerge_direct) } else { Default::default() });
+             }
+         } else {
+             cell.push(para_block(p.para));
+@@ -544,9 +893,9 @@
+     }
+     if open {
+         finalize_table_change(&mut props, tbl_rev, old_borders, old_align, old_indent);
+-        flush_table(&mut out, &mut rows, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
++        flush_table(&mut out, &mut rows, &mut row_grids, &mut cells, &mut cell, &grid, &props, depth_seen > 1, native_layout_unset, preferred_grid(dxa_span, dxa_consistent, dxa_has_range, dxa_has_checked_padding, dxa_padded_blocked, depth_seen), dxa_has_range, dxa_declared.filter(|_| !dxa_declared_blocked && depth_seen == 1), &mut applied_dxa);
+     }
+-    out
++    (out, applied_dxa)
+ }
+ 
+ /// Cell-edge positions (points) from a `sprmTDefTable` operand: cb u16, itcMac u8, then
+diff --git a/crates/doc-binary/src/native_table_layout.rs b/crates/doc-binary/src/native_table_layout.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/doc-binary/src/native_table_layout.rs
+@@ -0,0 +1,410 @@
++//! Narrow native WPS table layout evidence, for the isolated DOCX export lane.
++use crate::sprm;
++
++const NORMAL_TABLE: u16 = 0x000B;
++const T_STYLE: u16 = 0x563A;
++const T_DEF: u16 = 0xD608;
++const T_AUTOFIT: u16 = 0x3615;
++
++fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
++    Some(u16::from_le_bytes(bytes.get(at..at.checked_add(2)?)?.try_into().ok()?))
++}
++
++pub(crate) fn source_gate(opt_in: bool, origin: bool, table: &[u8], stsh: Option<(u32,u32)>) -> bool {
++    if !opt_in || !origin { return false; }
++    let result = || {
++        let (off, len) = stsh?;
++        let off = usize::try_from(off).ok()?;
++        let len = usize::try_from(len).ok()?;
++        normal_tapx_unset(table.get(off..off.checked_add(len)?)?)
++    };
++    result() == Some(true)
++}
++
++// Only the root Normal Table style is supported: no based-on or conditional
++// collapse, no inherited AutoFit guess for unsupported styles.
++fn normal_tapx_unset(sheet: &[u8]) -> Option<bool> {
++    let header = usize::from(u16_at(sheet, 0)?);
++    if header < 4 || u16_at(sheet, 2)? <= NORMAL_TABLE { return None; }
++    let base = usize::from(u16_at(sheet, 4)?);
++    if !matches!(base, 10 | 18) { return None; }
++    let mut at = 2 + header;
++    for index in 0..=NORMAL_TABLE {
++        let size = usize::from(u16_at(sheet, at)?);
++        at += 2;
++        let std = sheet.get(at..at + size)?;
++        at += size;
++        if index != NORMAL_TABLE { continue; }
++        if u16_at(std, 0)? & 0x0fff != 0x69 || u16_at(std, 2)? != 0xfff3 || u16_at(std, 4)? & 0xf != 3 {
++            return Some(false);
++        }
++        let end_name = base + 2 + usize::from(u16_at(std, base)?) * 2;
++        if u16_at(std, end_name)? != 0 { return None; }
++        let mut group = end_name + 2;
++        let mut tapx = &[][..];
++        for i in 0..3 {
++            let n = usize::from(u16_at(std, group)?);
++            let value = std.get(group + 2..group + 2 + n)?;
++            if i == 0 { tapx = value; }
++            group += 2 + n + (n & 1);
++        }
++        if group != std.len() { return None; }
++        let mut parsed = 0usize;
++        for p in sprm::iter(tapx) {
++            parsed += 2 + p.operand.len();
++            match p.op {
++                T_STYLE if p.operand == [11, 0] => {}
++                0xd634 if p.operand.first() == Some(&6) && p.operand.len() == 7 => {}
++                _ => return Some(false), // including explicit AutoFit and unknown style overrides
++            }
++        }
++        return Some(parsed == tapx.len());
++    }
++    None
++}
++
++pub(crate) fn row_unset(papx: &[u8]) -> bool {
++    let mut parsed = 0usize;
++    let mut def = false;
++    let mut style = false;
++    for p in sprm::iter(papx) {
++        parsed += 2 + p.operand.len();
++        match p.op {
++            T_AUTOFIT => return false, // explicit On, explicit Off, and invalid remain unchanged
++            T_STYLE if !style && p.operand == [11, 0] => style = true,
++            T_STYLE => return false,
++            T_DEF if !def => def = true,
++            T_DEF => return false,
++            // Preferred widths, geometry edits/redirects, and table revisions
++            // are deliberately outside this missing-layout experiment.
++            0xf614 | 0xf617 | 0xf618 | 0xd635 | 0x7621 | 0x5622 | 0x7623
++                | 0x5624 | 0x5625 | 0x6646 | 0x646b | 0x3668 | 0xd667 => return false,
++            _ => {}
++        }
++    }
++    parsed == papx.len() && def && style
++}
++
++// Separate opt-in for a narrower WPS width-hint pattern. The caller
++// still verifies native origin, root Normal Table style, and absence of a
++// piece override. For fixed layout each hint must corroborate its TDefTable edge,
++// not just the total width. One trailing zero is PAPX word alignment.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(crate) struct PreferredDxa {
++    pub span: (i16, i16),
++    pub expanded_hint: bool,
++    pub checked_padding: bool,
++    /// Exact explicit sprmTTableWidth; the grid is corroboration, not the source.
++    pub checked_declared: Option<u16>,
++}
++
++pub(crate) fn preferred_dxa_span(papx: &[u8], checked_main: bool) -> Option<PreferredDxa> {
++    dxa_span(papx, WidthRule::Fixed { checked_main })
++}
++
++// An explicit AutoFit row may carry independent cell preferences. Only its
++// own post-style DXA declaration can supply tblW. Never promote this to fixed.
++pub(crate) fn autofit_dxa_width(papx: &[u8]) -> Option<u16> {
++    dxa_span(papx, WidthRule::AutoFit)?.checked_declared
++}
++
++enum WidthRule {
++    Fixed { checked_main: bool },
++    AutoFit,
++}
++
++fn dxa_span(papx: &[u8], rule: WidthRule) -> Option<PreferredDxa> {
++    const CELL_CAP: usize = 63;
++    let (checked_main, autofit) = match rule {
++        WidthRule::Fixed { checked_main } => (checked_main, false),
++        WidthRule::AutoFit => (true, true),
++    };
++    let mut explicit_on = false;
++    let mut zero_after = false;
++    let mut parsed = 0usize;
++    let mut style = false;
++    let mut total: Option<u16> = None;
++    let mut def: Option<&[u8]> = None;
++    let mut hints = [None::<u16>; CELL_CAP];
++    let mut extension: Option<usize> = None;
++    let mut has_range = false;
++    let mut padding_limit = 0;
++    let mut used_checked_padding = false;
++    let mut width_follows_root_style = false;
++    for prop in sprm::iter(papx) {
++        let b = prop.operand;
++        parsed += 2 + b.len();
++        if autofit && !style && prop.sgc() == 5 && prop.op != T_STYLE { return None; }
++        match prop.op {
++            T_STYLE if !style && b == [11, 0] => style = true,
++            T_AUTOFIT if autofit && !explicit_on && b == [1] => explicit_on = true,
++            0xf618 if autofit && !zero_after && b == [3, 0, 0] => zero_after = true,
++            T_DEF if def.is_none() => def = Some(b),
++            0xf614 if total.is_none() && b.len() == 3 && b[0] == 3 => {
++                total = Some(u16_at(b, 1)?);
++                // sprmTIstd resets the preferred width; a prior width is not active.
++                width_follows_root_style = style;
++            }
++            0xd635 if b.len() == 6 && b[0] == 5 && b[3] == 3 && b[1] < b[2] => {
++                let width = u16_at(b, 4)?;
++                let slots = hints.get_mut(usize::from(b[1])..usize::from(b[2]))?;
++                has_range |= slots.len() > 1;
++                for slot in slots {
++                    if slot.replace(width).is_some() { return None; }
++                }
++            }
++            // Direct single-side DXA padding is already serialized separately.
++            // Its exact value must not become a table-width override.
++            0xd632 if !autofit => {
++                let [6, first, limit, side, 3, lo, hi] = *b else { return None; };
++                let twips = i16::from_le_bytes([lo, hi]);
++                let legacy = matches!(side, 2 | 8) && twips == 0;
++                if first >= limit || (!legacy && !(checked_main
++                    && matches!(side, 1 | 2 | 4 | 8) && (0..=31_680).contains(&twips)))
++                {
++                    return None;
++                }
++                used_checked_padding |= !legacy;
++                padding_limit = padding_limit.max(usize::from(limit));
++            }
++            0xd5ff if b.len() == 5 && b[..3] == [4, 1, 0] && b[4] == 0 && extension.is_none() => {
++                extension = Some(usize::from(b[3]));
++            }
++            // These verified row properties do not override the layout
++            // rule or the edge grid: alignment, height, borders, shading, padding.
++            0x5400 | 0x548a | 0x9407 | 0x9601 | 0x3403 | 0x3466 | 0xd605 | 0xd613
++                | 0xd61a | 0xd61b | 0xd61c | 0xd61d | 0xd634 => {}
++            0x6646 | 0x646b => return None, // indirect properties / revision
++            _ if prop.sgc() != 5 => {}
++            _ => return None, // includes AutoFit, alternate widths, unknown properties
++        }
++    }
++    if !style || !matches!(papx.get(parsed..)?, [] | [0]) { return None; }
++    if autofit && !(explicit_on && width_follows_root_style) { return None; }
++    let def = def?;
++    let count = usize::from(*def.get(2)?);
++    if autofit && (count < 2 || def.len() != 5 + 22 * count) { return None; }
++    if count == 0 || count > CELL_CAP || padding_limit > count || extension.is_some_and(|n| n != count)
++        || hints[count..].iter().any(Option::is_some)
++    {
++        return None;
++    }
++    let total = total?;
++    if !(1..=31_680).contains(&total) { return None; }
++    let first = i16::from_le_bytes(def.get(3..5)?.try_into().ok()?);
++    let mut left = first;
++    for (i, hint) in hints[..count].iter().enumerate() {
++        let at = 5 + 2 * i;
++        let right = i16::from_le_bytes(def.get(at..at + 2)?.try_into().ok()?);
++        let width = (*hint)?;
++        if right <= left || (autofit && !(1..=31_680).contains(&width))
++            || (!autofit && i32::from(right) - i32::from(left) != i32::from(width))
++        {
++            return None;
++        }
++        left = right;
++    }
++    (i32::from(left) - i32::from(first) == i32::from(total))
++        .then_some(PreferredDxa {
++            span: (first, left),
++            expanded_hint: has_range,
++            checked_padding: used_checked_padding,
++            checked_declared: (checked_main && width_follows_root_style).then_some(total),
++        })
++}
++
++// A checked padded table requires that non-terminal table marks neither
++// carry alternate AutoFit nor lose part of the relevant source evidence.
++pub(crate) fn nonrow_dxa_vetoes(papx: &[u8]) -> (bool, bool) {
++    let mut parsed = 0usize;
++    let mut alternate_width = false;
++    for prop in sprm::iter(papx) {
++        parsed += 2 + prop.operand.len();
++        if matches!(prop.op, T_AUTOFIT | 0x6646 | 0x646b) {
++            return (true, true);
++        }
++        alternate_width |= matches!(prop.op, 0xf614 | 0xf617 | 0xf618);
++    }
++    let uncertain = !matches!(papx.get(parsed..), Some([] | [0]));
++    (uncertain, uncertain || alternate_width)
++}
++
++#[cfg(test)]
++#[test]
++fn native_preferred_dxa_requires_exact_complete_grid() {
++    fn row() -> Vec<u8> {
++        vec![
++            0x3a, 0x56, 11, 0, // Normal Table
++            0x14, 0xf6, 3, 0xe3, 0x22, // 8931 twips
++            0x08, 0xd6, 8, 0, 2, 0xc7, 0xff, 0x44, 0x06, 0xaa, 0x22,
++            0x35, 0xd6, 5, 0, 1, 3, 0x7d, 0x06, // 1661 twips
++            0x35, 0xd6, 5, 1, 2, 3, 0x66, 0x1c, // 7270 twips
++        ]
++    }
++    let correctly_sized = row();
++    assert_eq!(preferred_dxa_span(&correctly_sized, false), Some(PreferredDxa { span: (-57, 8874), expanded_hint: false, checked_padding: false, checked_declared: None }));
++    let range = vec![
++        0x3a, 0x56, 11, 0,
++        0x14, 0xf6, 3, 0x20, 3,
++        0x08, 0xd6, 8, 0, 2, 0, 0, 0x90, 1, 0x20, 3,
++        0x35, 0xd6, 5, 0, 2, 3, 0x90, 1,
++        0x32, 0xd6, 6, 0, 2, 2, 3, 0, 0,
++    ];
++    assert_eq!(preferred_dxa_span(&range, false), Some(PreferredDxa { span: (0, 800), expanded_hint: true, checked_padding: false, checked_declared: None }));
++    let mut overshoot = range.clone();
++    overshoot[24] = 3;
++    assert_eq!(preferred_dxa_span(&overshoot, false), None);
++    let mut overlap = range.clone();
++    overlap.extend([0x35, 0xd6, 5, 1, 2, 3, 0x90, 1]);
++    assert_eq!(preferred_dxa_span(&overlap, false), None);
++    let mut padded = row();
++    padded.push(0);
++    assert_eq!(preferred_dxa_span(&padded, false), Some(PreferredDxa { span: (-57, 8874), expanded_hint: false, checked_padding: false, checked_declared: None }));
++    assert!(!row_unset(&padded)); // do not change the existing no-preference guard
++    for (idx, value) in [(6, 2), (7, 0xe4), (20, 2), (21, 2), (22, 0x7c), (28, 0)] {
++        let mut invalid = row();
++        invalid[idx] = value;
++        assert_eq!(preferred_dxa_span(&invalid, false), None, "{idx}");
++    }
++    assert_eq!(preferred_dxa_span(&correctly_sized[..correctly_sized.len()-1], false), None);
++    for autofit in [0, 1, 2] {
++        let mut invalid = row();
++        invalid.extend([0x15, 0x36, autofit]);
++        assert_eq!(preferred_dxa_span(&invalid, false), None);
++    }
++}
++
++#[test]
++fn native_preferred_dxa_padding_is_checked_and_never_overrides_autofit() {
++    let row = [
++        0x3a, 0x56, 11, 0,
++        0x14, 0xf6, 3, 0x20, 3,
++        0x08, 0xd6, 8, 0, 2, 0, 0, 0x90, 1, 0x20, 3,
++        0x35, 0xd6, 5, 0, 1, 3, 0x90, 1,
++        0x35, 0xd6, 5, 1, 2, 3, 0x90, 1,
++    ];
++    for side in [1, 2, 4, 8] {
++        for twips in [57i16, 85, 31_680] {
++            let [lo, hi] = twips.to_le_bytes();
++            let mut padded = row.to_vec();
++            padded.extend([0x32, 0xd6, 6, 0, 2, side, 3, lo, hi]);
++            assert_eq!(preferred_dxa_span(&padded, false), None);
++            assert_eq!(preferred_dxa_span(&padded, true), Some(PreferredDxa { span: (0, 800), expanded_hint: false, checked_padding: true, checked_declared: Some(800) }));
++            for af in [0, 1, 2] {
++                let mut explicit = padded.clone();
++                explicit.extend([0x15, 0x36, af]);
++                assert_eq!(preferred_dxa_span(&explicit, true), None);
++                assert_eq!(nonrow_dxa_vetoes(&[0x15, 0x36, af]), (true, true));
++            }
++        }
++    }
++    for bad_padding in [
++        [6, 0, 2, 3, 3, 57, 0], // compound mask
++        [6, 0, 3, 1, 3, 57, 0], // out of bounds
++        [6, 2, 2, 1, 3, 57, 0], // empty range
++        [6, 0, 2, 1, 2, 57, 0], // not ftsDxa
++        [6, 0, 2, 1, 3, 0xff, 0xff], // negative
++        [6, 0, 2, 1, 3, 0xc1, 0x7b], // 31,681
++    ] {
++        let mut invalid = row.to_vec();
++        invalid.extend([0x32, 0xd6]);
++        invalid.extend(bad_padding);
++        assert_eq!(preferred_dxa_span(&invalid, true), None, "{bad_padding:?}");
++    }
++    assert_eq!(nonrow_dxa_vetoes(&[0]), (false, false));
++    assert_eq!(nonrow_dxa_vetoes(&[0x15, 0x36]), (true, true));
++    assert_eq!(nonrow_dxa_vetoes(&[0x46, 0x66, 0, 0, 0, 0]), (true, true));
++}
++
++#[test]
++fn checked_native_declared_width_requires_post_style_source_agreement() {
++    let style = [0x3a, 0x56, 11, 0];
++    let width = [0x14, 0xf6, 3, 0x20, 3];
++    let grid = [
++        0x08, 0xd6, 8, 0, 2, 0, 0, 0x90, 1, 0x20, 3,
++        0x35, 0xd6, 5, 0, 1, 3, 0x90, 1,
++        0x35, 0xd6, 5, 1, 2, 3, 0x90, 1,
++    ];
++    let native = [&style[..], &width, &grid].concat();
++    let source = |b: &[u8]| preferred_dxa_span(b, true).and_then(|e| e.checked_declared);
++    assert_eq!(source(&native), Some(800));
++    assert_eq!(preferred_dxa_span(&native, false).unwrap().checked_declared, None);
++    let before_style = [&width[..], &style, &grid].concat();
++    assert!(preferred_dxa_span(&before_style, true).is_some());
++    assert_eq!(source(&before_style), None);
++    assert_eq!(source(&[&style[..], &grid].concat()), None);
++    assert_eq!(source(&[&native[..], &width].concat()), None);
++    for mut_state in [[1, 0, 0], [2, 0x20, 3], [3, 0x21, 3], [3, 0xff, 0xff]] {
++        let mut changed = native.clone();
++        changed[6..9].copy_from_slice(&mut_state);
++        assert_eq!(source(&changed), None);
++    }
++    assert_eq!(nonrow_dxa_vetoes(&width), (false, true));
++    for op in [0x17, 0x18] {
++        assert_eq!(nonrow_dxa_vetoes(&[op, 0xf6, 3, 0, 0]), (false, true));
++    }
++}
++
++// Each accepted geometry originates in one complete TDefTable. Require two
++// real, identical multicell rows and identical extents on every row. A row
++// covering that same extent in one cell is an ordinary full-width band.
++pub(crate) fn constant_grid<'a>(rows: impl IntoIterator<Item = &'a [f32]>) -> bool {
++    let mut span = None;
++    let mut canonical: Option<&[f32]> = None;
++    let mut repeated = 0;
++    for edges in rows {
++        let Some((&first, _)) = edges.split_first() else { return false; };
++        let Some(&last) = edges.last() else { return false; };
++        if edges.len() < 2 || edges.iter().any(|x| !x.is_finite()) || edges.windows(2).any(|w| w[0] >= w[1]) {
++            return false;
++        }
++        if span.is_some_and(|v| v != (first, last)) { return false; }
++        span = Some((first, last));
++        if edges.len() > 2 {
++            if canonical.is_some_and(|v| v != edges) { return false; }
++            canonical = Some(edges);
++            repeated += 1;
++        }
++    }
++    repeated >= 2
++}
++
++#[cfg(test)]
++#[test]
++fn native_table_evidence_has_independent_negative_controls() {
++    // Minimal STSH with 11 empty slots then a paragraph-free root table style.
++    let fixture = |tapx: &[u8]| {
++        let mut s = vec![4,0,12,0,10,0];
++        s.extend([0;22]);
++        let mut style = vec![0x69,0,0xf3,0xff,3,0,0,0,0,0,0,0,0,0];
++        style.extend_from_slice(&(tapx.len() as u16).to_le_bytes());
++        style.extend_from_slice(tapx);
++        if tapx.len()%2 != 0 { style.push(0); }
++        style.extend([0;4]);
++        s.extend_from_slice(&(style.len() as u16).to_le_bytes());
++        s.extend(style);
++        s
++    };
++    let s = fixture(&[0x3a,0x56,11,0]);
++    let at = Some((0,s.len() as u32));
++    assert!(source_gate(true,true,&s,at));
++    assert!(!source_gate(true,false,&s,at)); // ordinary DOC provenance
++    assert!(!source_gate(false,true,&s,at));
++    assert!(!source_gate(true,true,&s,None));
++    let style_on = fixture(&[0x15,0x36,1]);
++    assert!(!source_gate(true,true,&style_on,Some((0,style_on.len() as u32))));
++    let row = [0x3a,0x56,11,0, 8,0xd6,4,0,1,0,0];
++    assert!(row_unset(&row));
++    for flag in [0,1,2] {
++        assert!(!row_unset(&[row.as_slice(), &[0x15,0x36,flag]].concat()));
++    }
++    assert!(!row_unset(&row[..row.len()-1]));
++    assert!(constant_grid([&[0.,4.][..], &[0.,1.,4.], &[0.,1.,4.]]));
++    assert!(!constant_grid([&[0.,1.,4.][..], &[0.,2.,4.]])); // equal width, inconsistent interiors
++    assert!(!constant_grid([&[0.,1.,4.][..], &[0.,1.,4.], &[0.,5.]])); // a different extent
++    assert!(!constant_grid([&[0.,1.,4.][..], &[]])); // missing/unsafe row
++    assert!(!constant_grid([&[0.,0.,4.][..], &[0.,0.,4.]]));
++    assert!(!constant_grid([&[0.,4.][..], &[0.,4.]])); // no multicell witness
++    // An explicit/invalid row must block the whole table, not just its grid vote.
++    assert!(![row_unset(&row), row_unset(&[row.as_slice(), &[0x15,0x36,1]].concat())].into_iter().all(|ok| ok));
++}
+diff --git a/crates/doc-binary/src/sections.rs b/crates/doc-binary/src/sections.rs
+--- a/crates/doc-binary/src/sections.rs
++++ b/crates/doc-binary/src/sections.rs
+@@ -2,7 +2,7 @@
+ //! the `Plcfhdd` stories of the header subdocument ([MS-DOC] §2.8.25, §2.9.244).
+ 
+ use craft_wordmodel::props::PropChange;
+-use craft_wordmodel::section::{Columns, SectionProps, SectionStart};
++use craft_wordmodel::section::{Columns, DocGrid, DocGridType, MAX_CHAR_SPACE, NumFormat, SectionProps, SectionStart};
+ 
+ use crate::fib::{Fib, pair};
+ use crate::rmark::{self, PropRMark, Revisions};
+@@ -37,7 +37,7 @@
+ }
+ 
+ /// Parse `PlcfSed` and each section's `Sepx` grpprl.
+-pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions) -> Vec<Section> {
++pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions, native_grid: bool, native_page_format: bool) -> Vec<Section> {
+     let Some((fc, lcb)) = fib.pair(pair::PLCF_SED) else { return Vec::new() };
+     let Some(plc) = table.get(fc as usize..(fc as usize).saturating_add(lcb as usize)) else { return Vec::new() };
+     // PlcSed: aCp[n+1] u32s + aSed[n] (Sed = fn 2, fcSepx 4, fnMpr 2, fcMpr 4).
+@@ -58,7 +58,8 @@
+         let mut page_num_start = 0;
+         // Sepx: cb u16, then a grpprl of section sprms.
+         let mut explicit_orient = false;
+-        let mut old_snap: Option<(SectionProps, bool, bool, u32)> = None;
++        let mut grid = GridSprms::default();
++        let mut old_snap: Option<(SectionProps, bool, bool, u32, GridSprms)> = None;
+         let mut prop_rmark = PropRMark::default();
+         if let Some(grpprl) =
+             word.get(fc_sepx as usize..).and_then(|sepx| sepx.get(..2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize)).and_then(|cb| {
+@@ -69,7 +70,7 @@
+             for prl in sprm::iter(grpprl) {
+                 match prl.op {
+                     rmark::S_WALL => {
+-                        old_snap = if rmark::wall_on(prl.operand) { Some((props.clone(), explicit_orient, restart, page_num_start)) } else { None };
++                        old_snap = if rmark::wall_on(prl.operand) { Some((props.clone(), explicit_orient, restart, page_num_start, grid)) } else { None };
+                     }
+                     rmark::S_PROP_RMARK | rmark::S_PROP_RMARK_90 => prop_rmark.apply(prl.operand),
+                     _ => {
+@@ -99,7 +100,10 @@
+                                     }
+                                 }
+                             }
+-                            _ => apply_section(&mut props, &prl),
++                            _ => {
++                                if native_grid { grid.apply(prl.op, prl.operand); }
++                                apply_section(&mut props, &prl, native_page_format);
++                            }
+                         }
+                     }
+                 }
+@@ -117,9 +121,11 @@
+         };
+         // Without an explicit orientation sprm, infer it from the page shape.
+         infer_orient(&mut props, explicit_orient);
+-        if let Some((mut old, old_explicit, old_restart, old_page_num_start)) = old_snap
++        props.doc_grid = grid.finish();
++        if let Some((mut old, old_explicit, old_restart, old_page_num_start, old_grid)) = old_snap
+             && let Some(rev) = prop_rmark.revision(revs)
+         {
++            old.doc_grid = old_grid.finish();
+             old.page_num_start = old_restart.then_some(old_page_num_start);
+             infer_orient(&mut old, old_explicit);
+             old.fmt_change = None;
+@@ -130,9 +136,73 @@
+     out
+ }
+ 
++#[derive(Clone, Copy, Default)]
++struct GridSprms {
++    mode: Option<u16>,
++    line: Option<i16>,
++    spacing: Option<i32>,
++}
++impl GridSprms {
++    fn apply(&mut self, op: u16, bytes: &[u8]) {
++        match (op, bytes) {
++            (0x5032, [a, b]) => self.mode = Some(u16::from_le_bytes([*a, *b])),
++            (0x9031, [a, b]) => self.line = Some(i16::from_le_bytes([*a, *b])),
++            (0x7030, [a, b, c, d]) => self.spacing = Some(i32::from_le_bytes([*a, *b, *c, *d])),
++            _ => {}
++        }
++    }
++    fn finish(self) -> Option<DocGrid> {
++        let kind = match self.mode? {
++            1 => DocGridType::LinesAndChars,
++            2 => DocGridType::Lines,
++            3 => DocGridType::SnapToChars,
++            _ => return None,
++        };
++        let twips = self.line.filter(|v| (20..=31680).contains(v))?;
++        let spacing = if kind == DocGridType::Lines { self.spacing.unwrap_or(0) } else { self.spacing? };
++        if !(-MAX_CHAR_SPACE..=MAX_CHAR_SPACE).contains(&spacing) { return None; }
++        Some(DocGrid { kind, line_pitch: f32::from(twips) / 20.0, char_space: spacing })
++    }
++}
++
++#[cfg(test)]
++#[test]
++fn native_grid_requires_active_mode_and_keeps_signed_pitch() {
++    let mut g = GridSprms::default();
++    g.apply(0x7030, &(-849_i32).to_le_bytes());
++    g.apply(0x9031, &[0x43, 0x02]);
++    assert!(g.finish().is_none());
++    for (raw, kind) in [(1, DocGridType::LinesAndChars), (2, DocGridType::Lines), (3, DocGridType::SnapToChars)] {
++        g.apply(0x5032, &[raw, 0]);
++        assert_eq!(g.finish(), Some(DocGrid { kind, line_pitch: 579.0 / 20.0, char_space: -849 }));
++    }
++    for raw in [0, 4] {
++        g.apply(0x5032, &[raw, 0]);
++        assert!(g.finish().is_none());
++    }
++}
++
++#[cfg(test)]
++#[test]
++fn native_number_in_dash_does_not_change_ordinary_doc_or_other_number_formats() {
++    for (native, raw, expected) in [
++        (true, 0x39, NumFormat::NumberInDash),
++        (false, 0x39, NumFormat::Decimal),
++        (true, 2, NumFormat::LowerRoman),
++        (false, 2, NumFormat::LowerRoman),
++        (true, 0x60, NumFormat::Decimal),
++        (false, 0x60, NumFormat::Decimal),
++    ] {
++        let mut props = SectionProps::default();
++        apply_section(&mut props, &Prl { op: S_NFC_PGN, operand: &[raw] }, native);
++        assert_eq!(props.page_num_format, expected);
++        assert_eq!(props.page_num_start, None);
++    }
++}
++
+ /// Apply a section sprm to the model's section properties. All the measurement sprms here
+ /// carry 16-bit twip operands ([MS-DOC] §2.6.4).
+-fn apply_section(s: &mut SectionProps, prl: &Prl) {
++fn apply_section(s: &mut SectionProps, prl: &Prl, native_page_format: bool) {
+     let tw = |v: i32| (v as f32 / 20.0).clamp(0.0, 1584.0);
+     let s16 = |prl: &Prl| -> Option<i16> {
+         match prl.operand {
+@@ -160,7 +230,15 @@
+         }
+         S_NFC_PGN => {
+             if let Some(&format) = prl.operand.first() {
+-                s.page_num_format = crate::list::num_format(format);
++                // SHA-pinned native WPS Huangshi footer: sprmSNfcPgn 0x39
++                // carries numberInDash, with PAGE cache "- 1 -". Limit this
++                // format to recognized native WPS export; ordinary DOC retains
++                // its existing supported-code behavior.
++                s.page_num_format = if native_page_format && format == 0x39 {
++                    NumFormat::NumberInDash
++                } else {
++                    crate::list::num_format(format)
++                };
+             }
+         }
+         // SBOrientationOperand ([MS-DOC] §2.9.236): 1 portrait, 2 landscape.
+diff --git a/crates/doc-binary/src/officeart.rs b/crates/doc-binary/src/officeart.rs
+--- a/crates/doc-binary/src/officeart.rs
++++ b/crates/doc-binary/src/officeart.rs
+@@ -339,6 +339,8 @@
+     pub(crate) posrelv: Option<u32>,
+     /// Distance from wrapped text (left, top, right, bottom), EMUs.
+     pub(crate) wrap_dist: [Option<u32>; 4],
++    /// Explicit text insets: left, top, right, bottom, in EMUs.
++    text_insets: [Option<u32>; 4],
+     /// `fLayoutInCell` of the Group Shape Boolean Properties, when its use bit is set: Layout in
+     /// table cell (None = the default, on).
+     pub(crate) layout_in_cell: Option<bool>,
+@@ -347,6 +349,12 @@
+ }
+ 
+ impl Props {
++    pub(crate) fn explicit_text_insets(&self) -> Option<[u32; 4]> {
++        let [Some(l), Some(t), Some(r), Some(b)] = self.text_insets else { return None };
++        let values = [l, t, r, b];
++        values.iter().all(|&v| v <= craft_wordmodel::MAX_TEXT_BOX_INSET).then_some(values)
++    }
++
+     /// Apply one property table (`OfficeArtFOPT` or a secondary/tertiary one): `count` 6-byte
+     /// entries, then the complex data of the entries flagged complex, in order.
+     pub(crate) fn apply(&mut self, body: &[u8], count: u16) {
+@@ -378,6 +386,7 @@
+                     let v = fixed(op);
+                     self.crop[slot] = if v.is_finite() { v.clamp(0.0, 0.99) } else { 0.0 };
+                 }
++                0x0081..=0x0084 => self.text_insets[(pid - 0x0081) as usize] = Some(op),
+                 0x0104 => self.pib = Some(op),
+                 0x0181 => self.fill_color = color(op),
+                 // fFilled (bit 4) is valid when fUsefFilled (bit 20) is set.
+@@ -556,3 +565,26 @@
+     }
+     out
+ }
++
++#[cfg(test)]
++#[test]
++fn native_header_insets_require_four_credible_explicit_values() {
++    fn fopt(values: &[(u16, u32)]) -> Props {
++        let bytes: Vec<u8> = values.iter().flat_map(|(id, value)| {
++            id.to_le_bytes().into_iter().chain(value.to_le_bytes())
++        }).collect();
++        let mut p = Props::default();
++        p.apply(&bytes, values.len() as u16);
++        p
++    }
++    let mut props = [(0x81, 0), (0x82, 0), (0x83, 0), (0x84, 0)];
++    assert_eq!(fopt(&props).explicit_text_insets(), Some([0; 4]));
++    assert_eq!(fopt(&props[..3]).explicit_text_insets(), None);
++    assert_eq!(fopt(&[]).explicit_text_insets(), None);
++    props = [(0x84, 12), (0x82, 14), (0x83, 16), (0x81, 18)];
++    assert_eq!(fopt(&props).explicit_text_insets(), Some([18, 14, 16, 12]));
++    props[3].1 = u32::MAX;
++    assert_eq!(fopt(&props).explicit_text_insets(), None);
++    props[3] = (0x8081, 0);
++    assert_eq!(fopt(&props).explicit_text_insets(), None);
++}

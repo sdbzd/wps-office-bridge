@@ -1,0 +1,133 @@
+diff --git a/crates/doc/src/settings.rs b/crates/doc/src/settings.rs
+--- a/crates/doc/src/settings.rs
++++ b/crates/doc/src/settings.rs
+@@ -111,2 +111,5 @@
+     pub character_spacing_control: Option<CharacterSpacingControl>,
++    /// Preserve an explicit legacy page-break setting through the shared model bridge.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub split_pg_break_and_para_mark: Option<bool>,
+     /// Whether the checked native WPS source balances single/double-byte character widths.
+@@ -372,2 +375,3 @@
+             character_spacing_control: None,
++            split_pg_break_and_para_mark: None,
+             balance_single_double_width: None,
+diff --git a/crates/docbin/src/model_bridge.rs b/crates/docbin/src/model_bridge.rs
+--- a/crates/docbin/src/model_bridge.rs
++++ b/crates/docbin/src/model_bridge.rs
+@@ -166,2 +166,12 @@
+     #[test]
++    fn preserves_explicit_and_absent_split_page_break() {
++        for state in [None, Some(false), Some(true)] {
++            let mut source = craft_wordmodel::Document::new();
++            source.settings.split_pg_break_and_para_mark = state;
++            let app = from_shared_model(source).expect("import model");
++            assert_eq!(app.settings.split_pg_break_and_para_mark, state);
++        }
++    }
++
++    #[test]
+     fn bridges_native_wps_typography_settings() {
+diff --git a/crates/docx/src/model_bridge.rs b/crates/docx/src/model_bridge.rs
+--- a/crates/docx/src/model_bridge.rs
++++ b/crates/docx/src/model_bridge.rs
+@@ -511,2 +511,100 @@
+     #[test]
++    fn preserves_explicit_and_absent_split_page_break() {
++        for state in [None, Some(false), Some(true)] {
++            let mut source = craft_wordmodel::Document::new();
++            source.settings.split_pg_break_and_para_mark = state;
++            let app = from_shared_model(source).expect("import model");
++            let output = to_shared_model(&app).expect("export model");
++            assert_eq!(output.settings.split_pg_break_and_para_mark, state);
++            let mut current = app;
++            for _ in 0..2 {
++                let bytes = crate::write(&current).expect("write DOCX");
++                current = crate::read(&bytes).expect("read DOCX");
++                assert_eq!(current.settings.split_pg_break_and_para_mark, state);
++            }
++        }
++    }
++
++    #[test]
++    fn character_spacing_reopens_through_real_docx_packages() {
++        use craft_zip::{Archive, Compression, Limits, Writer};
++        use wordcraft_doc::CharacterSpacingControl::{CompressPunctuation, CompressPunctuationAndJapaneseKana, DoNotCompress};
++
++        const WML: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
++        const CONTENT_TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>"#;
++        const ROOT_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
++        const DOCUMENT_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/></Relationships>"#;
++        const BODY: &str = r#"<w:p><w:r><w:t>甲，乙。</w:t><w:br w:type="page"/><w:t>丙</w:t></w:r></w:p>
++<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="1440"/></w:tblPr><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:type="dxa" w:w="1440"/></w:tcPr><w:p><w:r><w:t>表内、カナ</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
++<w:p><w:r><w:t>丁</w:t><w:br w:type="page"/><w:t>末。</w:t></w:r></w:p><w:sectPr/>"#;
++
++        fn fixture(mark: &str, split: &str) -> Vec<u8> {
++            let mut archive = Writer::new();
++            let document = format!(r#"<w:document xmlns:w="{WML}"><w:body>{BODY}</w:body></w:document>"#);
++            // proofState deliberately takes the ordinary settings passthrough/merge path.
++            let settings = format!(r#"<w:settings xmlns:w="{WML}" xmlns:q="{WML}" xmlns:x="urn:wpsio-foreign" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:proofState w:spelling="clean"/>{mark}<w:compat>{split}</w:compat></w:settings>"#);
++            for (name, xml) in [
++                ("[Content_Types].xml", CONTENT_TYPES),
++                ("_rels/.rels", ROOT_RELS),
++                ("word/_rels/document.xml.rels", DOCUMENT_RELS),
++                ("word/document.xml", document.as_str()),
++                ("word/settings.xml", settings.as_str()),
++            ] {
++                archive.add(name, xml.as_bytes(), Compression::Stored).expect("write fixture part");
++            }
++            archive.finish().expect("finish fixture")
++        }
++
++        fn assert_body(doc: &wordcraft_doc::Document) {
++            assert_eq!(doc.body.len(), 3);
++            assert_eq!(doc.body[0].as_para().expect("before table").text, "甲，乙。\u{000c}丙");
++            let table = doc.body[1].as_table().expect("body table");
++            assert_eq!(table.rows.len(), 1);
++            assert_eq!(table.rows[0].cells.len(), 1);
++            let blocks = &table.rows[0].cells[0].blocks;
++            assert_eq!(blocks.len(), 1);
++            assert_eq!(blocks[0].as_para().expect("cell paragraph").text, "表内、カナ");
++            assert_eq!(doc.body[2].as_para().expect("after table").text, "丁\u{000c}末。");
++        }
++
++        let cases = [
++            (r#"<w:characterSpacingControl w:val="compressPunctuation"/>"#, Some(CompressPunctuation), "compressPunctuation"),
++            (r#"<w:characterSpacingControl w:val="compressPunctuationAndJapaneseKana"/>"#, Some(CompressPunctuationAndJapaneseKana), "compressPunctuationAndJapaneseKana"),
++            (r#"<w:characterSpacingControl w:val="doNotCompress"/>"#, Some(DoNotCompress), "doNotCompress"),
++            ("", None, "doNotCompress"),
++            (r#"<w:characterSpacingControl w:val="futureMode"/><w:characterSpacingControl/>"#, None, "doNotCompress"),
++            (r#"<w:characterSpacingControl w:val="doNotCompress"/><w:characterSpacingControl w:val="compressPunctuation"/><w:characterSpacingControl w:val="futureMode"/><w:characterSpacingControl/>"#, Some(CompressPunctuation), "compressPunctuation"),
++        ];
++        for (mark, initial, literal) in cases {
++            for (split, split_xml) in [(None, ""), (Some(false), r#"<w:splitPgBreakAndParaMark w:val="0"/>"#), (Some(true), "<w:splitPgBreakAndParaMark/>")] {
++                let mut doc = crate::read(&fixture(mark, split_xml)).expect("open actual fixture");
++                assert_eq!(doc.settings.character_spacing_control, initial, "{mark}");
++                assert_eq!(doc.settings.split_pg_break_and_para_mark, split);
++                assert_body(&doc);
++                for _ in 0..2 {
++                    let saved = crate::write(&doc).expect("save DOCX");
++                    let mut zip = Archive::open(&saved, Limits { max_entries: 256, max_total_bytes: 2 << 20 }).expect("open saved OPC");
++                    let xml = zip.read("word/settings.xml", 64 << 10).expect("read settings").expect("settings part");
++                    let settings = std::str::from_utf8(&xml).expect("settings UTF-8");
++                    assert_eq!(settings.matches("<w:characterSpacingControl ").count(), 1, "{settings}");
++                    assert!(settings.contains(&format!(r#"<w:characterSpacingControl w:val="{literal}"/>"#)), "{settings}");
++                    assert!(settings.contains(r#"<w:proofState w:spelling="clean"/>"#), "{settings}");
++                    doc = crate::read(&saved).expect("fresh reopen");
++                    // Missing/unknown first reads stay None, but the existing writer emits its
++                    // doNotCompress default explicitly, so it is recognised on the next read.
++                    assert_eq!(doc.settings.character_spacing_control, initial.or(Some(DoNotCompress)), "{mark}");
++                    assert_eq!(doc.settings.split_pg_break_and_para_mark, split);
++                    assert_body(&doc);
++                }
++            }
++        }
++        // Recognition uses expanded WML names; an equal local name in another namespace is ignored.
++        let mark = r#"<q:characterSpacingControl q:val="compressPunctuationAndJapaneseKana"/><x:characterSpacingControl x:val="doNotCompress"/>"#;
++        assert_eq!(
++            crate::read(&fixture(mark, "")).expect("open aliases").settings.character_spacing_control,
++            Some(CompressPunctuationAndJapaneseKana)
++        );
++    }
++
++    #[test]
+     fn preserves_checked_native_wps_character_spacing_in_export_model() {

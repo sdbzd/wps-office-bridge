@@ -1,0 +1,50 @@
+diff --git a/crates/docx/tests/it/roundtrip.rs b/crates/docx/tests/it/roundtrip.rs
+--- a/crates/docx/tests/it/roundtrip.rs
++++ b/crates/docx/tests/it/roundtrip.rs
+@@ -3432,3 +3432,46 @@
+     let at = |tag: &str| saved.find(tag).unwrap_or_else(|| panic!("{tag} missing: {saved}"));
+     assert!(at("<w:mirrorMargins") < at("<w:gutterAtTop") && at("<w:gutterAtTop") < at("<w:proofState"), "{saved}");
+ }
++
++// A synthetic, simplified-Chinese document with a distinct Latin run. This is
++// a codec test: no installed fonts, keyboard/IME, or rendering are required.
++#[test]
++fn simplified_chinese_mixed_text_round_trips_twice() {
++    let chinese = CharProps {
++        font: Some("Calibri".into()),
++        font_ea: Some("宋体".into()),
++        lang: Some("en-US".into()),
++        lang_ea: Some("zh-CN".into()),
++        size: Some(12.0),
++        ..Default::default()
++    };
++    let latin = CharProps { font: Some("Arial".into()), ..chinese.clone() };
++    let mut p = para_runs(&[
++        ("中文报告：", chinese.clone()),
++        ("2026 AI", latin.clone()),
++        ("项目（测试）。", chinese.clone()),
++    ]);
++    p.props.align = Some(Align::Justify);
++    p.props.kinsoku = Some(true);
++    p.props.word_wrap = Some(true);
++    p.props.auto_space_de = Some(true);
++    p.props.auto_space_dn = Some(false);
++    let mut d = doc_with(vec![p]);
++    d.settings.character_spacing_control = Some(craft_wordmodel::CharacterSpacingControl::CompressPunctuation);
++    for _ in 0..2 {
++        d = rt(&d);
++        assert_eq!(d.body.len(), 1);
++        let p = paras(&d)[0];
++        assert_eq!(p.text, "中文报告：2026 AI项目（测试）。");
++        assert_eq!(p.runs.len(), 3);
++        assert_eq!(p.runs[0].props, chinese);
++        assert_eq!(p.runs[1].props, latin);
++        assert_eq!(p.runs[2].props, chinese);
++        assert_eq!(p.props.align, Some(Align::Justify));
++        assert_eq!(p.props.kinsoku, Some(true));
++        assert_eq!(p.props.word_wrap, Some(true));
++        assert_eq!(p.props.auto_space_de, Some(true));
++        assert_eq!(p.props.auto_space_dn, Some(false));
++        assert_eq!(d.settings.character_spacing_control, Some(craft_wordmodel::CharacterSpacingControl::CompressPunctuation));
++    }
++}

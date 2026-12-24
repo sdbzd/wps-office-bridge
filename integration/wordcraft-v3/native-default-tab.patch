@@ -1,0 +1,56 @@
+--- a/crates/doc-binary/src/lib.rs
++++ b/crates/doc-binary/src/lib.rs
+@@ -397,6 +397,9 @@
+     // 15 would apply Word 2013+ justification and line-breaking rules to them.
+     doc.settings.compat_mode = Some(11);
+     if require_native {
++        if let Some(tab) = checked_native_dop_default_tab(&table, fib.pair(fib::pair::DOP), fib.dop_version(&word), native_origin) {
++            doc.settings.default_tab = tab;
++        }
+         doc.settings.underline_trailing_spaces = checked_native_dop_trailing_underline(
+             &table, fib.pair(fib::pair::DOP), fib.dop_version(&word), native_origin,
+         );
+@@ -2144,6 +2147,43 @@
+     assert_eq!(native_widow_piece_override(Some(false), PrmRef::Sprm0 { isprm: 0x33, val: 1 }), Some(true));
+ }
+
++/// MS-DOC DopBase.dxaTab at byte +10 is the authored automatic tab interval in twips.
++/// Keep the native lane bounded to the checked WPS Dop2003 layout and the interval
++/// already supported by the DOCX model's reader/writer (1 through 1584 points).
++/// Missing, zero or out-of-range data leaves the existing 36-point default alone.
++fn checked_native_dop_default_tab(
++    table: &[u8], pair: Option<(u32, u32)>, version: Option<u16>, checked_origin: bool,
++) -> Option<f32> {
++    let (fc, len) = pair?;
++    if !checked_origin || version != Some(0x010C) || len != 616 {
++        return None;
++    }
++    let fc = usize::try_from(fc).ok()?;
++    let dop = table.get(fc..fc.checked_add(616)?)?;
++    let twips = u16::from_le_bytes(dop.get(10..12)?.try_into().ok()?);
++    (20..=31_680).contains(&twips).then_some(f32::from(twips) / 20.0)
++}
++
++#[test]
++fn checked_native_default_tab_preserves_interval_and_rejects_unproven_data() {
++    let mut table = [0u8; 620];
++    let pair = Some((4, 616));
++    let version = Some(0x010C);
++    for (twips, expected) in [(420u16, Some(21.0)), (720, Some(36.0)), (1440, Some(72.0)), (20, Some(1.0)),
++        (31_680, Some(1584.0)), (0, None), (19, None), (31_681, None), (0x8000, None), (0xffff, None)] {
++        table[14..16].copy_from_slice(&twips.to_le_bytes());
++        assert_eq!(checked_native_dop_default_tab(&table, pair, version, true), expected);
++    }
++    table[14..16].copy_from_slice(&420u16.to_le_bytes());
++    assert_eq!(checked_native_dop_default_tab(&table, pair, version, false), None);
++    assert_eq!(checked_native_dop_default_tab(&table, pair, Some(0x00C1), true), None);
++    assert_eq!(checked_native_dop_default_tab(&table, pair, None, true), None);
++    assert_eq!(checked_native_dop_default_tab(&table, None, version, true), None);
++    assert_eq!(checked_native_dop_default_tab(&table, Some((4, 615)), version, true), None);
++    assert_eq!(checked_native_dop_default_tab(&table[..619], pair, version, true), None);
++    assert_eq!(checked_native_dop_default_tab(&table, Some((u32::MAX, 616)), version, true), None);
++}
++
+ /// MS-DOC Copts60 fDntULTrlSpc, the inverse of OOXML w:ulTrailSpace.
+ /// Interpret only independently corroborated copies of this bit; other flags
+ /// may disagree without bearing on whether trailing spaces are underlined.

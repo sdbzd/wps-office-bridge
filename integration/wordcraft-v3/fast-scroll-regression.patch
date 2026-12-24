@@ -1,0 +1,113 @@
+--- a/crates/ui-egui/src/canvas/tests.rs
++++ b/crates/ui-egui/src/canvas/tests.rs
+@@ -4250,3 +4250,110 @@
+         assert!(s.painter.is_none(), "drag={drag}: the painter is used up");
+     }
+ }
++
++#[test]
++fn fast_scroll_click_edits_the_page_actually_painted() {
++    use egui::{Event, PointerButton};
++    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
++    for i in 0..40 {
++        a.run("text.insert", json!({"text": format!("Page {i:02} edit target ABCDEFGHIJKLMNOPQRSTUVWXYZ")})).unwrap();
++        if i != 39 { a.run("layout.break", json!({"kind":"page"})).unwrap(); }
++    }
++    a.run("view.commentsPane", json!({"value": false})).unwrap();
++    a.run("caret.docStart", json!({})).unwrap();
++    a.ui.animations = crate::theme::Animations::Off;
++    let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
++        |ui, app: &mut WordApp| { let ctx = ui.ctx().clone(); app.logic(&ctx); app.ui(ui); }, a,
++    );
++    steps(&mut h, 6);
++    let lay = h.state_mut().session.layout();
++    assert_eq!(lay.pages.len(), 40);
++    h.state_mut().canvas.view.go_to(29);
++    // No long wait or touching the caret. Stop as soon as destination page is placed.
++    for _ in 0..5 {
++        h.app_frame();
++        if h.state().canvas.page_rects().any(|(page, _)| page == 29) { break; }
++    }
++    let target = (0..h.state().session.doc.body.len()).find_map(|n| {
++        let p=Pos::body(n,0);
++        lay.caret(&p).filter(|c| c.page == 29).map(|c| (p,c))
++    }).expect("page text caret");
++    let at = page_to_screen(h.state_mut(),29,target.1.x+1.0,target.1.top+target.1.height*0.5).expect("painted page text");
++    assert!(h.state().canvas.view_rect().unwrap().contains(at));
++    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
++    // Confirm plain click after jump. This is the destination the view already displayed.
++    h.event(Event::PointerMoved(at));
++    h.event(button(true));
++    h.app_frame();
++    h.event(button(false));
++    h.app_frame();
++    let selected = h.state().session.sel.focus.clone();
++    let clicked_page = h.state_mut().session.layout().caret(&selected).map(|c| c.page);
++    eprintln!("goto click selected={selected:?} page={clicked_page:?}");
++    assert_eq!(clicked_page,Some(29),"a painted destination must be editable on first click");
++    // A plain wheel share with no new press still scrolls normally.
++    let before_wheel = h.state().canvas.view.offset.1;
++    h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0,-300.0), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Wheel });
++    h.app_frame();
++    assert!(h.state().canvas.view.offset.1 > before_wheel, "ordinary scrolling is unchanged");
++    // A large ordinary wheel jump that has already painted must remain editable.
++    h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0,-1200.0), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Wheel });
++    h.app_frame();
++    steps(&mut h, 6);
++    let visible_target = (0..h.state().session.doc.body.len()).find_map(|n| {
++        let p = Pos::body(n, 0);
++        let c = lay.caret(&p)?;
++        if c.page <= 29 { return None; }
++        let pt = page_to_screen(h.state_mut(), c.page, c.x+1.0, c.top+c.height*0.5)?;
++        h.state().canvas.view_rect()?.contains(pt).then_some((p,c.page,pt))
++    }).expect("visible text after settled fast wheel");
++    let (pos, expected_page, pt) = visible_target;
++    h.input_mut().events.extend([Event::PointerMoved(pt),Event::PointerButton { pos:pt,button:PointerButton::Primary,pressed:true,modifiers:Default::default() }]);
++    h.app_frame();
++    h.event(Event::PointerButton { pos:pt,button:PointerButton::Primary,pressed:false,modifiers:Default::default() });
++    h.app_frame();
++    let settled_sel = h.state().session.sel.focus.clone();
++    let settled_page = h.state_mut().session.layout().caret(&settled_sel).map(|c| c.page);
++    eprintln!("settled fast wheel clicked expected={expected_page} selected={settled_sel:?} page={settled_page:?}");
++    assert_eq!(settled_page,Some(expected_page),"already-painted fast scroll destination is editable");
++    h.event(Event::Text("SETTLED_SCROLL_PROBE".into()));
++    h.app_frame();
++    assert!(h.state().session.doc.para_at(&pos).expect("settled target paragraph").text.contains("SETTLED_SCROLL_PROBE"));
++    let lay = h.state_mut().session.layout();
++    // Fresh click on a later painted page, with final in-flight point-wheel share
++    // arriving before the press in the same application frame.
++    steps(&mut h, 6);
++    h.state_mut().canvas.view.go_to(31);
++    for _ in 0..5 {
++        h.app_frame();
++        if h.state().canvas.page_rects().any(|(page,_)| page == 31) { break; }
++    }
++    let target2 = (0..h.state().session.doc.body.len()).find_map(|n| {
++        let p = Pos::body(n, 0);
++        lay.caret(&p).filter(|c| c.page == 31).map(|c| (p, c))
++    }).expect("next page text");
++    let at = page_to_screen(h.state_mut(),31,target2.1.x+1.0,target2.1.top+target2.1.height*0.5).expect("new painted page text");
++    assert!(h.state().canvas.view_rect().unwrap().contains(at));
++    let old = h.state().canvas.view.offset.1;
++    // Harness::event queues events into separate frames. RawInput is required
++    // to exercise the real coalesced OS input batch, not an already-painted wheel.
++    h.input_mut().events.extend([
++        Event::PointerMoved(at),
++        Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0,-700.0), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Wheel },
++        Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Default::default() },
++    ]);
++    h.app_frame();
++    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
++    h.app_frame();
++    let sel = h.state().session.sel.focus.clone();
++    let page = h.state_mut().session.layout().caret(&sel).map(|c| c.page);
++    eprintln!("coalesced clicked old={old} new={} sel={sel:?} page={page:?}",h.state().canvas.view.offset.1);
++    assert_eq!(page,Some(31),"click must address painted text, not later wheel geometry");
++    let body_before = h.state().session.doc.plain_text(StoryRef::Body);
++    assert!(!body_before.contains("SCROLL_EDIT_PROBE"));
++    h.event(Event::Text("SCROLL_EDIT_PROBE".into()));
++    h.app_frame();
++    let text = &h.state().session.doc.para_at(&target2.0).expect("target paragraph remains").text;
++    assert!(text.contains("SCROLL_EDIT_PROBE"), "the first typed text after fast scroll belongs to the clicked page");
++    assert_eq!(h.state().session.doc.plain_text(StoryRef::Body).matches("SCROLL_EDIT_PROBE").count(), 1, "one edit only");
++}

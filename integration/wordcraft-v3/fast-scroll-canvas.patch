@@ -1,0 +1,34 @@
+--- a/crates/ui-canvas/src/canvas/mod.rs
++++ b/crates/ui-canvas/src/canvas/mod.rs
+@@ -593,7 +593,14 @@
+         let now = frame::clock(&ctx);
+         let (press, on_region) = self.pressed(cx);
+         // A press, a zoom, a key move and a view command end the touchpad glide and the eased wheel's owed motion.
+         let mut halt = matches!(press.phase, PressPhase::Down { .. });
++        // The press arena targets the last painted document. A wheel share
++        // arriving in the very same pass must not move that text (or a
++        // selection handle) out from under a new primary press before the
++        // text tool resolves its document coordinates.
++        let text_press = matches!(self.editor, Some(EditorPurpose::Text))
++            && matches!(self.navigation.wheel, WheelScheme::Document)
++            && matches!(&press.phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary);
+         // A press, a key move and a view command also drop the eased wheel zoom's owed part; its own zoom does not.
+         let mut stop_zoom_ease = halt;
+         let mut jumped = false;
+@@ -602,7 +609,16 @@
+         // The screen point a wheel or pinch zoom of this pass kept still, before the clamp below can move the centre.
+         let mut zoom_anchor = None;
+         let wheel = cx.take_wheel();
+         let wheeled = wheel.is_some();
++        let wheel = if text_press {
++            // Discard only this coalesced share: independent later wheel events
++            // still navigate. Cancel any unpaid zoom before applying it.
++            motion.wheel_zoom.stop_if(true);
++            motion.wheel = WheelNavigation::default();
++            None
++        } else {
++            wheel
++        };
+         // A captured overview owns the transform until its gesture ends. Consume the share and
+         // cancel any motion still owed so it cannot change the fitted view after the gesture.
+         let freeze_wheel = ToolHost::freezes_wheel(&ctx, id);

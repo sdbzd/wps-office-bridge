@@ -1,0 +1,151 @@
+diff --git a/crates/layout/src/table.rs b/crates/layout/src/table.rs
+--- a/crates/layout/src/table.rs
++++ b/crates/layout/src/table.rs
+@@ -224,6 +224,11 @@
+ /// The table's style with its based-on chain merged.
+ fn table_style(ctx: &Ctx, t: &Table) -> Option<TableStyleProps> {
+     ctx.doc.styles.table_style(t.props.style.as_deref()?)
++}
++
++/// Direct indentation (including zero) overrides the resolved table style, in points.
++fn table_indent(t: &Table, style: Option<&TableStyleProps>) -> f32 {
++    t.props.indent.or(style.and_then(|s| s.parts.indent)).unwrap_or(0.0)
+ }
+
+ /// The table's default cell margins: its own, else its style's, else Word's.
+@@ -432,7 +437,7 @@
+         return first_row_left_border(t, &borders, last) / 2.0 - start;
+     }
+     if ctx.doc.settings.effective_compat_mode() < 15 {
+-        first_cell_left_margin_in(t, default_margins(t, style.as_ref())) - t.props.indent.unwrap_or(0.0)
++        first_cell_left_margin_in(t, default_margins(t, style.as_ref())) - table_indent(t, style.as_ref())
+     } else {
+         -first_row_left_border(t, &table_borders(t, style.as_ref()), 0) / 2.0
+     }
+@@ -467,11 +472,8 @@
+ /// past its indent. With an explicit indent (`w:tblInd`, even 0) Word lines the first cell's text
+ /// up with the text around the table, so the distance is the first cell's own left margin
+ /// (`w:tcMar`, else the table's default). Without one Word doesn't move the table out at all: its
+-/// edge stays on the margin and the text is in by the cell's margin (#3407). The indent can also
+-/// come from the table's style (older-mode files often leave it to the default table style), and
+-/// the model doesn't keep a style's indent, so a table with a style can't be told from one with
+-/// an indent: it moves out as before. Only a table with no style, and no indent of its own, is
+-/// known to have none.
++/// edge stays on the margin and the text is in by the cell's margin (#3407). Keep the legacy
++/// outdent for any resolved table style, even when its chain omits the indent.
+ fn legacy_outdent(t: &Table, style: Option<&TableStyleProps>, def: [f32; 4]) -> f32 {
+     if t.props.indent.is_some() || style.is_some() { first_cell_left_margin_in(t, def) } else { 0.0 }
+ }
+@@ -718,7 +720,7 @@
+     // Word 2013 and later (compatibility mode 15) put the table's border at the margin (plus its
+     // indent); earlier modes line the first cell's text up with it instead, outside cells.
+     let margins_def = default_margins(t, style);
+-    let indent = t.props.indent.unwrap_or(0.0);
++    let indent = table_indent(t, style);
+     let tborders = table_borders(t, style);
+     // A right-to-left table (`w:bidiVisual`) mirrors: its first column stands at the right, its
+     // start alignment and indent are measured from the right margin, and each cell's start
+diff --git a/crates/layout/tests/table_style_indent.rs b/crates/layout/tests/table_style_indent.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/layout/tests/table_style_indent.rs
+@@ -0,0 +1,99 @@
++//! Compare placed cells, including the continuation of a table on a later page.
++use std::sync::Arc;
++use wordcraft_doc::para::Anchor;
++use wordcraft_doc::props::TableFloat;
++use wordcraft_doc::styles::TableStyleParts;
++use wordcraft_doc::{Align, Block, Document, Paragraph, Style, StyleKind, Table, para_block};
++use wordcraft_layout::{LayoutCache, LayoutOptions, Placed, layout};
++
++#[test]
++fn table_style_indent_respects_direct_values_and_alignment() {
++    assert!(wordcraft_fonts::FontDb::init_test_fonts());
++    let mut doc = Document::new();
++    doc.last_section.page_w = 612.0;
++    doc.last_section.margin_left = 72.0;
++    doc.last_section.margin_right = 72.0;
++    let sheet = Arc::make_mut(&mut doc.styles);
++    for (id, base, indent) in [
++        ("Base", None, Some(720.0 / 20.0)),
++        ("Child", Some("Base"), None),
++        ("Zero", Some("Base"), Some(0.0)),
++        ("Plain", None, None),
++    ] {
++        sheet.upsert(Style {
++            id: id.into(),
++            name: id.into(),
++            kind: StyleKind::Table,
++            based_on: base.map(String::from),
++            table: indent.map(|value| TableStyleParts { indent: Some(value), ..Default::default() }),
++            ..Default::default()
++        });
++    }
++    assert_eq!(sheet.table_style("Child").and_then(|s| s.parts.indent), Some(36.0));
++    let child = Some("Child");
++    let mut failures = Vec::new();
++    // Physical left edge in points. The unbordered 72 pt table has 6 pt cell margins.
++    for (mode, style, direct, align, rtl, floating, rows, expected) in [
++        (15, child, None, None, false, false, 1, 108.0),
++        (15, child, Some(36.0), None, false, false, 1, 108.0),
++        (15, child, Some(0.0), None, false, false, 1, 72.0),
++        (15, child, Some(-12.0), None, false, false, 1, 60.0),
++        (15, Some("Zero"), None, None, false, false, 1, 72.0),
++        (15, None, None, None, false, false, 1, 72.0),
++        (12, child, None, None, false, false, 1, 102.0),
++        (12, child, Some(0.0), None, false, false, 1, 66.0),
++        (12, Some("Plain"), None, None, false, false, 1, 66.0),
++        (12, None, None, None, false, false, 1, 72.0),
++        (15, child, None, Some(Align::Center), false, false, 1, 270.0),
++        (15, child, None, Some(Align::Right), false, false, 1, 468.0),
++        (15, child, None, None, true, false, 1, 432.0),
++        (12, child, None, None, false, true, 1, 150.0),
++        (12, child, None, None, true, true, 1, 120.0),
++        (15, child, None, None, false, true, 1, 120.0),
++        (15, child, None, None, false, false, 80, 108.0),
++    ] {
++        doc.settings.compat_mode = Some(mode);
++        let mut t = Table::new(rows, 1, 72.0);
++        t.props.fixed = true;
++        t.props.width = Some(72.0);
++        t.props.style = style.map(String::from);
++        t.props.indent = direct;
++        t.props.align = align;
++        t.props.bidi_visual = rtl;
++        t.props.cell_margins = Some([0.0, 6.0, 0.0, 6.0]);
++        t.props.float = floating.then_some(TableFloat { h_rel: Anchor::Page, x: 120.0, ..Default::default() });
++        for row in &mut t.rows {
++            row.cells[0].blocks = vec![para_block(Paragraph::with_text("Alpha", Default::default()))];
++        }
++        doc.body = vec![Arc::new(Block::Table(t))];
++        let laid = layout(&doc, &mut LayoutCache::new(), &LayoutOptions::default());
++        assert_eq!(laid.pages.len() > 1, rows > 1);
++        let mut count = 0;
++        for page in &laid.pages {
++            let cells = page.items.iter().filter_map(|item| match item {
++                Placed::Cell { rect, .. } => Some(rect),
++                _ => None,
++            });
++            let text = page.items.iter().find_map(|item| match item {
++                Placed::Lines { para, x, l0, .. } => Some(x + para.lines[*l0].cl_left(para.lines[*l0].c0).unwrap_or(0.0)),
++                _ => None,
++            });
++            let label = format!("{mode} {style:?} {direct:?} {align:?} rtl={rtl} float={floating} rows={rows}");
++            let mut page_ok = true;
++            assert!(text.is_some());
++            for (i, rect) in cells.enumerate() {
++                if i == 0 {
++                    println!("{label} cell={} text={text:?} width={}", rect.x, rect.w);
++                }
++                count += 1;
++                assert!((rect.w - 72.0).abs() < 0.01);
++                if page_ok && ((rect.x - expected).abs() > 0.01 || (!rtl && text.is_some_and(|x| (x - expected - 6.0).abs() > 0.01))) {
++                    failures.push(format!("{label} x={} expected={expected}", rect.x));
++                    page_ok = false;
++                }
++            }
++        }
++        assert_eq!(count, rows);
++    }
++    assert!(failures.is_empty(), "{failures:?}");
++}

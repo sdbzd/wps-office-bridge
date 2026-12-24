@@ -2,20 +2,21 @@ name: WordCraft and WPSIO V3 Windows RC candidate
 on:
   workflow_dispatch:
   pull_request:
-    branches: [release/windows-0.2.0-rc.1]
+    branches: [release/windows-0.2.0-rc.1, test/wordcraft-v3-integration-20261216]
     paths:
       - 'integration/wordcraft-v3/**'
       - 'release/windows-rc1/wordcraft/**'
       - '.github/workflows/wordcraft-v3-windows.yml'
   push:
-    branches: [test/wordcraft-v3-integration-20261216]
+    branches: [test/wordcraft-v3-integration-20261216, test/windows-integration-20261218]
 permissions:
   contents: read
 jobs:
   windows-x64:
-    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'test/wordcraft-v3-integration-20261216')
+    # The current integration branch is validated by push. Its parallel PR job is redundant.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'test/wordcraft-v3-integration-20261216' && github.event.pull_request.base.ref == 'release/windows-0.2.0-rc.1')
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       CARGO_TERM_COLOR: always
       WORDCRAFT_REQUIRE_WINRES: '1'
@@ -28,17 +29,18 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: bridge
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: storytold/wordcraft
-          ref: 2082c6265a5bad3c2cf3db4d6f3678a48c75c9a5
+          ref: ${{ github.ref == 'refs/heads/test/windows-integration-20261218' && 'e059dd7ec2d5477a367195d7789ad085a39a8368' || '2082c6265a5bad3c2cf3db4d6f3678a48c75c9a5' }}
           path: wordcraft
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: storytold/craft-libs
-          ref: 823197fcff9ec689f6e09abca9d6976f64f06f84
+          ref: ${{ github.ref == 'refs/heads/test/windows-integration-20261218' && 'c09cc994ba803972cbf7ae7f0c911035a6f43ce4' || '823197fcff9ec689f6e09abca9d6976f64f06f84' }}
           path: craft-libs
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -46,6 +48,13 @@ jobs:
           repository: storytold/craft-i18n
           ref: 02f5956811881daad9ea25c87501671b1e140a97
           path: craft-i18n
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: github.ref == 'refs/heads/test/windows-integration-20261218'
+        with:
+          repository: storytold/craft-fonts
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          path: craft-fonts
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -57,12 +66,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs > BUILD-PINS.txt
+          if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
+            # Exact direct successor of the failed v0.22 reconstruction; no product source changes.
+            expected_parent="e857719ce7e0a87e32941a3901700c295d58c59d"
+            head="$(git -C bridge rev-parse HEAD)"
+            [ "$head" = "$GITHUB_SHA" ]
+            [ "$(git -C bridge rev-list --parents -n 1 HEAD)" = "$head $expected_parent" ]
+            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "8e052e67794fa1f79163b015561a72c253003107" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare-v022.py)" = "0dcacac008dbcf59ada9737470d0ab87a40887c6" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "45f34987409dc8e66e760f3143ffe8d8d28f195a" ]
+            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/prepare-v022.py')"
+            [ "$(git -C bridge diff --name-only --no-renames "$expected_parent" HEAD)" = "$expected_paths" ]
+            [ "$(git -C craft-fonts rev-parse HEAD)" = "b076417b5880bd4154bd22f00695b1d28c6bea83" ]
+            [ "$(git -C craft-i18n rev-parse HEAD)" = "02f5956811881daad9ea25c87501671b1e140a97" ]
+            echo "Validated exact reviewed v0.22 dependency-preimage correction and paths"
+            python bridge/integration/wordcraft-v3/prepare-v022.py bridge wordcraft craft-libs > BUILD-PINS.txt
+          else
+            python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs > BUILD-PINS.txt
+          fi
           cat BUILD-PINS.txt
           git -C bridge rev-parse HEAD >> BUILD-PINS.txt
           git -C craft-i18n rev-parse HEAD >> BUILD-PINS.txt
           rustc -Vv >> BUILD-PINS.txt
-      - name: Build and test exact Windows candidate
+      - name: Build exact Windows candidate; reuse tests only for the audited workflow-only successor
         working-directory: wordcraft
         shell: bash
         run: |
@@ -70,14 +96,44 @@ jobs:
           export CRAFT_I18N_DIR="$(cd ../craft-i18n && pwd -W)"
           cargo metadata --locked --format-version 1 > ../resolved-metadata.json
           python -c 'import json; p=json.load(open("../resolved-metadata.json", encoding="utf-8"))["packages"]; assert len([x for x in p if x["name"]=="craft-doc-binary" and "git+file:" in (x["source"] or "")])==1'
-          cargo test --locked --release -p wordcraft-engine -p wordcraft-docbin -p wordcraft-docx --lib
+          if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
+            export CRAFT_I18N_REQUIRED=1
+            export CRAFT_FONTS_DIR="$(cd ../craft-fonts && pwd -W)"
+            export CRAFT_FONTS_REQUIRED=1
+            # Cargo tests of the dependency workspace explicitly exercise the
+            # migrated reader safeguards; share the target directory for reuse.
+            (
+              cd ../craft-libs
+              CARGO_TERM_COLOR=never cargo test --locked --release --target-dir ../wordcraft/target -p craft-doc-binary -p craft-docx -p craft-wordmodel --lib 2>&1 | tee ../craft-native-tests.log
+              CARGO_TERM_COLOR=never cargo test --locked --release --target-dir ../wordcraft/target -p craft-docx --test it 2>&1 | tee ../craft-docx-tests.log
+            )
+            # Require the named migrated regressions to actually run and pass.
+            for test in structured_toc_fast_path_respects_caller_character_limit indexed_bookmarks_retain_distinct_end_offsets_and_reject_invalid_rows bookmarks_in_headers_and_notes_land_in_their_parts native_highlight_uses_ico_palette_and_preserves_explicit_reset native_script_and_baseline_are_independent_with_explicit_resets native_character_width_percent_preserves_reset_and_independent_properties binary_kerning_threshold_uses_half_points_and_preserves_explicit_zero binary_kerning_writer_preserves_zero_and_one_half_point bounded_lfo_walk_skips_unknown_list_cp_and_preserves_later_override native_paragraph_word_wrap_preserves_explicit_bool8_and_independent_properties native_bilingual_language_preserves_measured_aliases_without_locale_guessing native_text_alignment_preserves_explicit_auto_and_inherited_state split_page_break_has_distinct_xml_on_off_and_unset paragraph_line_spacing_style_reset_and_auto_precedence; do
+              [ "$(grep -Ec "test (.*::)?${test} \.\.\. ok$" ../craft-native-tests.log)" = 1 ]
+            done
+            for test in paragraph_line_spacing_signed_and_zero_roundtrip simplified_chinese_mixed_text_round_trips_twice; do
+              [ "$(grep -Ec "test (.*::)?${test} \.\.\. ok$" ../craft-docx-tests.log)" = 1 ]
+            done
+            CARGO_TERM_COLOR=never cargo test --locked --release -p wordcraft-engine -p wordcraft-docbin -p wordcraft-docx --lib 2>&1 | tee ../wordcraft-tests.log
+            for test in native_script_and_position_survive_wordcraft_docbin_bridge native_character_width_survives_wordcraft_docbin_bridge native_highlight_palette_survives_wordcraft_docbin_bridge native_paragraph_word_wrap_survives_wordcraft_docbin_bridge native_kerning_threshold_survives_wordcraft_docbin_bridge_and_binary_writer native_bilingual_language_survives_wordcraft_docbin_bridge_and_binary_writer native_paragraph_font_alignment_survives_wordcraft_docbin_bridge; do
+              [ "$(grep -Ec "test (.*::)?${test} \.\.\. ok$" ../wordcraft-tests.log)" = 1 ]
+            done
+            CARGO_TERM_COLOR=never cargo test --locked --release -p wordcraft-pdf --test compression_edge -- compressed_line_respects_tabs_graphemes_and_link_rectangles --exact 2>&1 | tee ../compression-edge.log
+            [ "$(grep -Fx -c 'running 1 test' ../compression-edge.log)" = 1 ]
+            [ "$(grep -E -c '^test compressed_line_respects_tabs_graphemes_and_link_rectangles \.\.\. ok$' ../compression-edge.log)" = 1 ]
+          else
+            # The exact source below passed all engine/docbin/docx tests and the separate
+            # fast-scroll UI regression. Only a direct child changing this workflow
+            # alone may reuse those results; every other candidate runs the tests.
+            tested_source="a3e660f3c2475ebf9022f872b05f9a224e409243"
+            if [ "$(git -C ../bridge rev-parse HEAD^ 2>/dev/null || true)" = "$tested_source" ] &&
+               [ "$(git -C ../bridge diff --name-only --no-renames "$tested_source" HEAD)" = ".github/workflows/wordcraft-v3-windows.yml" ]; then
+              printf 'tested-runtime-source=%s\nengine-docbin-docx-tests-run=50976662979/job/157374684718/step9\nfast-scroll-ui-tests-run=50976663116/job/157374684714\n' "$tested_source" | tee -a ../BUILD-PINS.txt
+            else
+              cargo test --locked --release -p wordcraft-engine -p wordcraft-docbin -p wordcraft-docx --lib
+            fi
+          fi
           cargo build --locked --release -p wordcraft -p wordcraft-cli
-      - name: Run WordCraft engine through the Windows CLI
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --max-time 90 --retry 2 --output "$RUNNER_TEMP/futian-03.wps" 'https://www.szft.gov.cn/attachment/1/1733/1733813/12907531.wps'
-          python bridge/integration/wordcraft-v3/smoke.py wordcraft/target/release/wordcraft-cli.exe "$RUNNER_TEMP/futian-03.wps"
       - name: Package portable candidate, not a release
         shell: pwsh
         run: |
@@ -85,11 +141,96 @@ jobs:
           New-Item -ItemType Directory -Path portable | Out-Null
           Copy-Item wordcraft/target/release/wordcraft.exe,wordcraft/target/release/wordcraft-cli.exe portable/
           Copy-Item BUILD-PINS.txt,wordcraft/LICENSE-MIT,wordcraft/LICENSE-APACHE portable/
+          if ($env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') {
+            Copy-Item bridge/integration/wordcraft-v3/THIRD-PARTY-NOTICES.txt portable/
+          }
           Copy-Item wordcraft/Cargo.lock portable/EVIDENCE-runner-local-Cargo.lock
           Get-FileHash portable/*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content portable/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
+          # A failed or unavailable public-fixture origin must never discard a built
+          # package. This artifact is NOT release eligible until native-smoke passes.
+          name: wordcraft-wpsio-v3-windows-x64-staged-unvalidated
+          path: portable/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+  native-smoke:
+    needs: windows-x64
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      EXPECTED_BRIDGE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: bridge
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: wordcraft-wpsio-v3-windows-x64-staged-unvalidated
+          path: portable/
+      - name: Verify staged binary SHA256 and source receipt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((Get-Content portable/BUILD-PINS.txt) -notcontains $env:EXPECTED_BRIDGE_SHA) {
+            throw 'Staged binary source receipt does not match this candidate'
+          }
+          if ($env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') {
+            $expectedMembers = @('BUILD-PINS.txt','EVIDENCE-runner-local-Cargo.lock','LICENSE-APACHE','LICENSE-MIT','SHA256SUMS.txt','THIRD-PARTY-NOTICES.txt','wordcraft-cli.exe','wordcraft.exe')
+            $members = @(Get-ChildItem -LiteralPath portable -Force)
+            if ($members.Count -ne 8 -or @($members | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $expectedMembers }).Count -ne 0) {
+              throw 'Unexpected v0.22 staged package member'
+            }
+          }
+          $rows = @(Get-Content portable/SHA256SUMS.txt)
+          if ($rows.Count -ne 2) { throw 'Expected exactly two SHA256 records' }
+          $seen = @{}
+          foreach ($row in $rows) {
+            if ($row -cmatch '^([a-f0-9]{64})  (wordcraft(?:-cli)?\.exe)$') {
+              $expected = $Matches[1]
+              $name = $Matches[2]
+            } else {
+              throw 'Invalid SHA256 record'
+            }
+            if ($seen.ContainsKey($name)) { throw 'Duplicate SHA256 record' }
+            $seen[$name] = $true
+            $actual = (Get-FileHash -LiteralPath (Join-Path portable $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -cne $expected) { throw "Staged binary SHA256 mismatch: $name" }
+          }
+      - name: Run WordCraft engine through the staged Windows CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/futian-03.wps"
+          trap 'rm -f "$fixture"' EXIT
+          # Retry curl 35 (TLS connect errors) too; preserve HTTPS verification.
+          curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 45 --retry 4 --retry-delay 3 --retry-max-time 150 --retry-all-errors \
+            --output "$fixture" 'https://www.szft.gov.cn/attachment/1/1733/1733813/12907531.wps'
+          if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
+            version="$(portable/wordcraft-cli.exe --version | tr -d '\r')"
+            [ "$version" = "wordcraft-cli 0.22.0" ]
+            echo "$version"
+            [ "$(sha256sum portable/THIRD-PARTY-NOTICES.txt | cut -d ' ' -f 1)" = "4271782d9f20a0b354b07ec4b6908e7d994b5dbf2ad9de5db404eb59c2d0184e" ]
+          fi
+          # smoke.py SHA-pins the fixture to 8fdbc38a... and asserts table width/layout,
+          # native-only rejection, unmodified input bytes, and normal import.
+          python bridge/integration/wordcraft-v3/smoke.py portable/wordcraft-cli.exe "$fixture"
+      - uses: actions/upload-artifact@v4
+        with:
+          # Only this post-smoke artifact is eligible for release packaging.
           name: wordcraft-wpsio-v3-windows-x64-candidate
           path: portable/
           if-no-files-found: error
           retention-days: 14
+          overwrite: true

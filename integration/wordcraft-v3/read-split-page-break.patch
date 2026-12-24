@@ -1,0 +1,11 @@
+diff --git a/crates/docx/src/read/meta.rs b/crates/docx/src/read/meta.rs
+--- a/crates/docx/src/read/meta.rs
++++ b/crates/docx/src/read/meta.rs
+@@ -52,6 +52,7 @@
+                     }
+                     s.sum_paragraph_spacing = k.children("w:doNotUseHTMLParagraphAutoSpacing").any(on_off);
+                     s.do_not_expand_shift_return = k.children("w:doNotExpandShiftReturn").any(on_off);
++                    s.split_pg_break_and_para_mark = k.children("w:splitPgBreakAndParaMark").map(on_off).reduce(|a, b| a || b);
+                 }
+                 "w:trackRevisions" => s.track_changes = on_off(k),
+                 "w:doNotTrackMoves" => s.track_moves = !on_off(k),

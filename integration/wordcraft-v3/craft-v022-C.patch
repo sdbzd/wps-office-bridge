@@ -1,0 +1,616 @@
+diff --git a/crates/wordmodel/src/settings.rs b/crates/wordmodel/src/settings.rs
+--- a/crates/wordmodel/src/settings.rs
++++ b/crates/wordmodel/src/settings.rs
+@@ -70,6 +70,15 @@
+     pub revision: u32,
+ }
+ 
++/// East Asian character-level whitespace compression in WordprocessingML.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "camelCase")]
++pub enum CharacterSpacingControl {
++    DoNotCompress,
++    CompressPunctuation,
++    CompressPunctuationAndJapaneseKana,
++}
++
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+ #[serde(default, rename_all = "camelCase")]
+ pub struct Settings {
+@@ -86,6 +95,15 @@
+     /// the left one (`w:gutterAtTop`; Page Setup › Gutter position › Top). A document-wide
+     /// setting: Word keeps it in `settings.xml`, not per section.
+     pub gutter_at_top: bool,
++    /// An explicit source character compression mode, not inferred from locale.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub character_spacing_control: Option<CharacterSpacingControl>,
++    /// Explicit splitPgBreakAndParaMark compatibility setting from a verified legacy input.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub split_pg_break_and_para_mark: Option<bool>,
++    /// Preserve the explicit single- and double-byte layout compatibility control.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub balance_single_double_width: Option<bool>,
+     pub auto_hyphenation: bool,
+     /// Hyphenation zone (`w:hyphenationZone`), points: a line is hyphenated only when breaking
+     /// it at a word boundary would leave more than this empty at its end.
+@@ -145,6 +163,9 @@
+     /// natural spacing; by default Word stretches it to the margin like a wrapped line.
+     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+     pub do_not_expand_shift_return: bool,
++    /// Checked native export only: preserve Copts60 trailing-space underlining.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub underline_trailing_spaces: Option<bool>,
+     /// `w:adjustLineHeightInTable`: the section's document grid sets the line pitch of text in
+     /// table cells too; without it, Word lays out cell text off the grid.
+     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+@@ -319,6 +340,9 @@
+             even_odd_headers: false,
+             mirror_margins: false,
+             gutter_at_top: false,
++            character_spacing_control: None,
++            split_pg_break_and_para_mark: None,
++            balance_single_double_width: None,
+             auto_hyphenation: false,
+             hyphenation_zone: DEFAULT_HYPHENATION_ZONE,
+             hyphenate_caps: true,
+@@ -342,6 +366,7 @@
+             roman_fonts: Vec::new(),
+             sum_paragraph_spacing: false,
+             do_not_expand_shift_return: false,
++            underline_trailing_spaces: None,
+             adjust_line_height_in_table: false,
+             allow_space_of_same_style_in_table: false,
+             grid_h: DEFAULT_GRID,
+diff --git a/crates/wordmodel/src/lib.rs b/crates/wordmodel/src/lib.rs
+--- a/crates/wordmodel/src/lib.rs
++++ b/crates/wordmodel/src/lib.rs
+@@ -89,7 +89,7 @@
+ pub use parts::{MAX_LINKED_BOXES, MAX_TEXT_BOX_INSET, NoteSeparators, Part, PartKind, PermRange, TEXT_BOX_INSET, TextBody, free_id};
+ pub use position::{Path, Pos, StoryRef};
+ pub use settings::{
+-    COMPAT_MODE_CURRENT, CoreProps, CustomProp, DEFAULT_GRID, DEFAULT_HYPHENATION_ZONE, LEGACY_COMPAT_MODE, OdfLayout, PagePicture, Settings, Source,
++    COMPAT_MODE_CURRENT, CharacterSpacingControl, CoreProps, CustomProp, DEFAULT_GRID, DEFAULT_HYPHENATION_ZONE, LEGACY_COMPAT_MODE, OdfLayout, PagePicture, Settings, Source,
+     THEME_COLORS, Watermark, Zoom, ZoomFit,
+ };
+ pub use text_walk::{PARA_WALK_DEPTH, walk_between};
+diff --git a/crates/docx/src/write/settings.rs b/crates/docx/src/write/settings.rs
+--- a/crates/docx/src/write/settings.rs
++++ b/crates/docx/src/write/settings.rs
+@@ -117,7 +117,12 @@
+             w.val(tag, &crate::units::twips(v.clamp(0.5, 1584.0)));
+         }
+     }
+-    w.val("w:characterSpacingControl", "doNotCompress");
++    use craft_wordmodel::CharacterSpacingControl as Spacing;
++    w.val("w:characterSpacingControl", match s.character_spacing_control {
++        None | Some(Spacing::DoNotCompress) => "doNotCompress",
++        Some(Spacing::CompressPunctuation) => "compressPunctuation",
++        Some(Spacing::CompressPunctuationAndJapaneseKana) => "compressPunctuationAndJapaneseKana",
++    });
+     write_note_settings(&mut w, s, s_notes, footnotes, endnotes);
+     write_compatibility_settings(&mut w, doc);
+     if let Some(m) = &s.math {
+@@ -153,16 +158,31 @@
+ }
+ 
+ fn write_compatibility_settings(w: &mut W, doc: &Document) {
+-    let has_compat = doc.settings.do_not_expand_shift_return
++    let has_compat = doc.settings.underline_trailing_spaces.is_some()
++        || doc.settings.do_not_expand_shift_return
+         || doc.settings.adjust_line_height_in_table
+         || doc.settings.sum_paragraph_spacing
+         || doc.settings.allow_space_of_same_style_in_table
++        || doc.settings.split_pg_break_and_para_mark.is_some()
++        || doc.settings.balance_single_double_width.is_some()
+         || doc.settings.compat_mode.is_some();
+     if !has_compat {
+         return;
+     }
+     w.open("w:compat", &[]);
++    match doc.settings.balance_single_double_width {
++        Some(true) => w.empty("w:balanceSingleByteDoubleByteWidth", &[]),
++        Some(false) => w.val("w:balanceSingleByteDoubleByteWidth", "0"),
++        None => {}
++    }
+     // CT_Compat: the older switches come before the `w:compatSetting`s.
++    if let Some(underline) = doc.settings.underline_trailing_spaces {
++        if underline {
++            w.empty("w:ulTrailSpace", &[]);
++        } else {
++            w.empty("w:ulTrailSpace", &[("w:val", "0")]);
++        }
++    }
+     if doc.settings.do_not_expand_shift_return {
+         w.empty("w:doNotExpandShiftReturn", &[]);
+     }
+@@ -175,6 +195,11 @@
+     if doc.settings.allow_space_of_same_style_in_table {
+         w.empty("w:allowSpaceOfSameStyleInTable", &[]);
+     }
++    match doc.settings.split_pg_break_and_para_mark {
++        Some(true) => w.empty("w:splitPgBreakAndParaMark", &[]),
++        Some(false) => w.val("w:splitPgBreakAndParaMark", "0"),
++        None => {}
++    }
+     if let Some(mode) = doc.settings.compat_mode {
+         let mode = mode.clamp(11, 15).to_string();
+         w.empty("w:compatSetting", &[("w:name", "compatibilityMode"), ("w:uri", "http://schemas.microsoft.com/office/word"), ("w:val", &mode)]);
+@@ -182,6 +207,23 @@
+     w.close("w:compat");
+ }
+ 
++#[cfg(test)]
++#[test]
++fn split_page_break_has_distinct_xml_on_off_and_unset() {
++    let mut d = Document::new();
++    d.settings.compat_mode = None;
++    for (input, expected) in [
++        (None, ""),
++        (Some(false), "<w:compat><w:splitPgBreakAndParaMark w:val=\"0\"/></w:compat>"),
++        (Some(true), "<w:compat><w:splitPgBreakAndParaMark/></w:compat>"),
++    ] {
++        d.settings.split_pg_break_and_para_mark = input;
++        let mut w = W::default();
++        write_compatibility_settings(&mut w, &d);
++        assert_eq!(w.into_bytes(), expected.as_bytes());
++    }
++}
++
+ /// Is `d` a usable `w16cid:durableId`: 1–8 hex digits, below 0x7FFFFFFF, not 0?
+ pub(crate) fn durable_id_ok(d: &str) -> bool {
+     d.len() <= 8 && u32::from_str_radix(d, 16).is_ok_and(|v| v != 0 && v < 0x7FFF_FFFF)
+diff --git a/crates/docx/src/read/meta.rs b/crates/docx/src/read/meta.rs
+--- a/crates/docx/src/read/meta.rs
++++ b/crates/docx/src/read/meta.rs
+@@ -53,6 +53,7 @@
+                     s.sum_paragraph_spacing = k.children("w:doNotUseHTMLParagraphAutoSpacing").any(on_off);
+                     s.do_not_expand_shift_return = k.children("w:doNotExpandShiftReturn").any(on_off);
+                     s.adjust_line_height_in_table = k.children("w:adjustLineHeightInTable").any(on_off);
++                    s.split_pg_break_and_para_mark = k.children("w:splitPgBreakAndParaMark").map(on_off).reduce(|a, b| a || b);
+                 }
+                 "w:trackRevisions" => s.track_changes = on_off(k),
+                 "w:doNotTrackMoves" => s.track_moves = !on_off(k),
+@@ -71,6 +72,19 @@
+                 "m:mathPr" => s.math = Some(math::read_math_pr(k)),
+                 "w:mirrorMargins" => s.mirror_margins = on_off(k),
+                 "w:gutterAtTop" => s.gutter_at_top = on_off(k),
++                "w:characterSpacingControl" => {
++                    use craft_wordmodel::CharacterSpacingControl as Spacing;
++                    let mode = match k.attr("w:val") {
++                        Some("doNotCompress") => Some(Spacing::DoNotCompress),
++                        Some("compressPunctuation") => Some(Spacing::CompressPunctuation),
++                        Some("compressPunctuationAndJapaneseKana") => Some(Spacing::CompressPunctuationAndJapaneseKana),
++                        _ => None,
++                    };
++                    // A later recognised value wins; unknown markup cannot erase one.
++                    if let Some(mode) = mode {
++                        s.character_spacing_control = Some(mode);
++                    }
++                }
+                 "w:autoHyphenation" => s.auto_hyphenation = on_off(k),
+                 "w:doNotHyphenateCaps" => s.hyphenate_caps = !on_off(k),
+                 "w:hyphenationZone" => {
+diff --git a/crates/docx/src/read/props.rs b/crates/docx/src/read/props.rs
+--- a/crates/docx/src/read/props.rs
++++ b/crates/docx/src/read/props.rs
+@@ -432,6 +432,20 @@
+                     if let Some(v) = tw_u16(k, "w:after") {
+                         p.space_after = Some(v.max(0.0));
+                     }
++                    // Preserve signed decimal hundredths, including explicit zero.
++                    // The app bridge stores f32 lines; reject unrepresentable oversized values
++                    // rather than silently rounding them to a different source property.
++                    let lines = |a: &str| {
++                        let raw = k.attr(a)?.trim().parse::<i32>().ok()?;
++                        let value = raw as f32 / 100.0;
++                        ((f64::from(value) * 100.0).round() == f64::from(raw)).then_some(value)
++                    };
++                    if let Some(v) = lines("w:beforeLines") {
++                        p.space_before_lines = Some(v);
++                    }
++                    if let Some(v) = lines("w:afterLines") {
++                        p.space_after_lines = Some(v);
++                    }
+                     // HTML-style automatic spacing; "0" switches an inherited one off.
+                     let auto = |name| k.attr(name).map(|v| matches!(v.trim(), "1" | "true" | "on"));
+                     if let Some(a) = auto("w:beforeAutospacing") {
+@@ -629,6 +643,14 @@
+                     }
+                 }
+                 "w:jc" => t.align = k.attr("w:val").map(align),
++                "w:tblInd" if e.name == "w:tblPr" => match k.attr("w:type") {
++                    // Only a present DXA indent defaults to zero. Missing type means DXA.
++                    Some("auto" | "pct") => {}
++                    Some("nil") => t.indent = Some(0.0),
++                    None | Some("dxa") if k.attr("w:w").is_none() => t.indent = Some(0.0),
++                    // Keep signed lengths, invalid values and unknown types on the existing path.
++                    _ => t.indent = tw(k, "w:w"),
++                },
+                 "w:tblInd" => t.indent = tw(k, "w:w"),
+                 "w:tblBorders" => t.borders = Some(self.table_borders(k)),
+                 "w:shd" => t.shading = self.shd_fill(k),
+diff --git a/crates/docx/tests/it/table_style_indent.rs b/crates/docx/tests/it/table_style_indent.rs
+--- a/crates/docx/tests/it/table_style_indent.rs
++++ b/crates/docx/tests/it/table_style_indent.rs
+@@ -91,3 +91,40 @@
+     assert!(indented.contains(r#"<w:tblInd w:w="0" w:type="dxa"/>"#), "{indented}");
+     assert_eq!(own(&craft_docx::read(&out).unwrap()), Some(0.0));
+ }
++
++#[test]
++fn direct_table_indent_defaults_survive_two_docx_roundtrips() {
++    let styles = r#"<w:style w:type="table" w:styleId="Indented"><w:name w:val="Indented"/><w:tblPr><w:tblInd w:type="dxa" w:w="720"/></w:tblPr></w:style>"#;
++    let cases = [
++        ("", None),
++        ("<w:tblInd/>", Some(0.0)),
++        (r#"<w:tblInd w:type="dxa"/>"#, Some(0.0)),
++        (r#"<w:tblInd w:type="dxa" w:w="0"/>"#, Some(0.0)),
++        (r#"<w:tblInd w:w="-240"/>"#, Some(-12.0)),
++        (r#"<w:tblInd w:type="dxa" w:w="18pt"/>"#, Some(18.0)),
++        (r#"<w:tblInd w:type="nil"/>"#, Some(0.0)),
++        (r#"<w:tblInd w:type="nil" w:w="720"/>"#, Some(0.0)),
++        (r#"<w:tblInd w:type="auto" w:w="0"/>"#, None),
++        (r#"<w:tblInd w:type="pct" w:w="2500"/>"#, None),
++        (r#"<w:tblInd w:type="dxa" w:w=""/>"#, None),
++        (r#"<w:tblInd w:w="oops"/>"#, None),
++        (r#"<w:tblInd w:type="unknown"/>"#, None),
++        (r#"<w:tblInd w:type="unknown" w:w="120"/>"#, Some(6.0)),
++    ];
++    let body: String = cases.iter().map(|(tag, _)| BODY.replace("</w:tblPr>", &format!("{tag}</w:tblPr>"))).collect();
++    let mut bytes = docx(&body, styles);
++    for pass in 0..=2 {
++        let doc = craft_docx::read(&bytes).unwrap();
++        assert_eq!(doc.styles.table_style("Indented").unwrap().parts.indent, Some(36.0));
++        let tables: Vec<_> = doc.body.iter().filter_map(|b| b.as_table()).collect();
++        assert_eq!(tables.len(), cases.len());
++        for (table, (tag, want)) in tables.iter().zip(cases) {
++            assert_eq!(table.props.style.as_deref(), Some("Indented"));
++            assert_eq!(table.props.indent, want, "pass {pass}: {tag}");
++            assert_eq!((table.props.width, table.props.width_pct), (None, None));
++        }
++        if pass < 2 {
++            bytes = craft_docx::write(&doc).unwrap();
++        }
++    }
++}
+diff --git a/crates/ui-canvas/src/canvas/mod.rs b/crates/ui-canvas/src/canvas/mod.rs
+--- a/crates/ui-canvas/src/canvas/mod.rs
++++ b/crates/ui-canvas/src/canvas/mod.rs
+@@ -617,6 +617,13 @@
+         let (press, on_region) = self.pressed(cx);
+         // A press, a zoom, a key move and a view command end the touchpad glide and the eased wheel's owed motion.
+         let mut halt = matches!(press.phase, PressPhase::Down { .. });
++        // The press arena targets the last painted document. A wheel share
++        // arriving in the very same pass must not move that text (or a
++        // selection handle) out from under a new primary press before the
++        // text tool resolves its document coordinates.
++        let text_press = matches!(self.editor, Some(EditorPurpose::Text))
++            && matches!(self.navigation.wheel, WheelScheme::Document)
++            && matches!(&press.phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary);
+         // A press, a key move and a view command also drop the eased wheel zoom's owed part; its own zoom does not.
+         let mut stop_zoom_ease = halt;
+         let mut jumped = false;
+@@ -626,6 +633,15 @@
+         let mut zoom_anchor = None;
+         let wheel = cx.take_wheel();
+         let wheeled = wheel.is_some();
++        let wheel = if text_press {
++            // Discard only this coalesced share: independent later wheel events
++            // still navigate. Cancel any unpaid zoom before applying it.
++            motion.wheel_zoom.stop_if(true);
++            motion.wheel = WheelNavigation::default();
++            None
++        } else {
++            wheel
++        };
+         // A captured overview owns the transform until its gesture ends. Consume the share and
+         // cancel any motion still owed so it cannot change the fitted view after the gesture.
+         let freeze_wheel = ToolHost::freezes_wheel(&ctx, id);
+diff --git a/crates/pages/src/ui/page_rulers.rs b/crates/pages/src/ui/page_rulers.rs
+--- a/crates/pages/src/ui/page_rulers.rs
++++ b/crates/pages/src/ui/page_rulers.rs
+@@ -435,6 +435,7 @@
+     id: IdSource,
+     gaps_draggable: bool,
+     face: Option<RulerFace>,
++    editable: bool,
+ }
+ 
+ impl<'a> PageRulers<'a> {
+@@ -457,9 +458,17 @@
+             id: IdSource::Auto,
+             gaps_draggable: true,
+             face: None,
++            editable: true,
+         }
+     }
+ 
++    /// Shows the ruler strips without editable grips when the visible page belongs to another section.
++    /// In this mode no full-canvas margin control is registered: the document below keeps its input.
++    pub fn editable(mut self, editable: bool) -> Self {
++        self.editable = editable;
++        self
++    }
++
+     /// The face of both rulers ([`TextRuler::face`], [`VerticalRuler::face`]); unset, the scope's component set picks it.
+     pub fn face(mut self, face: RulerFace) -> Self {
+         self.face = Some(face);
+@@ -553,6 +562,7 @@
+             id,
+             gaps_draggable,
+             face,
++            editable,
+         } = self;
+         let (words, interface_rtl) = {
+             let env = Env::of(ui);
+@@ -586,7 +596,8 @@
+             .indent_reach(reach)
+             .scale(scale)
+             .right_to_left(rtl)
+-            .id_source(id);
++            .id_source(id)
++            .enabled(editable);
+         let mut band = top_strip;
+         if let Some(kind) = kind {
+             horizontal = horizontal.kind(kind).corner(corner);
+@@ -598,19 +609,27 @@
+         let ruler_out = horizontal.show_at(ui, band);
+ 
+         let vertical_label = Label::from(words.vertical.fill(&[("name", label.as_str())]));
+-        let mut vertical = VerticalRuler::new(vertical_label, page).text(Rangef::new(top as f32, bottom as f32)).unit(unit).rows(rows);
++        let mut vertical = VerticalRuler::new(vertical_label, page).text(Rangef::new(top as f32, bottom as f32)).unit(unit).rows(rows).enabled(editable);
+         if let Some(face) = face {
+             vertical = vertical.face(face);
+         }
+         let vertical = vertical.show_at(ui, left_strip);
+ 
+-        let margins_label = Label::from(words.margins.fill(&[("name", label.as_str())]));
+-        let margins = MarginHandles::new(margins_label, page, edges)
+-            .gutter(gutter)
+-            .mirrored_even(mirrored_even)
+-            .unit(unit.kind)
+-            .clear_of(&ruler_out.items)
+-            .show_at(ui, canvas_rect);
++        let margins = if editable {
++            let margins_label = Label::from(words.margins.fill(&[("name", label.as_str())]));
++            MarginHandles::new(margins_label, page, edges)
++                .gutter(gutter)
++                .mirrored_even(mirrored_even)
++                .unit(unit.kind)
++                .clear_of(&ruler_out.items)
++                .show_at(ui, canvas_rect)
++        } else {
++            // The strips already paint margin bands. A disabled full-canvas MarginHandles
++            // still registers a click target in the arena and swallows editor presses.
++            MarginHandlesOutput {
++                edit: craft_ui::contract::EditResponse::lifted(vertical.response.clone(), craft_behavior::EditEvents::new(), None),
++            }
++        };
+         PageRulersOutput { ruler: ruler_out, margins, row: vertical.row }
+     }
+ }
+diff --git a/crates/wordmodel/src/props/para_props.rs b/crates/wordmodel/src/props/para_props.rs
+--- a/crates/wordmodel/src/props/para_props.rs
++++ b/crates/wordmodel/src/props/para_props.rs
+@@ -481,6 +481,13 @@
+     pub space_before: Option<f32>,
+     #[serde(skip_serializing_if = "Option::is_none")]
+     pub space_after: Option<f32>,
++    /// Space before in lines (OOXML hundredths on wire). Explicit zero cancels inherited units.
++    /// Retain signed representable source values; rendering bounds are applied by the resolver.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub space_before_lines: Option<f32>,
++    /// Space after in lines, with the same precedence and zero semantics.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub space_after_lines: Option<f32>,
+     /// HTML-style automatic space before (`w:beforeAutospacing`): 14 pt, none at the top of the
+     /// document or of a table cell, and collapsing with the space after the paragraph above.
+     #[serde(skip_serializing_if = "Option::is_none")]
+@@ -596,7 +603,7 @@
+ 
+     fn overlay_layout(&mut self, patch: &ParaProps) {
+         overlay_fields!(self, patch; style, align, kashida, indent_left, indent_right, indent_first, indent_left_chars, indent_right_chars, indent_first_chars,
+-            space_before, space_after, space_before_auto, space_after_auto, line_spacing, contextual_spacing, mirror_indents, adjust_right_indent, tabs, shading, borders);
++            space_before, space_after, space_before_lines, space_after_lines, space_before_auto, space_after_auto, line_spacing, contextual_spacing, mirror_indents, adjust_right_indent, tabs, shading, borders);
+     }
+ 
+     fn overlay_pagination(&mut self, patch: &ParaProps) {
+diff --git a/crates/docx/src/write/props.rs b/crates/docx/src/write/props.rs
+--- a/crates/docx/src/write/props.rs
++++ b/crates/docx/src/write/props.rs
+@@ -450,12 +450,22 @@
+ fn write_spacing(w: &mut W, p: &ParaProps) {
+     if p.space_before.is_some()
+         || p.space_after.is_some()
++        || p.space_before_lines.is_some()
++        || p.space_after_lines.is_some()
+         || p.line_spacing.is_some()
+         || p.space_before_auto.is_some()
+         || p.space_after_auto.is_some()
+     {
+         let before = p.space_before.map(|v| twips(v.max(0.0)));
+         let after = p.space_after.map(|v| twips(v.max(0.0)));
++        // Wire values are signed hundredths. Preserve raw values; do not apply
++        // rendering limits to persisted properties or serialize invalid floats as zero.
++        let hundredths = |v: f32| {
++            let n = (f64::from(v) * 100.0).round();
++            (n.is_finite() && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX)).then(|| (n as i32).to_string())
++        };
++        let before_lines = p.space_before_lines.and_then(hundredths);
++        let after_lines = p.space_after_lines.and_then(hundredths);
+         let line = p.line_spacing.map(|l| match l {
+             LineSpacing::Multiple(m) => (n(round(m.clamp(0.06, 132.0) * 240.0)), "auto"),
+             LineSpacing::AtLeast(v) => (twips(v.abs()), "atLeast"),
+@@ -465,12 +475,18 @@
+         if let Some(b) = &before {
+             a.push(("w:before", b));
+         }
++        if let Some(n) = &before_lines {
++            a.push(("w:beforeLines", n));
++        }
+         if let Some(on) = p.space_before_auto {
+             a.push(("w:beforeAutospacing", if on { "1" } else { "0" }));
+         }
+         if let Some(x) = &after {
+             a.push(("w:after", x));
+         }
++        if let Some(n) = &after_lines {
++            a.push(("w:afterLines", n));
++        }
+         if let Some(on) = p.space_after_auto {
+             a.push(("w:afterAutospacing", if on { "1" } else { "0" }));
+         }
+diff --git a/crates/wordmodel/src/resolve.rs b/crates/wordmodel/src/resolve.rs
+--- a/crates/wordmodel/src/resolve.rs
++++ b/crates/wordmodel/src/resolve.rs
+@@ -237,9 +237,14 @@
+     /// point values; see [`ResolvedPara::set_char_unit`].
+     #[serde(default)]
+     pub indent_chars: [f32; 3],
++    /// Bounded resolved line-unit values (zero means the point value applies).
++    #[serde(default)]
++    pub space_lines: [f32; 2],
+ }
+ 
+ const MAX_INDENT: f32 = 1584.0; // 22"
++const MAX_SPACE_LINES: f32 = 132.0;
++const LINE_UNIT: f32 = 12.0;
+ 
+ impl ResolvedPara {
+     /// Visual (left, right) indents. Indents, like alignment, are logical: `indent_left` is the
+@@ -260,6 +265,19 @@
+             }
+         }
+     }
++
++    /// Resolve line-based spacing for the supplied line pitch. Automatic spacing
++    /// wins, and zero (including an explicit inheritance reset) leaves points in effect.
++    pub fn set_line_unit(&mut self, line: f32) {
++        let line = if line.is_finite() { line.clamp(1.0, 1584.0) } else { LINE_UNIT };
++        let [before, after] = self.space_lines;
++        if before != 0.0 && !self.before_auto {
++            self.space_before = (before * line).clamp(0.0, 1584.0);
++        }
++        if after != 0.0 && !self.after_auto {
++            self.space_after = (after * line).clamp(0.0, 1584.0);
++        }
++    }
+ }
+ 
+ impl ResolvedPara {
+@@ -322,6 +340,8 @@
+             snap_to_grid: p.snap_to_grid.unwrap_or(true),
+             indent_chars: [p.indent_left_chars, p.indent_right_chars, p.indent_first_chars]
+                 .map(|c| c.filter(|c| c.is_finite()).unwrap_or(0.0).clamp(-MAX_CHARS, MAX_CHARS)),
++            space_lines: [p.space_before_lines, p.space_after_lines]
++                .map(|l| l.filter(|l| l.is_finite()).unwrap_or(0.0).clamp(0.0, MAX_SPACE_LINES)),
+         }
+     }
+ }
+@@ -420,6 +440,7 @@
+         if rp.indent_chars.iter().any(|c| *c != 0.0) {
+             rp.set_char_unit(self.resolve_char(Some(&style), &CharProps::default()).size);
+         }
++        rp.set_line_unit(LINE_UNIT);
+         rp
+     }
+ 
+@@ -533,6 +554,36 @@
+     }
+ 
+     #[test]
++    fn paragraph_line_spacing_style_reset_and_auto_precedence() {
++        let mut s = StyleSheet::builtin();
++        s.styles.push(crate::styles::Style {
++            id: "BaseLines".into(),
++            based_on: Some("Normal".into()),
++            para: ParaProps {
++                space_before: Some(9.05), space_before_lines: Some(1.0),
++                space_after: Some(2.0), space_after_lines: Some(0.5), ..Default::default()
++            },
++            ..Default::default()
++        });
++        let mut direct = ParaProps { style: Some("BaseLines".into()), space_before: Some(4.0),
++            space_after: Some(3.0), ..Default::default() };
++        let inherited = s.resolve_para(&direct);
++        assert_eq!((inherited.space_before, inherited.space_after), (12.0, 6.0));
++        let mut grid = inherited.clone();
++        grid.set_line_unit(15.0);
++        assert_eq!((grid.space_before, grid.space_after), (15.0, 7.5));
++        direct.space_before_lines = Some(0.0);
++        direct.space_after_auto = Some(true);
++        let reset = s.resolve_para(&direct);
++        assert_eq!((reset.space_before, reset.space_after), (4.0, AUTO_SPACING));
++        direct.space_before_lines = Some(-0.2);
++        direct.space_after_lines = Some(316.8);
++        direct.space_after_auto = Some(false);
++        let bounded = s.resolve_para(&direct);
++        assert_eq!((bounded.space_before, bounded.space_after), (4.0, 1584.0));
++    }
++
++    #[test]
+     fn heading_resolves() {
+         let s = StyleSheet::builtin();
+         let p = s.resolve_para(&ParaProps { style: Some("Heading1".into()), ..Default::default() });
+diff --git a/crates/docx/tests/it/char_units.rs b/crates/docx/tests/it/char_units.rs
+--- a/crates/docx/tests/it/char_units.rs
++++ b/crates/docx/tests/it/char_units.rs
+@@ -54,6 +54,46 @@
+     assert_eq!(again[..3], p[..3]);
+ }
+ 
++/// DOCX/WPS paragraph line units: explicit zero, negative and large signed source values,
++/// invalid lexical input, point and automatic spacing, and repeated save/reopen.
++#[test]
++fn paragraph_line_spacing_signed_and_zero_roundtrip() {
++    let body = r#"<w:p><w:pPr><w:spacing w:before="181" w:beforeLines="50" w:after="0" w:afterLines="100"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:before="240" w:beforeLines="0"/></w:pPr><w:r><w:t>b</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:before="40" w:beforeLines="-20" w:after="60" w:afterLines="31680"/></w:pPr><w:r><w:t>c</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:beforeLines="junk" w:afterLines="0.2"/></w:pPr><w:r><w:t>d</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:beforeLines="25" w:afterLines="0"/></w:pPr><w:r><w:t>e</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:beforeLines="100" w:beforeAutospacing="1" w:afterLines="50" w:afterAutospacing="0"/></w:pPr><w:r><w:t>f</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:before="180" w:after="60"/></w:pPr><w:r><w:t>g</w:t></w:r></w:p>"#;
++    let mut d = craft_docx::read(&docx(body)).unwrap();
++    let p = props(&d);
++    assert_eq!((p[0].space_before_lines, p[0].space_after_lines), (Some(0.5), Some(1.0)));
++    assert_eq!(p[1].space_before_lines, Some(0.0));
++    assert_eq!((p[2].space_before_lines, p[2].space_after_lines), (Some(-0.2), Some(316.8)));
++    assert_eq!((p[3].space_before_lines, p[3].space_after_lines), (None, None));
++    assert_eq!((p[4].space_before_lines, p[4].space_after_lines), (Some(0.25), Some(0.0)));
++    assert_eq!((p[6].space_before_lines, p[6].space_after_lines), (None, None));
++    let rp = |i: usize| d.styles.resolve_para(&p[i]);
++    assert_eq!((rp(0).space_before, rp(0).space_after), (6.0, 12.0));
++    assert_eq!(rp(1).space_before, 12.0);
++    assert_eq!((rp(2).space_before, rp(2).space_after), (2.0, 1584.0));
++    assert_eq!(rp(4).space_before, 3.0);
++    assert_eq!((rp(5).space_before, rp(5).space_after), (14.0, 6.0));
++    for _ in 0..2 {
++        let encoded = craft_docx::write(&d).unwrap();
++        let mut z = zip::ZipArchive::new(std::io::Cursor::new(encoded.clone())).unwrap();
++        let mut xml = String::new();
++        z.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
++        for attr in [r#"w:beforeLines="50""#, r#"w:beforeLines="0""#, r#"w:beforeLines="-20""#,
++            r#"w:afterLines="31680""#, r#"w:beforeLines="25""#, r#"w:afterLines="0""#] {
++            assert!(xml.contains(attr), "{attr} missing");
++        }
++        assert!(!xml.contains(r#"w:afterLines="0.2""#));
++        d = craft_docx::read(&encoded).unwrap();
++        assert_eq!(props(&d), p);
++    }
++}
++
+ /// HTML-style automatic paragraph spacing (`w:beforeAutospacing`, `w:afterAutospacing`, ECMA-376
+ /// §17.3.1.33), common in text pasted from web pages: read, "0" switching an inherited one off,
+ /// and written back.
+diff --git a/crates/docx/tests/it/roundtrip.rs b/crates/docx/tests/it/roundtrip.rs
+--- a/crates/docx/tests/it/roundtrip.rs
++++ b/crates/docx/tests/it/roundtrip.rs
+@@ -179,6 +179,8 @@
+         indent_first_chars: Some(-1.0),
+         space_before: Some(6.0),
+         space_after: Some(12.0),
++        space_before_lines: Some(0.5),
++        space_after_lines: Some(0.0),
+         space_before_auto: Some(true),
+         space_after_auto: Some(false),
+         line_spacing: Some(LineSpacing::Multiple(1.5)),
