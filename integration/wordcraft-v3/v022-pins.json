@@ -5,7 +5,7 @@
   "wordcraft": {
     "commit": "e059dd7ec2d5477a367195d7789ad085a39a8368",
     "base_tree": "9a141a49fcb55075d5fb26d7b2b23409f08fac5e",
-    "final_tree": "6d334133deb4d995906deae1c9b40c57dbbd1131",
+    "final_tree": "0ee410cd63108dec6be52515932840458f681a7c",
     "files": {
       "crates/engine/src/io.rs": {
         "before": "5f6c000945c7cbe40ff2e7b9478f823c86878ffd",
@@ -29,7 +29,7 @@
       },
       "crates/docx/src/model_bridge.rs": {
         "before": "d2a818ac391f110309e02d311bfcc33769c7c046",
-        "after": "edefe31f5a8a4a7dc4b86129e47ae501be179434"
+        "after": "a730b77559a61ab68afe547241d0188b9b4a15aa"
       },
       "crates/doc/src/lib.rs": {
         "before": "ee89da0269e6dd3ab9bdecb5cb7fa0af4fc66ab0",
@@ -173,9 +173,9 @@
       },
       {
         "path": "integration/wordcraft-v3/native-split-settings.patch",
-        "bytes": 9288,
-        "blob": "112fa128f445d7f1380cb6fa5c4c742d8f522411",
-        "sha256": "59c80f412c2a045f05af686957c678ea9f6592ab6ea9de213e1312ed274d7373"
+        "bytes": 9665,
+        "blob": "a6bc2fc6970b5718c1a30686d464980f9a2554e0",
+        "sha256": "b6b3c16e2e98ae79a76332410989ed3489f74d1ceb89498da1bd26cee224ef03"
       },
       {
         "path": "integration/wordcraft-v3/preserve-native-trailing-underline.patch",

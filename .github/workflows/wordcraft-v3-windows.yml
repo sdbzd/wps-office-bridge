@@ -67,17 +67,18 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
-            # Exact direct successor: preserve absent versus explicit character compression.
-            expected_parent="aa200f346a1c99f82b7e8e77b842c2843b51af2a"
+            # Exact direct successor: align the full WordCraft DOCX roundtrip oracle with absent/explicit presence.
+            expected_parent="a7c68c1c08debab5cc086daa571759e78c5ed2f9"
             head="$(git -C bridge rev-parse HEAD)"
             [ "$head" = "$GITHUB_SHA" ]
             [ "$(git -C bridge rev-list --parents -n 1 HEAD)" = "$head $expected_parent" ]
-            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "7503547be38d56bd70280c44f584f9f04cc8e0f3" ]
+            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "ff5f30e221cf381dc5e054678bb055fe92cf1c8c" ]
             [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare-v022.py)" = "f31c183779afb9394261901a5392a6ce2cfb5f94" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "b49a95a3d03a65cd038ed4020d338731d5e09d32" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "daadc2a205e8b06e94d4a5fb3cc5bb0f0be07262" ]
             [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-A.patch)" = "8cd94dae8c47d9b8934ea1ded8c5b42d8609d7ae" ]
             [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-C.patch)" = "0ea68b0f3dae17a646d7a0cea528919926a1984c" ]
-            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/craft-v022-C.patch' 'integration/wordcraft-v3/v022-pins.json')"
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/native-split-settings.patch)" = "a6bc2fc6970b5718c1a30686d464980f9a2554e0" ]
+            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/native-split-settings.patch' 'integration/wordcraft-v3/v022-pins.json')"
             [ "$(git -C bridge diff --name-only --no-renames "$expected_parent" HEAD)" = "$expected_paths" ]
             [ "$(git -C bridge rev-parse HEAD:README.md)" = "4171d2dba98ff35e439375b09ea298f9cc698193" ]
             [ "$(git -C bridge rev-parse HEAD:STYLE_MATRIX.md)" = "2371cb348aa014059d4c425c50aba48f73ebdaa5" ]
@@ -85,7 +86,7 @@ jobs:
             if git -C bridge cat-file -e HEAD:WPS_DESKTOP_ACCEPTANCE.md 2>/dev/null; then echo 'retired documentation survived' >&2; exit 1; fi
             [ "$(git -C craft-fonts rev-parse HEAD)" = "b076417b5880bd4154bd22f00695b1d28c6bea83" ]
             [ "$(git -C craft-i18n rev-parse HEAD)" = "02f5956811881daad9ea25c87501671b1e140a97" ]
-            echo "Validated exact reviewed v0.22 character compression presence correction"
+            echo "Validated exact reviewed v0.22 character compression roundtrip oracle correction"
             python bridge/integration/wordcraft-v3/prepare-v022.py bridge wordcraft craft-libs > BUILD-PINS.txt
           else
             python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs > BUILD-PINS.txt
@@ -121,7 +122,7 @@ jobs:
               [ "$(grep -Ec "test (.*::)?${test} \.\.\. ok$" ../craft-docx-tests.log)" = 1 ]
             done
             CARGO_TERM_COLOR=never cargo test --locked --release -p wordcraft-engine -p wordcraft-docbin -p wordcraft-docx --lib 2>&1 | tee ../wordcraft-tests.log
-            for test in native_script_and_position_survive_wordcraft_docbin_bridge native_character_width_survives_wordcraft_docbin_bridge native_highlight_palette_survives_wordcraft_docbin_bridge native_paragraph_word_wrap_survives_wordcraft_docbin_bridge native_kerning_threshold_survives_wordcraft_docbin_bridge_and_binary_writer native_bilingual_language_survives_wordcraft_docbin_bridge_and_binary_writer native_paragraph_font_alignment_survives_wordcraft_docbin_bridge; do
+            for test in native_script_and_position_survive_wordcraft_docbin_bridge native_character_width_survives_wordcraft_docbin_bridge native_highlight_palette_survives_wordcraft_docbin_bridge native_paragraph_word_wrap_survives_wordcraft_docbin_bridge native_kerning_threshold_survives_wordcraft_docbin_bridge_and_binary_writer native_bilingual_language_survives_wordcraft_docbin_bridge_and_binary_writer native_paragraph_font_alignment_survives_wordcraft_docbin_bridge character_spacing_reopens_through_real_docx_packages preserves_checked_native_wps_character_spacing_in_export_model; do
               [ "$(grep -Ec "test (.*::)?${test} \.\.\. ok$" ../wordcraft-tests.log)" = 1 ]
             done
             CARGO_TERM_COLOR=never cargo test --locked --release -p wordcraft-pdf --test compression_edge -- compressed_line_respects_tabs_graphemes_and_link_rectangles --exact 2>&1 | tee ../compression-edge.log
