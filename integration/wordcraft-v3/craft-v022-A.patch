@@ -717,7 +717,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
 +                match &f.kind {
 +                    TocKind::Root(instr) | TocKind::Page(instr) => {
 +                        pb.push('\u{FFFC}', anchor_props(ctx, cp));
-+                        pb.objects.push(InlineObject::FieldStart { instr: instr.clone(), locked:false, dirty:false });
++                        pb.objects.push(InlineObject::FieldStart { instr: instr.clone(), locked:false, dirty:false, form: String::new() });
 +                    }
 +                    TocKind::Link(target, _) => link = Some(target.clone()),
 +                }

@@ -92,15 +92,16 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
-            # Exact direct successor: nested Craft dependency pin and reviewed public documentation only.
-            expected_parent="5422f86042903a299d533458aa88cfdb09a3d48d"
+            # Exact direct successor: migrated native FieldStart includes the upstream legacy-form field.
+            expected_parent="58be816f27b3db5e61ac8b6a2c8852183ab49756"
             head="$(git -C bridge rev-parse HEAD)"
             [ "$head" = "$GITHUB_SHA" ]
             [ "$(git -C bridge rev-list --parents -n 1 HEAD)" = "$head $expected_parent" ]
-            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "79774f46373de68ba0d9c8904a1d92381729212d" ]
+            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "0d920bf3ad2dd8260c2f94ab14d75fdd2b2d9efc" ]
             [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare-v022.py)" = "f31c183779afb9394261901a5392a6ce2cfb5f94" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "2a98bddd31d85fc4d2c7f164f6346b93573b0230" ]
-            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'INTEGRATION.md' 'README.md' 'STYLE_MATRIX.md' 'WPS_DESKTOP_ACCEPTANCE.md' 'integration/wordcraft-v3/prepare-v022.py' 'integration/wordcraft-v3/v022-pins.json')"
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "a9046e8658e96d99e63d20b8c057a37d39bc9923" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-A.patch)" = "87d73decd3179d9455204db8e2acdb584706c487" ]
+            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/craft-v022-A.patch' 'integration/wordcraft-v3/v022-pins.json')"
             [ "$(git -C bridge diff --name-only --no-renames "$expected_parent" HEAD)" = "$expected_paths" ]
             [ "$(git -C bridge rev-parse HEAD:README.md)" = "4171d2dba98ff35e439375b09ea298f9cc698193" ]
             [ "$(git -C bridge rev-parse HEAD:STYLE_MATRIX.md)" = "2371cb348aa014059d4c425c50aba48f73ebdaa5" ]
@@ -108,7 +109,7 @@ jobs:
             if git -C bridge cat-file -e HEAD:WPS_DESKTOP_ACCEPTANCE.md 2>/dev/null; then echo 'retired documentation survived' >&2; exit 1; fi
             [ "$(git -C craft-fonts rev-parse HEAD)" = "b076417b5880bd4154bd22f00695b1d28c6bea83" ]
             [ "$(git -C craft-i18n rev-parse HEAD)" = "02f5956811881daad9ea25c87501671b1e140a97" ]
-            echo "Validated exact reviewed v0.22 nested Craft dependency correction and documentation paths"
+            echo "Validated exact reviewed v0.22 FieldStart form initialization correction and paths"
             python bridge/integration/wordcraft-v3/prepare-v022.py bridge wordcraft craft-libs
           else
             python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs

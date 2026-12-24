@@ -290,12 +290,12 @@
   "craft": {
     "commit": "c09cc994ba803972cbf7ae7f0c911035a6f43ce4",
     "base_tree": "938d6c92117b6c586e91e4e6c58d575db840b5c6",
-    "final_tree": "1d0797280a8fd9262dcf50b02598d55396327334",
-    "candidate": "97b4dfe2a6d9a3585d8ba0726af130e47d76894d",
+    "final_tree": "a05c94b2089ca4ce34e384af20b3dbf6b8504e23",
+    "candidate": "3c96d881eb20243cde5a5f2259cf127d2feb47f3",
     "files": {
       "crates/doc-binary/src/lib.rs": {
         "before": "577449d83979a70afc917818e6d52b77acb909ac",
-        "after": "e3cf2ca73f834735770487e9cd1a45989b9a847e"
+        "after": "361842a3b50dc19eefda946423654a39f4dbe328"
       },
       "crates/doc-binary/src/notes.rs": {
         "before": "af969b14732018687042785be77294f4b08fe297",
@@ -397,9 +397,9 @@
     "patches": [
       {
         "path": "integration/wordcraft-v3/craft-v022-A.patch",
-        "bytes": 154299,
-        "sha256": "a43b59248cd16a39694b193432cd6366ba1989c1211fdddf7f137160db50f797",
-        "blob": "76b99a39b00e1d563483057e96ebf26094a670af"
+        "bytes": 154320,
+        "sha256": "601c4f3ab50422437c3bf0d4dad2caa3c54e53ac5838f2893c090952c00847e4",
+        "blob": "87d73decd3179d9455204db8e2acdb584706c487"
       },
       {
         "path": "integration/wordcraft-v3/craft-v022-B.patch",
