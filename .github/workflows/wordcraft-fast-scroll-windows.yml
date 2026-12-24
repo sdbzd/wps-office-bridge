@@ -92,19 +92,19 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
-            # Exact direct successor of held Test.10; history is retained, not promoted.
-            expected_parent="0e6400d9f482909e05bb79861a89c9632e93898f"
+            # Exact direct successor of the failed v0.22 reconstruction; no product source changes.
+            expected_parent="e857719ce7e0a87e32941a3901700c295d58c59d"
             head="$(git -C bridge rev-parse HEAD)"
             [ "$head" = "$GITHUB_SHA" ]
             [ "$(git -C bridge rev-list --parents -n 1 HEAD)" = "$head $expected_parent" ]
-            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "61150a68026bf44af51a034a4a6c1db54f0096d9" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare-v022.py)" = "2e78f76ffcae0e7f013ed702ef64e2268a52ffd2" ]
+            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "8e052e67794fa1f79163b015561a72c253003107" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare-v022.py)" = "0dcacac008dbcf59ada9737470d0ab87a40887c6" ]
             [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "45f34987409dc8e66e760f3143ffe8d8d28f195a" ]
-            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/THIRD-PARTY-NOTICES.txt' 'integration/wordcraft-v3/compression-v022.patch' 'integration/wordcraft-v3/craft-v022-A.patch' 'integration/wordcraft-v3/craft-v022-B.patch' 'integration/wordcraft-v3/craft-v022-C.patch' 'integration/wordcraft-v3/craft-v022-chinese-roundtrip.patch' 'integration/wordcraft-v3/prepare-v022.py' 'integration/wordcraft-v3/v022-pins.json' 'integration/wordcraft-v3/wordcraft-native-zh-cn.patch' 'integration/wordcraft-v3/wordcraft-no-discord.patch')"
+            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/prepare-v022.py')"
             [ "$(git -C bridge diff --name-only --no-renames "$expected_parent" HEAD)" = "$expected_paths" ]
             [ "$(git -C craft-fonts rev-parse HEAD)" = "b076417b5880bd4154bd22f00695b1d28c6bea83" ]
             [ "$(git -C craft-i18n rev-parse HEAD)" = "02f5956811881daad9ea25c87501671b1e140a97" ]
-            echo "Validated exact reviewed v0.22 migration source and paths"
+            echo "Validated exact reviewed v0.22 dependency-preimage correction and paths"
             python bridge/integration/wordcraft-v3/prepare-v022.py bridge wordcraft craft-libs
           else
             python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs

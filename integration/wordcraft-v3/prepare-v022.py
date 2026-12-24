@@ -117,17 +117,34 @@ word_tree = apply_reviewed(wc, pins["wordcraft"])
 old = b"https://github.com/storytold/craft-libs"
 url = craft.as_uri().encode("ascii")
 require(set(pins["locks"]) == {"Cargo.toml", "Cargo.lock"}, "wrong lock source set")
+rewritten = []
 for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 112)]:
     path = wc / fname
-    data = path.read_bytes()
-    require(git_blob(data) == pins["locks"][fname]["blob"]
-            and pins["locks"][fname]["substitutions"] == expected,
-            f"wrong pinned dependency preimage: {fname}")
+    pinned = pins["locks"][fname]["blob"]
+    require(pins["locks"][fname]["substitutions"] == expected
+            and git(wc, "rev-parse", f"HEAD:{fname}") == pinned
+            and index_entry(wc, fname) == pinned
+            and not git(wc, "status", "--porcelain", "--", fname),
+            f"wrong pinned dependency HEAD/index/status: {fname}")
+    # Git's * text=auto permits native Windows checkout line endings.
+    # Read exact object bytes without decoding/stripping; reject any checkout
+    # variation except the uniform CRLF rendering of this pinned LF object.
+    data = subprocess.check_output(["git", "-C", str(wc), "cat-file", "blob", f"HEAD:{fname}"])
+    require(git_blob(data) == pinned and b"\r" not in data,
+            f"wrong raw pinned dependency blob: {fname}")
+    working = path.read_bytes()
+    require(working == data or working == data.replace(b"\n", b"\r\n"),
+            f"unexpected dependency working bytes: {fname}")
+    checkout = "LF" if working == data else "CRLF"
+    print(f"dependency-preimage={fname} git-blob={pinned} raw-bytes={len(data)} "
+          f"checkout={checkout} working-bytes={len(working)} working-blob={git_blob(working)}")
     lines = data.splitlines(keepends=True)
     hits = [line for line in lines if old in line and craft_sha.encode() in line]
     require(len(hits) == expected, f"unexpected pinned source count in {fname}: {len(hits)}")
-    path.write_bytes(b"".join(line.replace(old, url).replace(craft_sha.encode(), candidate.encode())
-        if line in hits else line for line in lines))
+    rewritten.append((path, b"".join(line.replace(old, url).replace(craft_sha.encode(), candidate.encode())
+        if line in hits else line for line in lines)))
+for path, data in rewritten:
+    path.write_bytes(data)
 git(wc, "diff", "--check")
 print(f"wordcraft={word_sha}\nwordcraft-tree={word_tree}\ncraft-libs-base={craft_sha}\ncraft-libs-tree={tree}\ncraft-libs-candidate={candidate}")
 print("wordcraft-version=" + pins["version"])
