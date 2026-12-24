@@ -8,6 +8,8 @@ on:
       - 'integration/wordcraft-v3/fast-scroll-regression.patch'
       - 'integration/wordcraft-v3/cross-section-rulers-craft.patch'
       - 'integration/wordcraft-v3/cross-section-rulers-wordcraft.patch'
+      - 'integration/wordcraft-v3/native-wps-save-as.patch'
+      - 'integration/wordcraft-v3/prepare.py'
       - '.github/workflows/wordcraft-fast-scroll-windows.yml'
   push:
     branches: [test/wordcraft-v3-integration-20261216, test/windows-integration-20261218]
@@ -16,12 +18,15 @@ on:
       - 'integration/wordcraft-v3/fast-scroll-regression.patch'
       - 'integration/wordcraft-v3/cross-section-rulers-craft.patch'
       - 'integration/wordcraft-v3/cross-section-rulers-wordcraft.patch'
+      - 'integration/wordcraft-v3/native-wps-save-as.patch'
+      - 'integration/wordcraft-v3/prepare.py'
       - '.github/workflows/wordcraft-fast-scroll-windows.yml'
 permissions:
   contents: read
 jobs:
   windows-fast-scroll:
-    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && ((github.event.pull_request.head.ref == 'test/wordcraft-v3-integration-20261216' && github.event.pull_request.base.ref == 'release/windows-0.2.0-rc.1') || (github.event.pull_request.head.ref == 'test/windows-integration-20261218' && github.event.pull_request.base.ref == 'test/wordcraft-v3-integration-20261216')))
+    # The current integration branch is validated by push. Its parallel PR job is redundant.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'test/wordcraft-v3-integration-20261216' && github.event.pull_request.base.ref == 'release/windows-0.2.0-rc.1')
     runs-on: windows-latest
     timeout-minutes: 120
     env:
@@ -37,6 +42,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: bridge
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
@@ -66,6 +72,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
+            # Exact Test.10 candidate: a normal single-parent child of published Test.9.
+            expected_parent="9a1be6ff27f456f7da7361259fd846053d899ce1"
+            head="$(git -C bridge rev-parse HEAD)"
+            [ "$head" = "$GITHUB_SHA" ]
+            [ "$(git -C bridge rev-list --parents -n 1 HEAD)" = "$head $expected_parent" ]
+            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "f91e69a3012912e2d004a79c704e1618d25e61bd" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/native-wps-save-as.patch)" = "f80a3d1206d396f2b3b0c2e7cd0b72e06ca16be5" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare.py)" = "2c9b86717cf1da6d267baaca4c1ce62f0023ebd8" ]
+            echo "Validated exact Test.10 Save As UI source"
+          fi
           python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs
       - name: Build only the UI library test executable
         working-directory: wordcraft
@@ -82,7 +99,7 @@ jobs:
           })
           if ($matches.Count -ne 1) { throw "Expected one UI test executable, found $($matches.Count)" }
           $matches[0].executable | Set-Content ../ui-test-executable.txt
-      - name: Execute exact fast-scroll and cross-section ruler regressions
+      - name: Execute exact UI regressions
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -108,18 +125,32 @@ jobs:
           '@ | Set-Content -Encoding utf8 ui-scroll-test.manifest
           & $mt -nologo -manifest ui-scroll-test.manifest "-outputresource:$exe;#1"
           if ($LASTEXITCODE -ne 0) { throw 'Test-only manifest failed' }
-          $tests = @(
-            'canvas::tests::fast_scroll_click_edits_the_page_actually_painted',
-            'canvas::tests::markup::fast_cross_section_scroll_click_edits_visible_body_with_rulers',
-            'canvas::tests::markup::margin_handles_of_another_sections_page_are_disabled',
-            'canvas::tests::markup::rulers_stay_shown_when_caret_page_is_scrolled_out_of_view',
-            'canvas::tests::markup::dragging_the_bottom_margin_on_the_ruler_keeps_the_view_and_follows_the_pointer'
-          )
+          if ($env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') {
+            $tests = @(
+              'file_dialogs::tests::imported_word_save_asks_for_docx_and_preserves_the_original',
+              'file_dialogs::tests::imported_word_close_waits_for_save_as_and_keeps_failed_or_cancelled_drafts',
+              'file_dialogs::tests::imported_native_wps_close_waits_for_save_as_and_keeps_failed_or_cancelled_drafts',
+              'file_dialogs::tests::imported_word_programmatic_and_explicit_saves_never_open_dialogs',
+              'file_dialogs::tests::imported_native_wps_programmatic_and_explicit_saves_never_open_dialogs'
+            )
+          } else {
+            $tests = @(
+              'canvas::tests::fast_scroll_click_edits_the_page_actually_painted',
+              'canvas::tests::markup::fast_cross_section_scroll_click_edits_visible_body_with_rulers',
+              'canvas::tests::markup::margin_handles_of_another_sections_page_are_disabled',
+              'canvas::tests::markup::rulers_stay_shown_when_caret_page_is_scrolled_out_of_view',
+              'canvas::tests::markup::dragging_the_bottom_margin_on_the_ruler_keeps_the_view_and_follows_the_pointer'
+            )
+          }
+          if ($tests.Count -ne 5) { throw 'Expected exactly five named UI regressions' }
           foreach ($test in $tests) {
+            Write-Host "Executing exact UI regression: $test"
             $out = & $exe $test --exact --nocapture 2>&1
             $exit = $LASTEXITCODE
             $out | Tee-Object -FilePath ui-scroll-test.log -Append
-            if ($exit -ne 0 -or -not ($out -match '1 passed; 0 failed')) {
+            $started = @($out | Where-Object { "$_" -ceq 'running 1 test' })
+            $passed = @($out | Where-Object { "$_" -cmatch '^test result: ok\. 1 passed; 0 failed; 0 ignored;' })
+            if ($exit -ne 0 -or $started.Count -ne 1 -or $passed.Count -ne 1) {
               throw "Exact regression $test did not pass exactly one test (exit $exit)"
             }
           }

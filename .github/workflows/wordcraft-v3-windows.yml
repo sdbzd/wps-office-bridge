@@ -13,7 +13,8 @@ permissions:
   contents: read
 jobs:
   windows-x64:
-    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && ((github.event.pull_request.head.ref == 'test/wordcraft-v3-integration-20261216' && github.event.pull_request.base.ref == 'release/windows-0.2.0-rc.1') || (github.event.pull_request.head.ref == 'test/windows-integration-20261218' && github.event.pull_request.base.ref == 'test/wordcraft-v3-integration-20261216')))
+    # The current integration branch is validated by push. Its parallel PR job is redundant.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'test/wordcraft-v3-integration-20261216' && github.event.pull_request.base.ref == 'release/windows-0.2.0-rc.1')
     runs-on: windows-latest
     timeout-minutes: 120
     env:
@@ -58,6 +59,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
+            # Exact Test.10 candidate: a normal single-parent child of published Test.9.
+            expected_parent="9a1be6ff27f456f7da7361259fd846053d899ce1"
+            head="$(git -C bridge rev-parse HEAD)"
+            [ "$head" = "$GITHUB_SHA" ]
+            [ "$(git -C bridge rev-list --parents -n 1 HEAD)" = "$head $expected_parent" ]
+            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "f91e69a3012912e2d004a79c704e1618d25e61bd" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/native-wps-save-as.patch)" = "f80a3d1206d396f2b3b0c2e7cd0b72e06ca16be5" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare.py)" = "2c9b86717cf1da6d267baaca4c1ce62f0023ebd8" ]
+            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/native-wps-save-as.patch' 'integration/wordcraft-v3/prepare.py')"
+            [ "$(git -C bridge diff --name-only --no-renames "$expected_parent" HEAD)" = "$expected_paths" ]
+            echo "Validated exact Test.10 Save As source and four candidate paths"
+          fi
           python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs > BUILD-PINS.txt
           cat BUILD-PINS.txt
           git -C bridge rev-parse HEAD >> BUILD-PINS.txt
