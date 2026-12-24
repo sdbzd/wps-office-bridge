@@ -378,13 +378,9 @@ OOXML 文档可以用 `OoxmlWriter::read_part` 和 `replace_part` 读取和替�
   原始 `Data` 流，格式记录的长度和位置保留。共享或重叠的外部记录会返回错误。
   已有直接属性可更新表格首选宽度、单元格首选宽度、行默认边距和逐格边距。
   单元格范围、间距边和记录长度沿用原值。
-- 原生样本清单收录 33 个公开发布的 `.wps` 文件，均带有 `WpsCustomData` 流。
-  样本覆盖纵向合并、逐格边距、浮动表格、浮动对象、分页和分节。测试核对无修改
-  导出逐字节相等，并在一个浮动表格中验证外部行高定长写入和回读。烟台 20 行
-  表格还用于多页测量回归，重复表头使用受控标记验证。
-  [湖北工业大学样本](https://kjcy.hbut.edu.cn/info/1052/11995.htm) ·
-  [烟台市医保局样本](https://ybj.yantai.gov.cn/col/col33364/art/2026/art_77f63f086f48424fae6e54013c29be70.html) ·
-  [江苏大学论文模板](https://cs.ujs.edu.cn/info/1428/48707.htm)
+- 原生样本覆盖纵向合并、逐格边距、浮动表格、浮动对象、分页和分节。测试核对
+  无修改导出逐字节相等，并验证外部行高定长写入和回读及多页测量回归。
+  重复表头使用受控标记验证。
 
 ```bash
 sample_dir="$(mktemp -d)"
@@ -397,7 +393,7 @@ WPSIO_NATIVE_SAMPLES="$sample_dir" cargo test --locked --test native_wps -- --ig
 
 ### Word 格式兼容回归
 
-测试固定 33 个样本的来源和 SHA-256，包括 LibreOffice、Apache POI、Apache Tika 和学校公开模板。
+测试固定 33 个样本，并校验 SHA-256。
 样本覆盖 VML 与 DrawingML、二进制正文和页眉浮动对象、多节分栏中的浮动表格、
 双向文字、手动分页、日文注音，以及 WPS Office 保存的 DOC 和 DOCX。无修改导出校验逐字节相等，
 并验证浮动表格定位和二进制注音编辑后可重读。测试不依赖桌面排版应用。
@@ -436,7 +432,7 @@ WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- 
 
 `BinaryWriter::read_binary_equation_references()` 从正文 EMBED 字段定位旧式公式，
 返回分隔符的 UTF-16 位置、对象编号和 `Equation Native` 流长度。只检查字段和
-原始存储目录，不执行 OLE、不打开链接、不解码公式。实测江苏大学公开论文模板的
+原始存储目录，不执行 OLE、不打开链接、不解码公式。实测文档模板的
 8 处公式，无改动导出保持逐字节一致。旧式非标准字段表、页眉等子文档和公式显示不在此接口范围。
 参见 [MS-DOC：ObjectPool Storage](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/f7983581-d107-4a1f-b5f7-f3650e777c04)。
 
@@ -444,12 +440,12 @@ WPSIO_COMPLEX_SAMPLES="$sample_dir" cargo test --locked --test public_layout -- 
 
 `OoxmlWriter::read_drawing_shape_outlines(story)` 读取 DrawingML 形状显式保存的线宽、基础
 颜色或系统色信息，区分未指定与明确无笔触。组内形状各自保留位置，颜色变换、主题、
-VML 和渲染不在此接口内。[学校公开的两份 WPS DOCX 模板](https://yb.czie.edu.cn/2026_09/09_17/content-139076.html)
+VML 和渲染不在此接口内。两份固定 DOCX 模板
 回归检查版头红线、组内线条和奇偶页脚的选择，不代表支持原生 .wps 或 WPS 专用公文模式。
 
 ### 不支持格式的回归
 
-另外固定 3 个 Apache POI 样本，验证错误类型，不计入 33 份可读取的布局样本。
+另外固定 3 个格式边界样本，验证错误类型，不计入 33 份可读取的布局样本。
 OLE2 包装的加密 OOXML 与加密 DOC 返回 `WpsError::Encrypted`；
 早期 Word 6 返回 `WpsError::Unsupported`。这不是解密或早期 WPS 专有格式支持。
 识别依据见 [MS-OFFCRYPTO：EncryptedPackage](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-offcrypto/b60c8b35-2db2-4409-8710-59d88a793f83)。
