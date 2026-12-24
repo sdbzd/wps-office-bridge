@@ -92,15 +92,15 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
-            # Exact direct successor: migrated native FieldStart includes the upstream legacy-form field.
-            expected_parent="58be816f27b3db5e61ac8b6a2c8852183ab49756"
+            # Exact direct successor: conform test FIB list lengths and retain compact paragraph handles.
+            expected_parent="8aa6845774320e5ed22ff028fb7dbd0390d71bc0"
             head="$(git -C bridge rev-parse HEAD)"
             [ "$head" = "$GITHUB_SHA" ]
             [ "$(git -C bridge rev-list --parents -n 1 HEAD)" = "$head $expected_parent" ]
-            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "0d920bf3ad2dd8260c2f94ab14d75fdd2b2d9efc" ]
+            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "86dd823f3cd6650f7ba4aefb04aa61e147684c73" ]
             [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare-v022.py)" = "f31c183779afb9394261901a5392a6ce2cfb5f94" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "a9046e8658e96d99e63d20b8c057a37d39bc9923" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-A.patch)" = "87d73decd3179d9455204db8e2acdb584706c487" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "06d0426a0a878112c4cfef8076d620aa627fa815" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-A.patch)" = "8cd94dae8c47d9b8934ea1ded8c5b42d8609d7ae" ]
             expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/craft-v022-A.patch' 'integration/wordcraft-v3/v022-pins.json')"
             [ "$(git -C bridge diff --name-only --no-renames "$expected_parent" HEAD)" = "$expected_paths" ]
             [ "$(git -C bridge rev-parse HEAD:README.md)" = "4171d2dba98ff35e439375b09ea298f9cc698193" ]
@@ -109,7 +109,7 @@ jobs:
             if git -C bridge cat-file -e HEAD:WPS_DESKTOP_ACCEPTANCE.md 2>/dev/null; then echo 'retired documentation survived' >&2; exit 1; fi
             [ "$(git -C craft-fonts rev-parse HEAD)" = "b076417b5880bd4154bd22f00695b1d28c6bea83" ]
             [ "$(git -C craft-i18n rev-parse HEAD)" = "02f5956811881daad9ea25c87501671b1e140a97" ]
-            echo "Validated exact reviewed v0.22 FieldStart form initialization correction and paths"
+            echo "Validated exact reviewed v0.22 list fixture and compact paragraph allocation corrections"
             python bridge/integration/wordcraft-v3/prepare-v022.py bridge wordcraft craft-libs
           else
             python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs
@@ -173,7 +173,7 @@ jobs:
               'canvas::tests::markup::rulers_stay_shown_when_caret_page_is_scrolled_out_of_view',
               'canvas::tests::markup::dragging_the_bottom_margin_on_the_ruler_keeps_the_view_and_follows_the_pointer',
               'credits::nightly_about_tests::bridge_about_has_no_community_invitation_in_either_identity',
-              'tests::chrome::bridge_community_link_stays_hidden_with_old_preferences',
+              'tests::chrome_tests::bridge_community_link_stays_hidden_with_old_preferences',
               'chrome::tests::bridge_community_link_absent_in_wide_and_narrow_windows',
               'i18n::tests::native_simplified_chinese_is_embedded_and_persistent'
             )

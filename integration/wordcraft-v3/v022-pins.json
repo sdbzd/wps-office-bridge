@@ -290,12 +290,12 @@
   "craft": {
     "commit": "c09cc994ba803972cbf7ae7f0c911035a6f43ce4",
     "base_tree": "938d6c92117b6c586e91e4e6c58d575db840b5c6",
-    "final_tree": "a05c94b2089ca4ce34e384af20b3dbf6b8504e23",
-    "candidate": "3c96d881eb20243cde5a5f2259cf127d2feb47f3",
+    "final_tree": "2c5b055a6cf747c87373a86c0a649f33268a454d",
+    "candidate": "e97797fc01010e77af804f4acc749ef9157f11de",
     "files": {
       "crates/doc-binary/src/lib.rs": {
         "before": "577449d83979a70afc917818e6d52b77acb909ac",
-        "after": "361842a3b50dc19eefda946423654a39f4dbe328"
+        "after": "accd052c90efb4a1562a24b5ff744cc4bf114324"
       },
       "crates/doc-binary/src/notes.rs": {
         "before": "af969b14732018687042785be77294f4b08fe297",
@@ -303,7 +303,7 @@
       },
       "crates/doc-binary/src/tests.rs": {
         "before": "90eb4c95a83b07d099dbd07a6835e55ab3d1417b",
-        "after": "56dd8568de990bf72a266ab54209b7b9bcf6e50a"
+        "after": "98301582a4beafd88d6d374fd1a36002ed206b16"
       },
       "crates/doc-binary/src/fib.rs": {
         "before": "4224f6962374b422d447a2fbeb8be7218c5c8b14",
@@ -311,7 +311,7 @@
       },
       "crates/doc-binary/src/table.rs": {
         "before": "086cb96390613489d137182683036c10c3b7c5a1",
-        "after": "16808dc6243abfb78de4c936a6fb9602d83c8207"
+        "after": "52cc834cfa868971ac44cf84ce41035e34aedaf1"
       },
       "crates/doc-binary/src/native_table_layout.rs": {
         "before": null,
@@ -397,9 +397,9 @@
     "patches": [
       {
         "path": "integration/wordcraft-v3/craft-v022-A.patch",
-        "bytes": 154320,
-        "sha256": "601c4f3ab50422437c3bf0d4dad2caa3c54e53ac5838f2893c090952c00847e4",
-        "blob": "87d73decd3179d9455204db8e2acdb584706c487"
+        "bytes": 163477,
+        "sha256": "1d9dde63eb46bc9963f856dbba518ec5883f347763fc9327a56a14f53c1df155",
+        "blob": "8cd94dae8c47d9b8934ea1ded8c5b42d8609d7ae"
       },
       {
         "path": "integration/wordcraft-v3/craft-v022-B.patch",

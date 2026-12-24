@@ -67,15 +67,15 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
-            # Exact direct successor: migrated native FieldStart includes the upstream legacy-form field.
-            expected_parent="58be816f27b3db5e61ac8b6a2c8852183ab49756"
+            # Exact direct successor: conform test FIB list lengths and retain compact paragraph handles.
+            expected_parent="8aa6845774320e5ed22ff028fb7dbd0390d71bc0"
             head="$(git -C bridge rev-parse HEAD)"
             [ "$head" = "$GITHUB_SHA" ]
             [ "$(git -C bridge rev-list --parents -n 1 HEAD)" = "$head $expected_parent" ]
-            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "0d920bf3ad2dd8260c2f94ab14d75fdd2b2d9efc" ]
+            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "86dd823f3cd6650f7ba4aefb04aa61e147684c73" ]
             [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare-v022.py)" = "f31c183779afb9394261901a5392a6ce2cfb5f94" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "a9046e8658e96d99e63d20b8c057a37d39bc9923" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-A.patch)" = "87d73decd3179d9455204db8e2acdb584706c487" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "06d0426a0a878112c4cfef8076d620aa627fa815" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-A.patch)" = "8cd94dae8c47d9b8934ea1ded8c5b42d8609d7ae" ]
             expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/craft-v022-A.patch' 'integration/wordcraft-v3/v022-pins.json')"
             [ "$(git -C bridge diff --name-only --no-renames "$expected_parent" HEAD)" = "$expected_paths" ]
             [ "$(git -C bridge rev-parse HEAD:README.md)" = "4171d2dba98ff35e439375b09ea298f9cc698193" ]
@@ -84,7 +84,7 @@ jobs:
             if git -C bridge cat-file -e HEAD:WPS_DESKTOP_ACCEPTANCE.md 2>/dev/null; then echo 'retired documentation survived' >&2; exit 1; fi
             [ "$(git -C craft-fonts rev-parse HEAD)" = "b076417b5880bd4154bd22f00695b1d28c6bea83" ]
             [ "$(git -C craft-i18n rev-parse HEAD)" = "02f5956811881daad9ea25c87501671b1e140a97" ]
-            echo "Validated exact reviewed v0.22 FieldStart form initialization correction and paths"
+            echo "Validated exact reviewed v0.22 list fixture and compact paragraph allocation corrections"
             python bridge/integration/wordcraft-v3/prepare-v022.py bridge wordcraft craft-libs > BUILD-PINS.txt
           else
             python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs > BUILD-PINS.txt
@@ -113,7 +113,7 @@ jobs:
               CARGO_TERM_COLOR=never cargo test --locked --release --target-dir ../wordcraft/target -p craft-docx --test it 2>&1 | tee ../craft-docx-tests.log
             )
             # Require the named migrated regressions to actually run and pass.
-            for test in structured_toc_fast_path_respects_caller_character_limit indexed_bookmarks_retain_distinct_end_offsets_and_reject_invalid_rows bookmarks_in_headers_and_notes_land_in_their_parts native_highlight_uses_ico_palette_and_preserves_explicit_reset native_script_and_baseline_are_independent_with_explicit_resets native_character_width_percent_preserves_reset_and_independent_properties binary_kerning_threshold_uses_half_points_and_preserves_explicit_zero binary_kerning_writer_preserves_zero_and_one_half_point bounded_lfo_walk_skips_unknown_list_cp_and_preserves_later_override native_paragraph_word_wrap_preserves_explicit_bool8_and_independent_properties native_bilingual_language_preserves_measured_aliases_without_locale_guessing native_text_alignment_preserves_explicit_auto_and_inherited_state split_page_break_has_distinct_xml_on_off_and_unset paragraph_line_spacing_style_reset_and_auto_precedence; do
+            for test in list_numbering_parsed more_than_the_list_cap_keeps_the_first_lists list_overrides_keep_their_data_after_a_list_was_dropped combined_structure_document the_paragraph_cap_leaves_room_and_a_paragraph_stays_small completed_paragraph_assembly_reuses_final_allocation list_declarations_are_bounded_and_zero_means_absent an_open_bookmark_closes_in_the_cell_before_an_empty_row_end structured_toc_fast_path_respects_caller_character_limit indexed_bookmarks_retain_distinct_end_offsets_and_reject_invalid_rows bookmarks_in_headers_and_notes_land_in_their_parts native_highlight_uses_ico_palette_and_preserves_explicit_reset native_script_and_baseline_are_independent_with_explicit_resets native_character_width_percent_preserves_reset_and_independent_properties binary_kerning_threshold_uses_half_points_and_preserves_explicit_zero binary_kerning_writer_preserves_zero_and_one_half_point bounded_lfo_walk_skips_unknown_list_cp_and_preserves_later_override native_paragraph_word_wrap_preserves_explicit_bool8_and_independent_properties native_bilingual_language_preserves_measured_aliases_without_locale_guessing native_text_alignment_preserves_explicit_auto_and_inherited_state split_page_break_has_distinct_xml_on_off_and_unset paragraph_line_spacing_style_reset_and_auto_precedence; do
               [ "$(grep -Ec "test (.*::)?${test} \.\.\. ok$" ../craft-native-tests.log)" = 1 ]
             done
             for test in paragraph_line_spacing_signed_and_zero_roundtrip simplified_chinese_mixed_text_round_trips_twice; do

@@ -266,6 +266,17 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
      // The first paragraph ending at each CP, found once rather than by a scan per section.
      let mut ending: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
      for (i, p) in paras.iter().enumerate() {
+@@ -456,8 +642,8 @@
+         if is_final {
+             continue; // handled below through `last`
+         }
+-        if let Some(p) = ending.get(&sec.end_cp).and_then(|&i| paras.get_mut(i)) {
+-            p.para.section = Some(Box::new(props));
++        if let Some(p) = ending.get(&sec.end_cp).and_then(|&i| paras.get_mut(i)).and_then(ParaOut::paragraph_mut) {
++            p.section = Some(Box::new(props));
+         }
+     }
+     if let Some(mut l) = last {
 @@ -470,7 +656,19 @@
  
      doc.media.extend(pics.media);
@@ -304,7 +315,47 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
          chars: &chars,
          paragraphs: &paragraphs,
          work: &work,
-@@ -602,6 +810,24 @@
+@@ -550,24 +758,28 @@
+     // do not make it content: they move to the previous paragraph, so the bookmark keeps its
+     // range, and the guard goes.
+     let is_mark = |o: &InlineObject| matches!(o, InlineObject::BookmarkStart { .. } | InlineObject::BookmarkEnd { .. });
+-    if let [.., prev, last] = paras.as_slice() {
+-        let only_marks = last.para.objects.iter().all(is_mark)
+-            && last.para.text.chars().count() == last.para.objects.len()
+-            && last.para.text.chars().all(|c| c == '\u{FFFC}');
+-        let guard = outside_table(last) && only_marks && last.para.section.is_none();
++    if let [.., prev, last] = paras.as_slice()
++        && let Some(last_para) = last.paragraph()
++    {
++        let only_marks = last_para.objects.iter().all(is_mark)
++            && last_para.text.chars().count() == last_para.objects.len()
++            && last_para.text.chars().all(|c| c == '\u{FFFC}');
++        let guard = outside_table(last) && only_marks && last_para.section.is_none();
+         if guard
+             && outside_table(prev)
+-            && let Some(last) = paras.pop()
++            && let Some(mut last) = paras.pop()
+             && let Some(prev) = paras.last_mut()
++            && let Some(last) = last.paragraph_mut()
++            && let Some(prev) = prev.paragraph_mut()
+         {
+-            for run in last.para.runs {
+-                match prev.para.runs.last_mut() {
++            for run in std::mem::take(&mut last.runs) {
++                match prev.runs.last_mut() {
+                     Some(r) if r.props == run.props => r.len += run.len,
+-                    _ => prev.para.runs.push(run),
++                    _ => prev.runs.push(run),
+                 }
+             }
+-            prev.para.text.push_str(&last.para.text);
+-            prev.para.objects.extend(last.para.objects);
++            prev.text.push_str(&last.text);
++            prev.objects.append(&mut last.objects);
+         }
+     }
+     Ok(table::assemble(paras))
+@@ -602,6 +814,24 @@
      /// Where sections end (main-document CPs, sorted): the section mark (0x0C) just before
      /// each ends the section's last paragraph, it isn't a page break inside it.
      sect_ends: &'a [u32],
@@ -329,7 +380,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
      /// Characters still allowed across every story walk of this document. Story ranges (headers,
      /// footnotes, text boxes) are hostile and can each span a whole subdocument, so thousands of
      /// them could otherwise materialise the same text thousands of times; this bounds the total.
-@@ -645,7 +871,13 @@
+@@ -645,7 +875,13 @@
  
      /// Spends one character; false (and the overrun noted) when none are left.
      fn spend(&self) -> bool {
@@ -344,7 +395,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
              Some(left) => {
                  self.left.set(left);
                  true
-@@ -745,6 +977,316 @@
+@@ -745,6 +981,316 @@
      }
  }
  
@@ -661,7 +712,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
  /// One story walk's bookmark boundaries: only those in its own range, since the CPs are in the
  /// whole document's CP space and those before the range belong to earlier stories.
  struct MarkWalk<'a> {
-@@ -763,6 +1305,10 @@
+@@ -763,6 +1309,10 @@
          MarkWalk { marks: marks[first..].iter().peekable(), open: std::collections::BTreeMap::new(), work }
      }
  
@@ -672,7 +723,21 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
      /// Emit the boundaries up to `cp` as inline objects. `<=` so a boundary inside a skipped
      /// stretch is still emitted (late) rather than blocking every later one.
      ///
-@@ -838,6 +1384,10 @@
+@@ -802,10 +1352,10 @@
+     /// [`table::assemble`] read it as one more cell, so the ends go into the cell before it.
+     fn close_open(self, pb: &mut ParaBuild, out: &mut [ParaOut]) {
+         let ends = self.open.into_iter().flat_map(|(name, n)| std::iter::repeat_n(name, n));
+-        let row_end = |p: &ParaOut| p.para.text.is_empty() && p.row.as_ref().is_some_and(|r| r.ttp);
+-        let last = out.iter_mut().rev().find(|p| !row_end(p)).filter(|_| pb.text.is_empty());
++        let row_end = |p: &ParaOut| p.paragraph().is_some_and(|para| para.text.is_empty()) && p.row.as_ref().is_some_and(|r| r.ttp);
++        let last = out.iter_mut().rev().find(|p| !row_end(p)).filter(|_| pb.text.is_empty()).and_then(ParaOut::paragraph_mut);
+         let (text, runs, objects) = match last {
+-            Some(p) => (&mut p.para.text, &mut p.para.runs, &mut p.para.objects),
++            Some(p) => (&mut p.text, &mut p.runs, &mut p.objects),
+             None => (&mut pb.text, &mut pb.runs, &mut pb.objects),
+         };
+         for name in ends {
+@@ -838,6 +1388,10 @@
      // the end character, then emitted as one object (hyperlinks keep their result text).
      let mut field: Option<FieldBuild> = None;
      let mut fmt = FmtState::default();
@@ -683,7 +748,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
      while cp < cp_end {
          marks.emit_through(cp, &mut pb);
          let (c, units) = match ctx.pieces.char_at(ctx.word, cp) {
-@@ -852,8 +1402,60 @@
+@@ -852,8 +1406,60 @@
          if !ctx.chars.spend() {
              break;
          }
@@ -745,7 +810,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
          match c {
              '\r' | '\u{7}' | '\u{C}' if c != '\u{C}' || section_mark => {
                  if !ctx.paragraphs.spend() {
-@@ -861,34 +1463,70 @@
+@@ -861,37 +1467,73 @@
                  }
                  // Paragraph mark: its PAPX covers the FC range of the paragraph it ends, so
                  // querying at the mark's own FC finds that paragraph's properties.
@@ -832,9 +897,26 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
 -                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
 +                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs, ctx.native_wps_docx_tracking);
                  let done = std::mem::take(&mut pb);
-                 out.push(ParaOut {
-                     para: Paragraph {
-@@ -930,7 +1568,7 @@
+-                out.push(ParaOut {
+-                    para: Paragraph {
++                out.push(ParaOut::new(
++                    Paragraph {
+                         text: done.text,
+                         runs: done.runs,
+                         props: done.props,
+@@ -899,9 +1541,9 @@
+                         objects: done.objects,
+                         ..Default::default()
+                     },
+-                    end_cp: cp.saturating_add(1),
++                    cp.saturating_add(1),
+                     row,
+-                });
++                ));
+             }
+             // Field begin/separator/end ([MS-DOC] §2.9.84 Plcfld).
+             '\u{13}' => {
+@@ -930,7 +1572,7 @@
                          f.depth -= 1;
                          field = Some(f);
                      } else {
@@ -843,7 +925,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
                      }
                  }
                  cp = cp.saturating_add(1);
-@@ -946,7 +1584,7 @@
+@@ -946,7 +1588,7 @@
                          // Every anchor of a picture gets its own copy of the alt text; the
                          // copies are charged to the work budget (#3709).
                          let alt = if ctx.work.charge(p.alt.len() as u64, Cost::AltText) { p.alt.clone() } else { String::new() };
@@ -852,7 +934,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
                          pb.push('\u{FFFC}', props);
                          pb.objects.push(InlineObject::Image {
                              media: p.key.clone(),
-@@ -983,16 +1621,16 @@
+@@ -983,27 +1625,27 @@
                      pb.objects.push(InlineObject::NoteRef { kind: *kind, id: *id, custom: String::new() });
                  }
              }
@@ -876,7 +958,23 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
          }
          cp = cp.saturating_add(units);
      }
-@@ -1024,6 +1662,7 @@
+     marks.close_open(&mut pb, &mut out);
+     if !pb.text.is_empty() {
+         let done = pb;
+-        out.push(ParaOut {
+-            para: Paragraph { text: done.text, runs: done.runs, props: done.props, mark: done.mark, objects: done.objects, ..Default::default() },
+-            end_cp: cp_end,
+-            row: None,
+-        });
++        out.push(ParaOut::new(
++            Paragraph { text: done.text, runs: done.runs, props: done.props, mark: done.mark, objects: done.objects, ..Default::default() },
++            cp_end,
++            None,
++        ));
+     }
+     out
+ }
+@@ -1024,6 +1666,7 @@
  #[derive(Default)]
  struct FieldResult {
      text: String,
@@ -884,7 +982,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
      /// (byte length in `text`, formatting) in order; adjacent runs differ.
      runs: Vec<(usize, CharProps)>,
  }
-@@ -1065,7 +1704,7 @@
+@@ -1065,7 +1708,7 @@
  /// The target is copied once per run of equally formatted result text, not per character,
  /// and each copy is charged to `work` ([`MAX_WORK`]); once that is spent the rest of the
  /// result is kept as plain text (#3708).
@@ -893,7 +991,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
      let instr = f.instr.trim().to_string();
      let result = f.sep.unwrap_or_default();
      if let Some(target) = hyperlink_target(&instr) {
-@@ -1088,10 +1727,89 @@
+@@ -1088,10 +1731,89 @@
          }
          return;
      }
@@ -984,7 +1082,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
  /// `sprmCPicLocation` from a CHPX grpprl: the fc of the picture in the Data stream.
  fn pic_location(chpx: &[u8]) -> Option<u32> {
      for prl in sprm::iter(chpx) {
-@@ -1134,7 +1852,7 @@
+@@ -1134,7 +1856,7 @@
  /// plus the piece's Prm, over the paragraph style's base character props. Inside a field,
  /// the character is recorded into the instruction or the cached result instead of (or as
  /// well as) the visible text.
@@ -993,7 +1091,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
      // The piece and the CHPX run of the previous character usually cover this one too.
      let span = match st.span.filter(|s| s.contains(cp)) {
          Some(s) => Some(s),
-@@ -1166,7 +1884,7 @@
+@@ -1166,7 +1888,7 @@
              }
          };
          let piece_prm = ctx.pieces.piece_prm(cp);
@@ -1002,7 +1100,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
          st.memo = Some(FmtMemo { chpx: grpprl, prm, style: style.map(str::to_owned), props });
          st.generation += 1;
      }
-@@ -1174,11 +1892,16 @@
+@@ -1174,11 +1896,16 @@
      // A symbol character (Insert › Symbol) is stored as the placeholder U+0028 with
      // sprmCSymbol carrying the font and the character code ([MS-DOC] §2.6.1).
      let symbol = if c == '(' { symbol_operand(grpprl) } else { None };
@@ -1020,7 +1118,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
      let mut c = c;
      if let Some((ftc, xchar)) = symbol {
          if let Some(font) = ctx.fonts.get(usize::from(ftc)) {
-@@ -1192,7 +1915,12 @@
+@@ -1192,7 +1919,12 @@
          Some(f) => match f.sep.as_mut() {
              // Inside a field, characters are recorded for the field object instead of shown;
              // `finish_field` emits the visible text (hyperlink runs or one object anchor).
@@ -1034,7 +1132,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
              None => f.instr.push(c),
          },
          None => pb.push(c, props),
-@@ -1251,9 +1979,142 @@
+@@ -1251,9 +1983,142 @@
      out
  }
  
@@ -1178,7 +1276,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
      let mut ilvl = 0u8;
      let mut ilfo = 0i32;
      let mut old_para: Option<craft_wordmodel::props::ParaProps> = None;
-@@ -1279,6 +2140,11 @@
+@@ -1279,6 +2144,11 @@
                  };
              }
              rmark::P_PROP_RMARK | rmark::P_PROP_RMARK_90 => para_rmark.apply(prl.operand),
@@ -1190,7 +1288,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
              _ if prl.sgc() == 1 => fmt::apply_para(props, &prl),
              _ => {}
          }
-@@ -1295,9 +2161,27 @@
+@@ -1295,9 +2165,27 @@
      }
  }
  
@@ -1219,7 +1317,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
      let mut p = base.clone();
      let mut old: Option<CharProps> = None;
      let mut prop_rmark = rmark::PropRMark::default();
-@@ -1308,6 +2192,9 @@
+@@ -1308,6 +2196,9 @@
          match prl.op {
              rmark::C_WALL => old = if rmark::wall_on(prl.operand) { Some(p.clone()) } else { None },
              rmark::C_PROP_RMARK90 | rmark::C_PROP_RMARK => prop_rmark.apply(prl.operand),
@@ -1229,7 +1327,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
              _ => fmt::apply_char(&mut p, prl, base, fonts),
          }
      };
-@@ -1343,6 +2230,323 @@
+@@ -1343,6 +2234,323 @@
      p
  }
  
@@ -1553,7 +1651,7 @@ diff --git a/crates/doc-binary/src/lib.rs b/crates/doc-binary/src/lib.rs
  /// Read a root-level stream fully; `None` if it is absent or cannot be read. A stream larger than
  /// [`MAX_STREAM`] is [`DocbinError::Limit`], and nothing is allocated for it.
  fn stream(comp: &craft_cfb::CompoundFile<'_>, name: &str) -> Result<Option<Vec<u8>>, DocbinError> {
-@@ -1355,3 +2559,22 @@
+@@ -1355,3 +2563,22 @@
  
  #[cfg(test)]
  mod tests;
@@ -1643,7 +1741,21 @@ diff --git a/crates/doc-binary/src/notes.rs b/crates/doc-binary/src/notes.rs
 diff --git a/crates/doc-binary/src/tests.rs b/crates/doc-binary/src/tests.rs
 --- a/crates/doc-binary/src/tests.rs
 +++ b/crates/doc-binary/src/tests.rs
-@@ -1919,7 +1919,7 @@
+@@ -1174,7 +1174,12 @@
+         (11, hdd_plc_at as u32, plcf_hdd.len() as u32),
+     ];
+     if !spec.plf_lst.is_empty() {
+-        pairs.push((73, lst_at as u32, spec.plf_lst.len() as u32));
++        // FibRgFcLcb97 lcbPlfLst declares only cLst and its 28-byte
++        // LSTF headers. The level records follow, but are outside that length.
++        let count = u16::from_le_bytes([spec.plf_lst[0], spec.plf_lst[1]]) as usize;
++        let header_len = 2 + count * 28;
++        assert!(header_len <= spec.plf_lst.len());
++        pairs.push((73, lst_at as u32, header_len as u32));
+     }
+     if !spec.plf_lfo.is_empty() {
+         pairs.push((74, lfo_at as u32, spec.plf_lfo.len() as u32));
+@@ -1919,7 +1924,7 @@
              (2, plc(&[3, ccp], &1u16.to_le_bytes())),
              (3, plc(&[0, 10], &[])),
              (21, sttbf_bkmk(&names)),
@@ -1652,7 +1764,7 @@ diff --git a/crates/doc-binary/src/tests.rs b/crates/doc-binary/src/tests.rs
              (23, plc(&[ends.as_slice(), &[limit]].concat(), &[])),
          ],
          ..structured_spec(text, ccp)
-@@ -1945,7 +1945,7 @@
+@@ -1945,7 +1950,7 @@
      let spec = StructSpec {
          text,
          header_stories: vec!["Header text\r\r"],
@@ -1661,7 +1773,7 @@ diff --git a/crates/doc-binary/src/tests.rs b/crates/doc-binary/src/tests.rs
          ..structured_spec(text, ccp)
      };
      let doc = read(&struct_doc(&spec)).expect("opens");
-@@ -1971,7 +1971,7 @@
+@@ -1971,7 +1976,7 @@
                  (2, plc(&[3, ccp], &1u16.to_le_bytes())),
                  (3, plc(&[0, 10], &[])),
                  (21, sttbf_bkmk(&["body", "note", "tail", "head"])),
@@ -1670,7 +1782,18 @@ diff --git a/crates/doc-binary/src/tests.rs b/crates/doc-binary/src/tests.rs
                  (23, plc(&[ends.as_slice(), &[34]].concat(), &[])),
              ],
              ..structured_spec(text, ccp)
-@@ -3185,7 +3185,7 @@
+@@ -2035,8 +2040,8 @@
+     cell.push('x', craft_wordmodel::props::CharProps::default());
+     let para = |text: String, objects| craft_wordmodel::para::Paragraph { text, objects, ..Default::default() };
+     let mut out = vec![
+-        ParaOut { para: para(cell.text, cell.objects), end_cp: 2, row: row(false) },
+-        ParaOut { para: para(String::new(), Vec::new()), end_cp: 3, row: row(true) },
++        ParaOut::new(para(cell.text, cell.objects), 2, row(false)),
++        ParaOut::new(para(String::new(), Vec::new()), 3, row(true)),
+     ];
+     walk.close_open(&mut super::ParaBuild::default(), &mut out);
+     let blocks = super::table::assemble(out);
+@@ -3185,7 +3190,7 @@
          anchor: craft_wordmodel::props::CharProps::default(),
      };
      let work = super::Work::new(u64::MAX);
@@ -1679,7 +1802,7 @@ diff --git a/crates/doc-binary/src/tests.rs b/crates/doc-binary/src/tests.rs
      assert_eq!(u64::MAX - work.left.get(), ("http://".len() + n) as u64, "one copy of the target");
  }
  
-@@ -3205,7 +3205,7 @@
+@@ -3205,7 +3210,7 @@
      };
      let mut pb = super::ParaBuild::default();
      let budget = super::Work::new(10_000);
@@ -1688,7 +1811,7 @@ diff --git a/crates/doc-binary/src/tests.rs b/crates/doc-binary/src/tests.rs
      assert_eq!(pb.text.len(), 1000, "all text kept");
      let linked: usize = pb.runs.iter().filter_map(|r| r.props.link.as_ref()).map(|l| l.len()).sum();
      assert!(linked <= 10_000, "linked bytes {linked}");
-@@ -3269,9 +3269,9 @@
+@@ -3269,9 +3274,9 @@
      let work = super::Work::new(g.len() as u64 + 1);
      let base = CharProps::default();
      let revs = crate::rmark::Revisions::none();
@@ -1700,7 +1823,7 @@ diff --git a/crates/doc-binary/src/tests.rs b/crates/doc-binary/src/tests.rs
      assert_eq!(second.bold, None);
      assert_eq!(work.left.get(), 1);
      assert_eq!(work.dropped(), [super::Cost::Formatting]);
-@@ -3343,7 +3343,7 @@
+@@ -3343,7 +3348,7 @@
      }
      let f = super::FieldBuild { depth: 1, instr: "HYPERLINK \"http://x\"".into(), sep: Some(result), anchor: CharProps::default() };
      let mut pb = super::ParaBuild::default();
@@ -1709,7 +1832,7 @@ diff --git a/crates/doc-binary/src/tests.rs b/crates/doc-binary/src/tests.rs
      assert_eq!(pb.text, "a\u{e9}\u{20ac}bc");
      assert_eq!(pb.runs.iter().map(|r| r.len).collect::<Vec<_>>(), [3, 4, 1]);
      assert!(pb.runs.iter().all(|r| r.props.link.as_deref() == Some("http://x")));
-@@ -3743,3 +3743,278 @@
+@@ -3743,3 +3748,278 @@
      assert_eq!(tbl.rows[0].cells[0].props.width, Some(90.0));
      assert_eq!(tbl.rows[0].cells[0].props.fmt_change.as_deref().and_then(|c| c.old.width), Some(72.0));
  }
@@ -2114,7 +2237,7 @@ diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
                          set(&mut r.valign, c, v);
                      }
                  }
-@@ -291,9 +327,136 @@
+@@ -291,24 +327,205 @@
          r.fmt_rev = Some(rev);
          r.old = Some(snap);
      }
@@ -2250,8 +2373,49 @@ diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
 +
  /// A finished paragraph plus the bookkeeping the block assembly needs.
  pub(crate) struct ParaOut {
-     pub(crate) para: Paragraph,
-@@ -307,8 +470,28 @@
+-    pub(crate) para: Paragraph,
++    // Allocate the final Arc<Block> once. Keeping the growing Paragraph inline
++    // in a Vec would retain its entire storage even while assembly allocates
++    // the final blocks; ordinary paragraphs need only a compact handle here.
++    block: Arc<Block>,
+     /// CP just past the terminating mark.
+     pub(crate) end_cp: u32,
+     /// Table context from the mark's PAPX; `None` for a paragraph outside a table.
+     pub(crate) row: Option<Box<RowInfo>>,
+ }
+ 
++impl ParaOut {
++    pub(crate) fn new(para: Paragraph, end_cp: u32, row: Option<Box<RowInfo>>) -> Self {
++        Self { block: para_block(para), end_cp, row }
++    }
++
++    pub(crate) fn paragraph(&self) -> Option<&Paragraph> {
++        self.block.as_para()
++    }
++
++    pub(crate) fn paragraph_mut(&mut self) -> Option<&mut Paragraph> {
++        // This private handle is not shared before assembly.
++        match Arc::get_mut(&mut self.block)? {
++            Block::Para(p) => Some(p),
++            Block::Table(_) => None,
++        }
++    }
++}
++
++#[cfg(test)]
++#[test]
++fn completed_paragraph_assembly_reuses_final_allocation() {
++    assert!(std::mem::size_of::<ParaOut>() <= 32);
++    let mut p = ParaOut::new(Paragraph::new(), 1, None);
++    let ptr = Arc::as_ptr(&p.block);
++    p.paragraph_mut().expect("owned paragraph").props.space_before_lines = Some(1.5);
++    let blocks = assemble(vec![p]);
++    assert_eq!(blocks.len(), 1);
++    assert_eq!(Arc::as_ptr(&blocks[0]), ptr);
++    assert_eq!(blocks[0].as_para().expect("paragraph").props.space_before_lines, Some(1.5));
++}
++
+ /// Group consecutive in-table paragraphs into [`Table`] blocks; the rest pass through.
  /// Rows that never close (or tables nested deeper than we model) degrade to paragraphs so
  /// no text is lost.
  pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
@@ -2280,7 +2444,7 @@ diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
      let mut cells: Vec<Cell> = Vec::new();
      let mut cell: Blocks = Vec::new();
      let mut grid: Vec<f32> = Vec::new();
-@@ -319,7 +502,25 @@
+@@ -319,7 +536,25 @@
      let mut old_indent: Option<Option<f32>> = None;
      let mut open = false;
      let mut depth_seen = 0u32;
@@ -2306,7 +2470,7 @@ diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
      fn flush_cell(cells: &mut Vec<Cell>, cell: &mut Blocks) {
          let mut blocks = std::mem::take(cell);
          if blocks.is_empty() {
-@@ -374,9 +575,27 @@
+@@ -374,9 +609,27 @@
      }
      fn build_row(mut cells: Vec<Cell>, info: &RowInfo) -> Row {
          // Per-cell overrides first (sprm cell indices count pre-merge cells), then merges.
@@ -2334,7 +2498,7 @@ diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
              if let (Some(rev), Some(old_info)) = (info.fmt_rev, info.old.as_deref()) {
                  let mut old_props = CellProps { span: 1, ..Default::default() };
                  apply_cell_props(&mut old_props, idx, old_info);
-@@ -428,7 +647,67 @@
+@@ -428,7 +681,67 @@
          }
          Row { props: row_props, cells, controls: Default::default() }
      }
@@ -2403,7 +2567,7 @@ diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
          if !cells.is_empty() || !cell.is_empty() {
              flush_cell(cells, cell);
              // A stray trailing row (no TTP of its own): size its cells from the grid.
-@@ -451,21 +730,48 @@
+@@ -451,21 +764,48 @@
                  }
              }
          } else {
@@ -2446,8 +2610,10 @@ diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
 +        row_grids.clear();
      }
  
-     for p in paras {
-         let Some(info) = p.row else {
+-    for p in paras {
+-        let Some(info) = p.row else {
++    for ParaOut { block, row, .. } in paras {
++        let Some(info) = row else {
              if open {
                  finalize_table_change(&mut props, tbl_rev.take(), old_borders.take(), old_align.take(), old_indent.take());
 -                flush_table(&mut out, &mut rows, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
@@ -2455,7 +2621,7 @@ diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
                  grid.clear();
                  // Table props are per-table (first row carrying the sprm wins within the
                  // table): reset the accumulator so one table's borders, align, indent and
-@@ -475,6 +781,14 @@
+@@ -475,14 +815,24 @@
                  props = TableProps::default();
                  open = false;
                  depth_seen = 0;
@@ -2468,9 +2634,11 @@ diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
 +                dxa_declared = None;
 +                dxa_declared_blocked = false;
              }
-             out.push(para_block(p.para));
+-            out.push(para_block(p.para));
++            out.push(block);
              continue;
-@@ -483,6 +797,8 @@
+         };
+         if !open {
              open = true;
          }
          depth_seen = depth_seen.max(info.depth);
@@ -2479,25 +2647,46 @@ diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
          if grid.is_empty() {
              // Column widths from the table's first `sprmTDefTable`.
              grid = info.edges.windows(2).take(MAX_COLS).map(|w| (w[1] - w[0]).max(0.0)).collect();
-@@ -530,13 +846,46 @@
+@@ -515,6 +865,12 @@
+             }
+         }
+         if info.cell_mark {
++            let Some(para) = block.as_para() else {
++                // Constructors only create paragraph blocks. If that changes,
++                // keep the block in the cell rather than panicking.
++                cell.push(block);
++                continue;
++            };
+             // A row-end (TTP) mark terminates the row. Word writes rows as N content
+             // cells each ended by their own cell mark, followed by an empty row-end mark
+             // that carries the row's TDefTable (the 3GPP change history: 8 content marks
+@@ -525,28 +881,61 @@
+             // column over. A TTP mark with content, or one short of the TDefTable's
+             // columns, still ends a real cell (rows without a TDefTable keep today's
+             // shape: the count is unknowable, so the mark always flushes).
+-            let row_end_only = info.ttp && p.para.text.is_empty() && cell.is_empty() && !info.edges.is_empty() && cells.len() + 1 >= info.edges.len();
++            let row_end_only = info.ttp && para.text.is_empty() && cell.is_empty() && !info.edges.is_empty() && cells.len() + 1 >= info.edges.len();
+             // ...but a row-end mark with no cells before it still makes a (one-cell) row.
              let row_end_only = row_end_only && !cells.is_empty();
-             if !p.para.text.is_empty() {
-                 cell.push(para_block(p.para));
+-            if !p.para.text.is_empty() {
+-                cell.push(para_block(p.para));
++            if !para.text.is_empty() {
++                cell.push(block);
 +            } else if native_blank_styles.is_some() && !info.ttp && info.in_table && info.depth <= 1
-+                && cell.is_empty() && p.para.runs.is_empty() && p.para.objects.is_empty()
-+                && p.para.section.is_none() && p.para.props.fmt_change.is_none()
++                && cell.is_empty() && para.runs.is_empty() && para.objects.is_empty()
++                && para.section.is_none() && para.props.fmt_change.is_none()
 +                && let Some(line) = info.native_empty_cell_exact_line
 +            {
 +                let mut blank = Paragraph::new();
-+                let (before, after) = p.para.props.style.as_deref()
++                let (before, after) = para.props.style.as_deref()
 +                    .and_then(|id| native_style_spacing.get(id).copied().flatten())
 +                    .unwrap_or_default();
 +                blank.props.line_spacing = Some(LineSpacing::Exactly(line));
-+                if p.para.props.space_before_auto != Some(true) {
-+                    blank.props.space_before = p.para.props.space_before.or(before);
++                if para.props.space_before_auto != Some(true) {
++                    blank.props.space_before = para.props.space_before.or(before);
 +                }
-+                if p.para.props.space_after_auto != Some(true) {
-+                    blank.props.space_after = p.para.props.space_after.or(after);
++                if para.props.space_after_auto != Some(true) {
++                    blank.props.space_after = para.props.space_after.or(after);
 +                }
 +                cell.push(para_block(blank));
              }
@@ -2525,8 +2714,9 @@ diff --git a/crates/doc-binary/src/table.rs b/crates/doc-binary/src/table.rs
 +                row_grids.push(if info.grid_edges_complete && info.merges.is_empty() && info.fmt_rev.is_none() { (info.edges, info.tc_vmerge, info.vmerge_direct) } else { Default::default() });
              }
          } else {
-             cell.push(para_block(p.para));
-@@ -544,9 +893,9 @@
+-            cell.push(para_block(p.para));
++            cell.push(block);
+         }
      }
      if open {
          finalize_table_change(&mut props, tbl_rev, old_borders, old_align, old_indent);
