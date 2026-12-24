@@ -290,8 +290,8 @@
   "craft": {
     "commit": "c09cc994ba803972cbf7ae7f0c911035a6f43ce4",
     "base_tree": "938d6c92117b6c586e91e4e6c58d575db840b5c6",
-    "final_tree": "2c5b055a6cf747c87373a86c0a649f33268a454d",
-    "candidate": "e97797fc01010e77af804f4acc749ef9157f11de",
+    "final_tree": "c4a3b76f143d6fbf59c51029b4f0b6ed25be4d27",
+    "candidate": "e420a0909aee66e8c0ce21b585d0ea2cd6513e91",
     "files": {
       "crates/doc-binary/src/lib.rs": {
         "before": "577449d83979a70afc917818e6d52b77acb909ac",
@@ -351,7 +351,7 @@
       },
       "crates/docx/src/write/settings.rs": {
         "before": "4731f4ed384e91ca237d207ed9c7bc20392b9f4d",
-        "after": "da7f4877c6f30e01042009a06ac99e97bd3708fe"
+        "after": "45b9399d5c3748eeb8412a3ecb2b54e5bdedb9ef"
       },
       "crates/docx/src/read/meta.rs": {
         "before": "525a8e608681c0347d144a39394261d7c4a3175c",
@@ -409,9 +409,9 @@
       },
       {
         "path": "integration/wordcraft-v3/craft-v022-C.patch",
-        "bytes": 30493,
-        "blob": "4c38c6bb5b519e027abb520d8500740d31360da1",
-        "sha256": "aa64aa20f8b0b52367d2cbd96f07afcef59f7ebcb90bd0f6c129c38cd4b88512"
+        "bytes": 31935,
+        "blob": "0ea68b0f3dae17a646d7a0cea528919926a1984c",
+        "sha256": "7a311cd8174b330aaecebb4fa09868546c666a9edf8e7c9018cba670671dd579"
       },
       {
         "path": "integration/wordcraft-v3/craft-v022-chinese-roundtrip.patch",

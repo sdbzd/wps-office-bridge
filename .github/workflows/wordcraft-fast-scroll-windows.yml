@@ -92,16 +92,17 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
-            # Exact direct successor: conform test FIB list lengths and retain compact paragraph handles.
-            expected_parent="8aa6845774320e5ed22ff028fb7dbd0390d71bc0"
+            # Exact direct successor: preserve absent versus explicit character compression.
+            expected_parent="aa200f346a1c99f82b7e8e77b842c2843b51af2a"
             head="$(git -C bridge rev-parse HEAD)"
             [ "$head" = "$GITHUB_SHA" ]
             [ "$(git -C bridge rev-list --parents -n 1 HEAD)" = "$head $expected_parent" ]
-            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "86dd823f3cd6650f7ba4aefb04aa61e147684c73" ]
+            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "7503547be38d56bd70280c44f584f9f04cc8e0f3" ]
             [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare-v022.py)" = "f31c183779afb9394261901a5392a6ce2cfb5f94" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "06d0426a0a878112c4cfef8076d620aa627fa815" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "b49a95a3d03a65cd038ed4020d338731d5e09d32" ]
             [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-A.patch)" = "8cd94dae8c47d9b8934ea1ded8c5b42d8609d7ae" ]
-            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/craft-v022-A.patch' 'integration/wordcraft-v3/v022-pins.json')"
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-C.patch)" = "0ea68b0f3dae17a646d7a0cea528919926a1984c" ]
+            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/craft-v022-C.patch' 'integration/wordcraft-v3/v022-pins.json')"
             [ "$(git -C bridge diff --name-only --no-renames "$expected_parent" HEAD)" = "$expected_paths" ]
             [ "$(git -C bridge rev-parse HEAD:README.md)" = "4171d2dba98ff35e439375b09ea298f9cc698193" ]
             [ "$(git -C bridge rev-parse HEAD:STYLE_MATRIX.md)" = "2371cb348aa014059d4c425c50aba48f73ebdaa5" ]
@@ -109,7 +110,7 @@ jobs:
             if git -C bridge cat-file -e HEAD:WPS_DESKTOP_ACCEPTANCE.md 2>/dev/null; then echo 'retired documentation survived' >&2; exit 1; fi
             [ "$(git -C craft-fonts rev-parse HEAD)" = "b076417b5880bd4154bd22f00695b1d28c6bea83" ]
             [ "$(git -C craft-i18n rev-parse HEAD)" = "02f5956811881daad9ea25c87501671b1e140a97" ]
-            echo "Validated exact reviewed v0.22 list fixture and compact paragraph allocation corrections"
+            echo "Validated exact reviewed v0.22 character compression presence correction"
             python bridge/integration/wordcraft-v3/prepare-v022.py bridge wordcraft craft-libs
           else
             python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs

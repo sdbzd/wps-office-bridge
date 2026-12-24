@@ -76,21 +76,25 @@ diff --git a/crates/wordmodel/src/lib.rs b/crates/wordmodel/src/lib.rs
 diff --git a/crates/docx/src/write/settings.rs b/crates/docx/src/write/settings.rs
 --- a/crates/docx/src/write/settings.rs
 +++ b/crates/docx/src/write/settings.rs
-@@ -117,7 +117,12 @@
+@@ -117,7 +117,16 @@
              w.val(tag, &crate::units::twips(v.clamp(0.5, 1584.0)));
          }
      }
 -    w.val("w:characterSpacingControl", "doNotCompress");
++    // Omission means no compression under ECMA-376 §17.15.1.18, but
++    // remains distinct from an explicitly selected value in the model.
 +    use craft_wordmodel::CharacterSpacingControl as Spacing;
-+    w.val("w:characterSpacingControl", match s.character_spacing_control {
-+        None | Some(Spacing::DoNotCompress) => "doNotCompress",
-+        Some(Spacing::CompressPunctuation) => "compressPunctuation",
-+        Some(Spacing::CompressPunctuationAndJapaneseKana) => "compressPunctuationAndJapaneseKana",
-+    });
++    if let Some(mode) = s.character_spacing_control {
++        w.val("w:characterSpacingControl", match mode {
++            Spacing::DoNotCompress => "doNotCompress",
++            Spacing::CompressPunctuation => "compressPunctuation",
++            Spacing::CompressPunctuationAndJapaneseKana => "compressPunctuationAndJapaneseKana",
++        });
++    }
      write_note_settings(&mut w, s, s_notes, footnotes, endnotes);
      write_compatibility_settings(&mut w, doc);
      if let Some(m) = &s.math {
-@@ -153,16 +158,31 @@
+@@ -153,16 +162,31 @@
  }
  
  fn write_compatibility_settings(w: &mut W, doc: &Document) {
@@ -123,7 +127,7 @@ diff --git a/crates/docx/src/write/settings.rs b/crates/docx/src/write/settings.
      if doc.settings.do_not_expand_shift_return {
          w.empty("w:doNotExpandShiftReturn", &[]);
      }
-@@ -175,6 +195,11 @@
+@@ -175,6 +199,11 @@
      if doc.settings.allow_space_of_same_style_in_table {
          w.empty("w:allowSpaceOfSameStyleInTable", &[]);
      }
@@ -135,10 +139,37 @@ diff --git a/crates/docx/src/write/settings.rs b/crates/docx/src/write/settings.
      if let Some(mode) = doc.settings.compat_mode {
          let mode = mode.clamp(11, 15).to_string();
          w.empty("w:compatSetting", &[("w:name", "compatibilityMode"), ("w:uri", "http://schemas.microsoft.com/office/word"), ("w:val", &mode)]);
-@@ -182,6 +207,23 @@
+@@ -182,6 +211,50 @@
      w.close("w:compat");
  }
  
++#[cfg(test)]
++#[test]
++fn character_spacing_control_distinguishes_absent_and_explicit_modes() -> Result<(), crate::DocxError> {
++    use craft_wordmodel::CharacterSpacingControl as Spacing;
++    for (input, expected) in [
++        (None, None),
++        (Some(Spacing::DoNotCompress), Some("doNotCompress")),
++        (Some(Spacing::CompressPunctuation), Some("compressPunctuation")),
++        (Some(Spacing::CompressPunctuationAndJapaneseKana), Some("compressPunctuationAndJapaneseKana")),
++    ] {
++        let mut d = Document::new();
++        d.settings.character_spacing_control = input;
++        for _ in 0..2 {
++            let xml = settings_xml(&d, false, false, None, None);
++            let tag = b"<w:characterSpacingControl";
++            assert_eq!(xml.windows(tag.len()).filter(|part| *part == tag).count(), if expected.is_some() { 1 } else { 0 });
++            if let Some(value) = expected {
++                let element = format!("<w:characterSpacingControl w:val=\"{value}\"/>");
++                assert!(xml.windows(element.len()).any(|part| part == element.as_bytes()));
++            }
++            d = crate::read(&crate::write(&d)?)?;
++            assert_eq!(d.settings.character_spacing_control, input);
++        }
++    }
++    Ok(())
++}
++
 +#[cfg(test)]
 +#[test]
 +fn split_page_break_has_distinct_xml_on_off_and_unset() {
