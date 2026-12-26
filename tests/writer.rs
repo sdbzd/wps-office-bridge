@@ -195,6 +195,68 @@ fn binary_writer_preserves_formatting_and_extensions_in_both_cfb_versions() {
 }
 
 #[test]
+fn binary_whole_text_in_place_never_moves_or_introduces_structure_codes() {
+    for version in [cfb::Version::V3, cfb::Version::V4] {
+        let input = fixture(version);
+        let mut doc = wpsio::WpsDocument::from_bytes(&input).unwrap();
+        assert_eq!(doc.text, "€😀好\r");
+        let before = doc.clone();
+        let format = doc.formatting().unwrap();
+        assert_eq!(doc.clx.total_chars(), 5);
+
+        // A genuinely short input must still fail the UTF-16 length check.
+        assert!(matches!(
+            doc.set_text_in_place("€😀"),
+            Err(wpsio::WpsError::Write(message)) if message.contains("replacement needs 5 UTF-16 units, got 3")
+        ));
+
+        // The replacements below already contain five units, so the legacy
+        // normalizer (which appends CR only at current - 1 units) cannot hide
+        // the structure-code failure behind a length rejection.
+        for invalid in [
+            "€😀好!",          // removes the final paragraph mark
+            "€😀\r好",         // moves the paragraph mark
+            "€😀\u{7}\r",      // invents a table cell boundary
+            "€😀\u{1}\r",      // invents an inline object
+            "€😀\u{13}\r",     // invents a field start
+        ] {
+            assert_eq!(invalid.encode_utf16().count(), 5);
+            assert!(matches!(
+                doc.set_text_in_place(invalid),
+                Err(wpsio::WpsError::Write(message)) if message.contains("control code")
+            ), "{invalid:?}");
+            assert_eq!(doc.text, before.text);
+            assert_eq!(doc.fib, before.fib);
+            assert_eq!(doc.clx.to_bytes(), before.clx.to_bytes());
+            assert_eq!(doc.table.bytes(), before.table.bytes());
+            assert_eq!(doc.stream_names(), before.stream_names());
+            for name in before.stream_names() {
+                assert_eq!(
+                    doc.container.require(name).unwrap(),
+                    before.container.require(name).unwrap(),
+                );
+            }
+        }
+
+        // Existing newline normalization and implicit final paragraph mark
+        // still support ordinary edits through the same public entry point.
+        doc.set_text_in_place("€😀新").unwrap();
+        assert_eq!(doc.text, "€😀新\r");
+        doc.set_text_in_place("£😃好\r\n").unwrap();
+        let output = doc.to_bytes().unwrap();
+        let reopened = wpsio::WpsDocument::from_bytes(&output).unwrap();
+        assert_eq!(reopened.text, "£😃好\r");
+        assert_eq!(reopened.formatting().unwrap(), format);
+        for name in before.stream_names().into_iter().filter(|name| *name != "WordDocument") {
+            assert_eq!(
+                reopened.container.require(name).unwrap(),
+                before.container.require(name).unwrap(),
+            );
+        }
+    }
+}
+
+#[test]
 fn nested_stream_edits_are_exact_and_failures_leave_the_image_unchanged() {
     let original = fixture(cfb::Version::V4);
     let mut container = Container::from_bytes(&original).unwrap();

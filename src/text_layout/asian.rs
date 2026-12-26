@@ -1,3 +1,5 @@
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::{BinaryFormatting, WpsDocument, WpsError};
 
 use super::{ComplexTextProperties, TextBreak, WarichuBrackets, break_positions, invalid};
@@ -37,15 +39,22 @@ pub(super) fn constrained_breaks<'a>(
         if point.mandatory {
             return true;
         }
-        let before = text[..point.byte]
-            .trim_end_matches(is_inline_space)
-            .chars()
-            .next_back();
+        // A trailing variation selector or combining mark is part of the
+        // preceding grapheme, not a separate line-edge character. Test the
+        // base character as well as the literal tail to keep custom rules
+        // effective without dropping any previously prohibited edges.
+        let before_text = text[..point.byte].trim_end_matches(is_inline_space);
+        let before_tail = before_text.chars().next_back();
+        let before = before_text
+            .graphemes(true)
+            .next_back()
+            .and_then(|cluster| cluster.chars().next());
         let after = text[point.byte..]
             .trim_start_matches(is_inline_space)
             .chars()
             .next();
         let forbidden = before.is_some_and(|ch| rules.prohibited_end.contains(ch))
+            || before_tail.is_some_and(|ch| rules.prohibited_end.contains(ch))
             || after.is_some_and(|ch| rules.prohibited_start.contains(ch));
         let paired =
             rules.keep_chinese_pairs && before == after && matches!(before, Some('—' | '…'));

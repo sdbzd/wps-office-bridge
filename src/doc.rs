@@ -383,7 +383,10 @@ impl WpsDocument {
     /// character properties. Only the text bytes change.
     ///
     /// The replacement must have the same number of UTF-16 code units as the
-    /// current text; use [`Self::set_text`] when the length must change.
+    /// current text, and existing paragraph, field, table and other document
+    /// control codes must remain at the same positions. [`Self::set_text`] is
+    /// a separate, potentially destructive whole-document reconstruction API;
+    /// use it only for intentionally replaced unstructured documents.
     ///
     /// # Why the length comes from the piece table, not `ccpText`
     ///
@@ -399,7 +402,8 @@ impl WpsDocument {
     ///
     /// Returns [`WpsFormatError::MissingStream`] when the `WordDocument` stream
     /// is absent, [`WpsError::Write`] when `text` is not the current length or
-    /// when the replacement cannot be encoded in the existing pieces.
+    /// when the replacement changes document control codes or cannot be encoded
+    /// in the existing pieces. A failed edit leaves the document unchanged.
     pub fn set_text_in_place(&mut self, text: &str) -> Result<(), WpsError> {
         let current = self.clx.total_chars();
         let mut normalized = text.replace("\r\n", "\r").replace('\n', "\r");
@@ -407,7 +411,7 @@ impl WpsDocument {
         {
             normalized.push('\r');
         }
-        self.replace_units(0..current, &normalized, false)
+        self.replace_units(0..current, &normalized)
     }
 
     /// Replace a range of UTF-16 character positions while preserving its format.
@@ -422,15 +426,10 @@ impl WpsDocument {
     /// Returns an error for invalid ranges, changes to controls, split surrogate
     /// pairs, unrepresentable compressed text or conflicting shared pieces.
     pub fn replace_text_range(&mut self, range: Range<u32>, text: &str) -> Result<(), WpsError> {
-        self.replace_units(range, text, true)
+        self.replace_units(range, text)
     }
 
-    fn replace_units(
-        &mut self,
-        range: Range<u32>,
-        text: &str,
-        preserve_controls: bool,
-    ) -> Result<(), WpsError> {
+    fn replace_units(&mut self, range: Range<u32>, text: &str) -> Result<(), WpsError> {
         let word = self.container.require(container::STREAM_WORD_DOCUMENT)?;
         let mut units = resolve_units(word, &self.clx)?;
         let range = range.start as usize..range.end as usize;
@@ -458,11 +457,10 @@ impl WpsDocument {
                 return Err(WpsError::Write("text range splits a surrogate pair".into()));
             }
         }
-        if preserve_controls
-            && previous
-                .iter()
-                .zip(&replacement)
-                .any(|(&old, &new)| old != new && (structure_code(old) || structure_code(new)))
+        if previous
+            .iter()
+            .zip(&replacement)
+            .any(|(&old, &new)| old != new && (structure_code(old) || structure_code(new)))
         {
             return Err(WpsError::Write(
                 "replacement moves or changes a document control code".into(),
