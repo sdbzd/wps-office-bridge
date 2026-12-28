@@ -410,9 +410,11 @@ impl<'a, 'i> Styles<'a, 'i> {
                 {
                     return Err(invalid("duplicate style ID"));
                 }
-                if let Some(kind) = style.attribute((ns, "type"))
-                    && style.attribute((ns, "default")).is_some_and(on)
-                {
+                // ECMA-376 Part 1 §17.7.4.17: an omitted style type is
+                // paragraph, not an undefined style. This is effective
+                // formatting only; the original XML and declared type stay intact.
+                let kind = style.attribute((ns, "type")).unwrap_or("paragraph");
+                if style.attribute((ns, "default")).is_some_and(on) {
                     // The last style marked default is used when several occur.
                     result.defaults.insert(kind, style);
                 }
@@ -440,7 +442,7 @@ impl<'a, 'i> Styles<'a, 'i> {
             self.by_id
                 .get(id)
                 .copied()
-                .filter(|style| style.attribute((self.ns, "type")) == Some(kind))
+                .filter(|style| style.attribute((self.ns, "type")).unwrap_or("paragraph") == kind)
         };
         let mut current = requested
             .and_then(matching)
