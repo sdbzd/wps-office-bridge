@@ -486,6 +486,48 @@ fn table_grid_resolves_nested_and_merged_cells_and_row_splices_are_atomic() {
 }
 
 #[test]
+fn row_splice_rejects_removing_the_last_row_without_changing_the_package() {
+    let input = story_package(
+        r#"<w:p><w:r><w:t>Before</w:t></w:r></w:p>
+        <w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="600"/></w:tblPr><w:tblGrid><w:gridCol w:w="600"/></w:tblGrid>
+        <w:tr><w:tc><w:p><w:r><w:t>甲</w:t></w:r></w:p></w:tc></w:tr>
+        <w:tr><w:tc><w:p><w:r><w:t>乙</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:p><w:r><w:t>After</w:t></w:r></w:p>"#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+    // A comment-only fragment is valid XML but does not insert a row.
+    for fragment in ["", "  <!-- no row -->  "] {
+        assert!(writer.splice_table_rows(DOCUMENT, 0, 0..2, fragment).is_err());
+        assert_eq!(writer.to_bytes().unwrap().as_ref(), input.as_slice());
+    }
+
+    writer.splice_table_rows(DOCUMENT, 0, 0..1, "").unwrap();
+    let one_row = writer.to_bytes().unwrap().into_owned();
+    let mut writer = OoxmlWriter::from_bytes(&one_row).unwrap();
+    assert_eq!(writer.read_tables(DOCUMENT).unwrap()[0].rows.len(), 1);
+    assert!(writer.splice_table_rows(DOCUMENT, 0, 0..1, "").is_err());
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), one_row.as_slice());
+    // Empty-range insertion with no fragment remains a no-op.
+    writer.splice_table_rows(DOCUMENT, 0, 0..0, "").unwrap();
+    assert_eq!(writer.to_bytes().unwrap().as_ref(), one_row.as_slice());
+
+    // Replacing the last row, rather than deleting it, is still supported.
+    writer.splice_table_rows(
+        DOCUMENT, 0, 0..1,
+        r#"<w:tr><w:tc><w:p><w:r><w:t>新行</w:t></w:r></w:p></w:tc></w:tr>"#,
+    ).unwrap();
+    let output = writer.to_bytes().unwrap();
+    let reopened = OoxmlWriter::from_bytes(&output).unwrap();
+    assert_eq!(reopened.read_tables(DOCUMENT).unwrap()[0].rows.len(), 1);
+    let document = reopened.read_part(DOCUMENT).unwrap();
+    let xml = std::str::from_utf8(&document).unwrap();
+    assert!(xml.contains("新行") && xml.contains("Before") && xml.contains("After"));
+    assert!(!xml.contains("甲") && !xml.contains("乙"));
+    assert!(xml.contains(r#"<w:tblW w:type="dxa" w:w="600"/>"#));
+    assert_eq!(reopened.read_part(VENDOR).unwrap().as_ref(), b"keep extension data");
+}
+
+#[test]
 fn omitted_style_type_is_paragraph_in_default_named_and_inherited_formatting() {
     let story = story_package(
         r#"
@@ -700,6 +742,61 @@ fn rectangular_merge_preserves_text_order_and_outside_cells() {
     );
     assert!(writer.merge_table_cells(DOCUMENT, 0, 0..2, 1..3).is_err());
     assert_eq!(writer.to_bytes().unwrap(), output);
+}
+
+#[test]
+fn rectangular_merge_preserves_cell_width_when_grid_width_is_unknown() {
+    // The grid can omit a column width. A stored preferred cell width
+    // is independent evidence; losing tcW would silently mean auto.
+    for (grid, anchor_width, expected_width) in [
+        (r#"<w:gridCol w:w="400"/><w:gridCol/>"#,
+         r#"<w:tcW w:type="pct" w:w="2500"/>"#,
+         Some(r#"<w:tcW w:type="pct" w:w="2500"/>"#)),
+        (r#"<w:gridCol/><w:gridCol w:w="600"/>"#,
+         r#"<w:tcW w:type="dxa" w:w="400"/>"#,
+         Some(r#"<w:tcW w:type="dxa" w:w="400"/>"#)),
+        (r#"<w:gridCol w:w="400"/><w:gridCol w:w="600"/>"#,
+         r#"<w:tcW w:type="pct" w:w="2500"/>"#,
+         Some(r#"<w:tcW w:w="1000" w:type="dxa"/>"#)),
+        (r#"<w:gridCol w:w="400"/><w:gridCol/>"#,
+         "",
+         None),
+    ] {
+        let input = story_package(&format!(
+            r#"<w:tbl><w:tblGrid>{grid}<w:gridCol w:w="200"/></w:tblGrid>
+            <w:tr><w:tc><w:tcPr>{anchor_width}<w:shd w:fill="AABBCC"/></w:tcPr><w:p><w:r><w:t>甲</w:t></w:r></w:p></w:tc>
+            <w:tc><w:tcPr><w:tcW w:type="dxa" w:w="600"/></w:tcPr><w:p><w:r><w:t>乙</w:t></w:r></w:p></w:tc>
+            <w:tc><w:tcPr><w:tcW w:type="dxa" w:w="200"/></w:tcPr><w:p><w:r><w:t>Outside</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#
+        ));
+        let mut writer = OoxmlWriter::from_bytes(&input).unwrap();
+        let original = writer.read_part(DOCUMENT).unwrap().into_owned();
+        let before = writer.read_tables(DOCUMENT).unwrap();
+        let outside = before[0].rows[0].cells[2].xml_range.clone();
+        writer.merge_table_cells(DOCUMENT, 0, 0..1, 0..2).unwrap();
+        let bytes = writer.to_bytes().unwrap();
+        let reopened = OoxmlWriter::from_bytes(&bytes).unwrap();
+        let tables = reopened.read_tables(DOCUMENT).unwrap();
+        let cells = &tables[0].rows[0].cells;
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0].column_span, 2);
+        let xml = reopened.read_part(DOCUMENT).unwrap();
+        let merged = std::str::from_utf8(&xml[cells[0].xml_range.clone()]).unwrap();
+        match expected_width {
+            Some(expected) => assert!(merged.contains(expected), "{merged}"),
+            None => assert!(!merged.contains("<w:tcW"), "{merged}"),
+        }
+        assert!(merged.contains("AABBCC"));
+        let wrapped = format!(r#"<root xmlns:w="{W}">{merged}</root>"#);
+        let parsed = roxmltree::Document::parse(&wrapped).unwrap();
+        let values: Vec<_> = parsed
+            .descendants()
+            .filter(|n| n.has_tag_name((W, "t")))
+            .filter_map(|n| n.text())
+            .collect();
+        assert_eq!(values, ["甲", "乙"]);
+        assert_eq!(&xml[cells[1].xml_range.clone()], &original[outside]);
+        assert_eq!(reopened.read_part(VENDOR).unwrap().as_ref(), b"keep extension data");
+    }
 }
 
 #[test]
