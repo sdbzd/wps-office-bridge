@@ -68,28 +68,20 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
-            # Exact direct successor: supplement physically observed missing Simplified Chinese paragraph-tools group.
-            expected_parent="fe2109a173838ecf2deb54d9eff6bd6bd5fc55b7"
+            # New ordinary-document candidate: source parent exact; wrapper changes CI only.
+            expected_parent="2240887f91c4d2ead7c3cb95a235ce3725866025"
             head="$(git -C bridge rev-parse HEAD)"
             [ "$head" = "$GITHUB_SHA" ]
             [ "$(git -C bridge rev-list --parents -n 1 HEAD)" = "$head $expected_parent" ]
-            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "a16c991630ff602a0bec241452e640c2a5b96732" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare-v022.py)" = "f31c183779afb9394261901a5392a6ce2cfb5f94" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "a971accba9affc38704827bb02b2a5c2752c7391" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-A.patch)" = "8cd94dae8c47d9b8934ea1ded8c5b42d8609d7ae" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-C.patch)" = "0ea68b0f3dae17a646d7a0cea528919926a1984c" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/native-split-settings.patch)" = "a6bc2fc6970b5718c1a30686d464980f9a2554e0" ]
-            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/wordcraft-native-zh-cn.patch)" = "cdd56b6183a578427e48f081560639ae89bcb774" ]
-            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/v022-pins.json' 'integration/wordcraft-v3/wordcraft-native-zh-cn.patch')"
+            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "bf7cce927a74603fca49a90d506ba3fd8196a958" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare-v022-ordinary.py)" = "5aaad12923d8ae2e047b5cd42d2d2fb0b0a3edd7" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-ordinary-pins.json)" = "9e4e78ab40c323bacca868ed956c9dc54d208da9" ]
+            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml')"
             [ "$(git -C bridge diff --name-only --no-renames "$expected_parent" HEAD)" = "$expected_paths" ]
-            [ "$(git -C bridge rev-parse HEAD:README.md)" = "4171d2dba98ff35e439375b09ea298f9cc698193" ]
-            [ "$(git -C bridge rev-parse HEAD:STYLE_MATRIX.md)" = "2371cb348aa014059d4c425c50aba48f73ebdaa5" ]
-            [ "$(git -C bridge rev-parse HEAD:INTEGRATION.md)" = "e4c4c31566b6c03a7592d2c069c5c1166b472b29" ]
-            if git -C bridge cat-file -e HEAD:WPS_DESKTOP_ACCEPTANCE.md 2>/dev/null; then echo 'retired documentation survived' >&2; exit 1; fi
             [ "$(git -C craft-fonts rev-parse HEAD)" = "b076417b5880bd4154bd22f00695b1d28c6bea83" ]
             [ "$(git -C craft-i18n rev-parse HEAD)" = "02f5956811881daad9ea25c87501671b1e140a97" ]
-            echo "Validated exact reviewed v0.22 Simplified Chinese paragraph-tools catalog supplement"
-            python bridge/integration/wordcraft-v3/prepare-v022.py bridge wordcraft craft-libs > BUILD-PINS.txt
+            echo "Validated exact ordinary-document v0.22 candidate"
+            python bridge/integration/wordcraft-v3/prepare-v022-ordinary.py bridge wordcraft craft-libs > BUILD-PINS.txt
           elif [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
             # Main builds always use the reviewed v0.22 source/resource path.
             # Rebind these exact prepare/manifest pins only in a reviewed successor.
@@ -148,6 +140,14 @@ jobs:
             for test in native_script_and_position_survive_wordcraft_docbin_bridge native_character_width_survives_wordcraft_docbin_bridge native_highlight_palette_survives_wordcraft_docbin_bridge native_paragraph_word_wrap_survives_wordcraft_docbin_bridge native_kerning_threshold_survives_wordcraft_docbin_bridge_and_binary_writer native_bilingual_language_survives_wordcraft_docbin_bridge_and_binary_writer native_paragraph_font_alignment_survives_wordcraft_docbin_bridge character_spacing_reopens_through_real_docx_packages preserves_checked_native_wps_character_spacing_in_export_model; do
               [ "$(grep -Ec "test (.*::)?${test} \.\.\. ok$" ../wordcraft-tests.log)" = 1 ]
             done
+            if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
+              [ "$(grep -Ec 'test (.*::)?actual_width_units_take_precedence_without_converting_percentage_gaps \.\.\. ok$' ../craft-native-tests.log)" = 1 ]
+              [ "$(grep -Ec 'test (.*::)?actual_docx_preferred_width_units_survive_wordcraft_import_save_and_reopen \.\.\. ok$' ../wordcraft-tests.log)" = 1 ]
+              CARGO_TERM_COLOR=never cargo test --locked --release -p wordcraft-layout -p wordcraft-doc --lib 2>&1 | tee ../ordinary-layout-tests.log
+              for test in paragraph_break_opportunities_keep_currency_sign_with_its_grapheme_marks marked_east_asian_currency_is_not_a_breakable_line_end merged_cell_preferred_width_uses_complete_grid_and_keeps_unknown_anchor_hint; do
+                [ "$(grep -Ec "test (.*::)?${test} \.\.\. ok$" ../ordinary-layout-tests.log)" = 1 ]
+              done
+            fi
             CARGO_TERM_COLOR=never cargo test --locked --release -p wordcraft-pdf --test compression_edge -- compressed_line_respects_tabs_graphemes_and_link_rectangles --exact 2>&1 | tee ../compression-edge.log
             [ "$(grep -Fx -c 'running 1 test' ../compression-edge.log)" = 1 ]
             [ "$(grep -E -c '^test compressed_line_respects_tabs_graphemes_and_link_rectangles \.\.\. ok$' ../compression-edge.log)" = 1 ]
