@@ -486,6 +486,68 @@ fn table_grid_resolves_nested_and_merged_cells_and_row_splices_are_atomic() {
 }
 
 #[test]
+fn omitted_style_type_is_paragraph_in_default_named_and_inherited_formatting() {
+    let story = story_package(
+        r#"
+          <w:p><w:r><w:t>Default body</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="Base"/></w:pPr><w:r><w:t>Named body</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="Heading"/></w:pPr>
+             <w:r><w:t>Inherited title</w:t></w:r>
+             <w:r><w:rPr><w:rStyle w:val="OtherPara"/></w:rPr><w:t>Not a character style</w:t></w:r>
+          </w:p>
+        "#,
+    );
+    let styles = format!(r#"<w:styles xmlns:w="{W}">
+        <w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="18"/></w:rPr></w:rPrDefault></w:docDefaults>
+        <w:style w:styleId="Normal" w:default="1">
+            <w:pPr><w:spacing w:after="120"/></w:pPr><w:rPr><w:sz w:val="22"/></w:rPr>
+        </w:style>
+        <w:style w:styleId="Base">
+            <w:basedOn w:val="Normal"/>
+            <w:pPr><w:ind w:left="720"/></w:pPr><w:rPr><w:b/></w:rPr>
+        </w:style>
+        <w:style w:type="paragraph" w:styleId="Heading">
+            <w:basedOn w:val="Base"/>
+            <w:rPr><w:color w:val="204080"/></w:rPr>
+        </w:style>
+        <w:style w:styleId="OtherPara"><w:rPr><w:sz w:val="88"/></w:rPr></w:style>
+    </w:styles>"#);
+    let mut writer = OoxmlWriter::from_bytes(&story).unwrap();
+    writer.insert_related_part(
+        DOCUMENT, "custom/styles.xml", styles.as_bytes().to_vec(), STYLES_TYPE,
+        "styles", &format!("{OFFICE_REL}/styles"),
+    ).unwrap();
+    let bytes = writer.to_bytes().unwrap().into_owned();
+    let reopened = OoxmlWriter::from_bytes(&bytes).unwrap();
+    let paragraphs = reopened.resolve_formatting(DOCUMENT, DOCUMENT).unwrap();
+    assert_eq!(paragraphs.len(), 3);
+    for paragraph in &paragraphs {
+        assert_eq!(paragraph.properties.get("spacing").unwrap().attribute("after"), Some("120"));
+        for run in &paragraph.runs {
+            // A paragraph-style ID is still not a character style, even
+            // when its type attribute is absent.
+            assert_eq!(run.properties.get("sz").unwrap().attribute("val"), Some("22"));
+        }
+    }
+    assert!(paragraphs[0].properties.get("ind").is_none());
+    assert!(paragraphs[0].runs[0].properties.get("b").is_none());
+    for paragraph in &paragraphs[1..] {
+        assert_eq!(paragraph.properties.get("ind").unwrap().attribute("left"), Some("720"));
+        assert_eq!(paragraph.runs[0].properties.get("b").unwrap().attribute("val"), Some("1"));
+    }
+    for run in &paragraphs[2].runs {
+        assert_eq!(run.properties.get("color").unwrap().attribute("val"), Some("204080"));
+    }
+    // The public declared style metadata and untouched package bytes remain
+    // byte-for-byte faithful. Resolve the default semantically, not on save.
+    let sheet = reopened.read_styles(DOCUMENT).unwrap().unwrap();
+    assert_eq!(sheet.style("Normal").unwrap().kind, None);
+    assert_eq!(sheet.style("Base").unwrap().kind, None);
+    assert_eq!(reopened.read_part("custom/styles.xml").unwrap().as_ref(), styles.as_bytes());
+    assert_eq!(reopened.to_bytes().unwrap().as_ref(), bytes.as_slice());
+}
+
+#[test]
 fn cascade_applies_table_conditions_numbering_named_styles_and_direct_properties() {
     let input = story_package(
         r#"
