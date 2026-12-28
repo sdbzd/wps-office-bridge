@@ -1,0 +1,373 @@
+name: Publish verified WordCraft WPSIO Windows v0.22.0
+on:
+  push:
+    branches: ['release/wordcraft-wpsio-test-1']
+    paths: ['.github/workflows/promote-wordcraft-wpsio-v022.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: wordcraft-wpsio-v022-promotion
+  cancel-in-progress: false
+jobs:
+  promote:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      GH_REPO: sdbzd/wps-office-bridge
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: '641f81bc1eb202e22e56abe293113bd7c3e34a0b'
+      SOURCE_TREE: 'ad2a392f0a985088538511161fe10b42a6dde24e'
+      PREVIOUS_MAIN: '68daca3603e31bdf2310a1d8bbffef40a62dcccc'
+      MAIN_MERGE: '82b2d9c546208904612225c88d7635094eb49583'
+      PUBLISHER_PARENT: '4cdb626df13e36f10b7d4b0bf9202eea5d4108e8'
+      RUN: '51571945710'
+      UI_RUN: '51571945711'
+      BUILD_JOB: '159392531005'
+      SMOKE_JOB: '159441434172'
+      UI_JOB: '159392531294'
+      ARTIFACT: '17768746668'
+      ARTIFACT_SHA: '6d127a3da079ce578a3f68fb72cad3764caf7fe2c57d38e08f3042c7628569a8'
+      ARTIFACT_BYTES: '206834627'
+      GUI_SHA: '60fbfd430befcf1c5f3c8f18374dac84604925c2f0467c12580eb7ddd533be56'
+      GUI_BYTES: '328587264'
+      CLI_SHA: '5e7d1e85741d20899e32837b728877dc916454186372bc729b425deb4c6ccf00'
+      CLI_BYTES: '123978752'
+      PHYSICAL_LONG_WPS: '0b4a8edda0851ccaff7774d651974e871b40ff94a75a6e4e458eed6ba7c145b1'
+      PHYSICAL_ORDINARY_DOC: '630d73c2a3c85963533190983c631e44f079bfe24b134b9bdc450169f683a116'
+      TAG: 'wordcraft-wpsio-v0.22.0'
+      PACKAGE: 'wordcraft-wpsio-v0.22.0-windows-x64.zip'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact source, test receipts, portable package and publish new formal release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import base64, datetime, hashlib, json, os, re, shutil, struct, subprocess, urllib.error, urllib.parse, urllib.request, zipfile
+          from pathlib import Path
+
+          E=os.environ
+          repo=E["GH_REPO"]
+          root=f"https://api.github.com/repos/{repo}"
+          workflow=".github/workflows/promote-wordcraft-wpsio-v022.yml"
+          branch="release/wordcraft-wpsio-test-1"
+          tag=E["TAG"]
+          pkg=E["PACKAGE"]
+          source=E["SOURCE"]
+          merge=E["MAIN_MERGE"]
+          locksha="ba95861f56e9ec0969c8662631ca8fd9e7381475290af3f1960adcb9e36d03ab"
+
+          def require(condition, message):
+              if not condition:
+                  raise RuntimeError(message)
+
+          require(E["GITHUB_REPOSITORY"]==repo and E["GITHUB_EVENT_NAME"]=="push" and E["GITHUB_REF"]=="refs/heads/"+branch,
+                  "Wrong publisher trigger")
+          for key in ("SOURCE","SOURCE_TREE","PREVIOUS_MAIN","MAIN_MERGE","PUBLISHER_PARENT"):
+              require(re.fullmatch(r"[0-9a-f]{40}",E[key]),"Missing source/merge identity")
+          for key in ("ARTIFACT_SHA","GUI_SHA","CLI_SHA","PHYSICAL_LONG_WPS","PHYSICAL_ORDINARY_DOC"):
+              require(re.fullmatch(r"[0-9a-f]{64}",E[key]),"Missing mandatory physical/package receipt")
+          require(E["PHYSICAL_LONG_WPS"]=="0b4a8edda0851ccaff7774d651974e871b40ff94a75a6e4e458eed6ba7c145b1"
+                  and E["PHYSICAL_ORDINARY_DOC"]=="630d73c2a3c85963533190983c631e44f079bfe24b134b9bdc450169f683a116"
+                  and E["PHYSICAL_LONG_WPS"]!=E["PHYSICAL_ORDINARY_DOC"],"Exact two independent physical acceptance receipts required")
+
+          # Metadata-only calls, no authenticated redirects. Artifact download
+          # uses curl with its normal authorization stripping on host redirects.
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def api(path, absent=False):
+              req=urllib.request.Request(root+path,headers={"Authorization":"Bearer "+E["GH_TOKEN"],
+                  "Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"wpsio-exact-publisher"})
+              try:
+                  with opener.open(req,timeout=60) as response: return json.load(response)
+              except urllib.error.HTTPError as error:
+                  if absent and error.code==404: return None
+                  raise RuntimeError(f"GitHub API {error.code} for {path}") from None
+
+          def sha_file(path):
+              with open(path,"rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+
+          def assert_publisher():
+              head=api("/git/ref/heads/"+branch)["object"]
+              p=api("/git/commits/"+E["GITHUB_SHA"])
+              d=api("/compare/"+E["PUBLISHER_PARENT"]+"..."+E["GITHUB_SHA"])
+              require(head=={"type":"commit","sha":E["GITHUB_SHA"],"url":head["url"]},"Publisher branch no longer at triggering commit")
+              require(p["sha"]==E["GITHUB_SHA"] and [x["sha"] for x in p["parents"]]==[E["PUBLISHER_PARENT"]],"Not direct prior publisher branch child")
+              require(d["status"]=="ahead" and d["ahead_by"]==1 and d["behind_by"]==0 and
+                      [(x["filename"],x["status"]) for x in d["files"]]==[(workflow,"added")],"Unexpected publisher source delta")
+
+          def assert_main():
+              h=api("/git/ref/heads/main")["object"]
+              m=api("/git/commits/"+merge)
+              c=api("/git/commits/"+source)
+              require(h["type"]=="commit" and h["sha"]==merge and m["sha"]==merge and m["tree"]["sha"]==E["SOURCE_TREE"] and
+                      [p["sha"] for p in m["parents"]]==[E["PREVIOUS_MAIN"],source] and c["sha"]==source and c["tree"]["sha"]==E["SOURCE_TREE"],
+                      "Main is not the exact normal two-parent accepted merge")
+
+          assert_publisher()
+          assert_main()
+          source_blobs={
+              ".github/workflows/wordcraft-v3-windows.yml":"8d8cbf0e3d833256364f01a9fe3010719b690cd8",
+              ".github/workflows/wordcraft-fast-scroll-windows.yml":"9d222da6745eb0180d716d017a15af6726544bfa",
+              "integration/wordcraft-v3/v022-pins.json":"a971accba9affc38704827bb02b2a5c2752c7391",
+              "integration/wordcraft-v3/wordcraft-native-zh-cn.patch":"cdd56b6183a578427e48f081560639ae89bcb774",
+              "integration/wordcraft-v3/smoke.py":"56a9b28b9f47bf87a09e393b85302f9c3bbef110",
+              "integration/wordcraft-v3/THIRD-PARTY-NOTICES.txt":"118de5ffe2c483258d4358ff05a8ecf7ea048415",
+              "LICENSE-MIT":"1dea29ab7cff4d8d80b1a8e31c9432ef8fb99f79",
+          }
+          for name,blob in source_blobs.items():
+              f=api("/contents/"+name+"?ref="+source)
+              require(f["type"]=="file" and f["sha"]==blob,f"Source blob mismatch: {name}")
+          lic=api("/contents/LICENSE-MIT?ref="+source)
+          require(lic["encoding"]=="base64","Root MIT license unavailable")
+          root_license=base64.b64decode(lic["content"])
+          require(hashlib.sha1(b"blob "+str(len(root_license)).encode("ascii")+b"\0"+root_license).hexdigest()==source_blobs["LICENSE-MIT"]
+                 and b"MIT License" in root_license and b"wpsio contributors" in root_license.lower(),"Root MIT license mismatch")
+
+          def run_job(runid,path,jobid,name,steps):
+              r=api("/actions/runs/"+runid)
+              require(r["id"]==int(runid) and r["head_sha"]==source and r["path"]==path and r["event"]=="push"
+                      and r["head_branch"]=="test/windows-integration-20261218" and r["head_repository"]["full_name"]==repo
+                      and r["status"]=="completed" and r["conclusion"]=="success","Unexpected CI run "+runid)
+              data=api("/actions/runs/"+runid+"/jobs?filter=latest&per_page=100")
+              jobs=[j for j in data["jobs"] if j["id"]==int(jobid) and j["name"]==name and j["conclusion"]=="success" and j["status"]=="completed"]
+              require(len(jobs)==1,"Named CI job not verified "+jobid)
+              j=jobs[0]
+              for step in steps:
+                  require(sum(s["name"]==step and s["status"]=="completed" and s["conclusion"]=="success" for s in j["steps"])==1,
+                          "Named CI step missing: "+step)
+              return j
+
+          build=run_job(E["RUN"],".github/workflows/wordcraft-v3-windows.yml",E["BUILD_JOB"],"windows-x64",[
+              "Reconstruct verified integration source and locked dependencies",
+              "Build exact Windows candidate; reuse tests only for the audited workflow-only successor",
+              "Package portable candidate, not a release","Run actions/upload-artifact@v4"])
+          smoke=run_job(E["RUN"],".github/workflows/wordcraft-v3-windows.yml",E["SMOKE_JOB"],"native-smoke",[
+              "Run actions/download-artifact@v4","Verify staged binary SHA256 and source receipt",
+              "Run WordCraft engine through the staged Windows CLI","Run actions/upload-artifact@v4"])
+          ui=run_job(E["UI_RUN"],".github/workflows/wordcraft-fast-scroll-windows.yml",E["UI_JOB"],"windows-fast-scroll",[
+              "Reconstruct exact locked candidate","Build only the UI library test executable","Execute exact UI regressions",
+              "Run actions/upload-artifact@v4"])
+
+          # Decode actual timestamped stdout records, not script command echoes.
+          def job_lines(job):
+              p=subprocess.run(["gh","api","--allow-escape-sequences",f"repos/{repo}/actions/jobs/{job}/logs"],capture_output=True,check=True)
+              require(0<len(p.stdout)<4*1024*1024,"Unexpected CI log length")
+              lines=[]
+              for line in p.stdout.decode("utf-8",errors="strict").splitlines():
+                  m=re.fullmatch(r"\d{4}-\d\d-\d\dT\S+Z (.*)",line)
+                  if m and "\x1b" not in m.group(1):
+                      lines.append(m.group(1))
+              return lines
+          def exact(lines,marker):
+              require(lines.count(marker)==1,"Expected exactly one actual log marker: "+marker)
+          def results(lines):
+              return [tuple(map(int,m.groups())) for line in lines if (m:=re.match(r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;",line))]
+          build_log=job_lines(E["BUILD_JOB"])
+          require(results(build_log)==[(297,0,5),(223,0,0),(251,0,0),(626,0,0),(12,0,2),(11,0,0),(2332,0,0),(1,0,0)],"Exact non-reused build results changed")
+          for m in ("test tests::native_bilingual_language_survives_wordcraft_docbin_bridge_and_binary_writer ... ok",
+                    "test tests::native_paragraph_font_alignment_survives_wordcraft_docbin_bridge ... ok",
+                    "craft-libs-tree=c4a3b76f143d6fbf59c51029b4f0b6ed25be4d27",
+                    "craft-libs-candidate=e420a0909aee66e8c0ce21b585d0ea2cd6513e91",
+                    "normalized-lock-sha256="+locksha,
+                    "SHA256 digest of uploaded artifact zip is 8c758dd50a403b945593d447640aa55a536a593d04dc6c03744ffac780ecf0bd",
+                    "Artifact wordcraft-wpsio-v3-windows-x64-staged-unvalidated.zip successfully finalized. Artifact ID 17768073612"):
+              exact(build_log,m)
+          smoke_log=job_lines(E["SMOKE_JOB"])
+          for m in ("wordcraft-cli 0.22.0",
+                    "Windows WordCraft CLI: exact native width/layout, 420-twip default tab, absent lists through fresh reopen, native-only rejection and normal import passed",
+                    "SHA256 digest of uploaded artifact zip is "+E["ARTIFACT_SHA"],
+                    "Artifact wordcraft-wpsio-v3-windows-x64-candidate.zip successfully finalized. Artifact ID "+E["ARTIFACT"]):
+              exact(smoke_log,m)
+          ui_log=job_lines(E["UI_JOB"])
+          require(results(ui_log)==[(1,0,0)]*14,"Exact 14 UI regression results changed")
+          for name in (
+              "file_dialogs::tests::imported_word_save_asks_for_docx_and_preserves_the_original",
+              "file_dialogs::tests::imported_word_close_waits_for_save_as_and_keeps_failed_or_cancelled_drafts",
+              "file_dialogs::tests::imported_native_wps_close_waits_for_save_as_and_keeps_failed_or_cancelled_drafts",
+              "file_dialogs::tests::imported_word_programmatic_and_explicit_saves_never_open_dialogs",
+              "file_dialogs::tests::imported_native_wps_programmatic_and_explicit_saves_never_open_dialogs",
+              "canvas::tests::fast_scroll_click_edits_the_page_actually_painted",
+              "canvas::tests::markup::fast_cross_section_scroll_click_edits_visible_body_with_rulers",
+              "canvas::tests::markup::margin_handles_of_another_sections_page_are_disabled",
+              "canvas::tests::markup::rulers_stay_shown_when_caret_page_is_scrolled_out_of_view",
+              "canvas::tests::markup::dragging_the_bottom_margin_on_the_ruler_keeps_the_view_and_follows_the_pointer",
+              "credits::nightly_about_tests::bridge_about_has_no_community_invitation_in_either_identity",
+              "tests::chrome_tests::bridge_community_link_stays_hidden_with_old_preferences",
+              "chrome::tests::bridge_community_link_absent_in_wide_and_narrow_windows",
+              "i18n::tests::native_simplified_chinese_is_embedded_and_persistent"):
+              exact(ui_log,"test "+name+" ... ok")
+          exact(ui_log,"SHA256 digest of uploaded artifact zip is cc5fcbc8c281933b79235b5f07d0aeb07eaecff3bc13fe77f38c710473c229fe")
+          del build_log,smoke_log,ui_log
+
+          def dt(x):return datetime.datetime.fromisoformat(x.replace("Z","+00:00"))
+          def artifact(id,name,size,digest,runid,job):
+              a=api("/actions/artifacts/"+str(id))
+              require(a["id"]==id and a["name"]==name and a["size_in_bytes"]==size and a["digest"]=="sha256:"+digest
+                      and not a["expired"] and a["workflow_run"]["id"]==int(runid) and a["workflow_run"]["head_sha"]==source
+                      and a["workflow_run"]["head_branch"]=="test/windows-integration-20261218"
+                      and dt(job["started_at"])<=dt(a["created_at"])<=dt(job["completed_at"]),"Artifact identity/time mismatch")
+          native_ids={17768073612,int(E["ARTIFACT"])}
+          require({a["id"] for a in api("/actions/runs/"+E["RUN"]+"/artifacts?per_page=100")["artifacts"]}==native_ids,"Unexpected native inventory")
+          require({a["id"] for a in api("/actions/runs/"+E["UI_RUN"]+"/artifacts?per_page=100")["artifacts"]}=={17766941736},"Unexpected UI inventory")
+          artifact(17768073612,"wordcraft-wpsio-v3-windows-x64-staged-unvalidated",206834627,
+                   "8c758dd50a403b945593d447640aa55a536a593d04dc6c03744ffac780ecf0bd",E["RUN"],build)
+          artifact(int(E["ARTIFACT"]),"wordcraft-wpsio-v3-windows-x64-candidate",int(E["ARTIFACT_BYTES"]),E["ARTIFACT_SHA"],E["RUN"],smoke)
+          artifact(17766941736,"wordcraft-fast-scroll-windows-test-log",1060,
+                   "cc5fcbc8c281933b79235b5f07d0aeb07eaecff3bc13fe77f38c710473c229fe",E["UI_RUN"],ui)
+
+          def download(url,dest,authenticated=False):
+              args=["curl.exe","-q","--fail","--silent","--show-error","--location","--proto","=https","--proto-redir","=https",
+                    "--retry","3","--retry-all-errors","--retry-delay","2","--connect-timeout","20","--max-time","180","--output",str(dest)]
+              if authenticated:args+=["--header","Authorization: Bearer "+E["GH_TOKEN"]]
+              # Never print args (they may contain the short-lived token).
+              r=subprocess.run(args+[url],capture_output=True)
+              require(r.returncode==0,"Download failed: "+str(dest))
+          download(root+"/actions/artifacts/"+E["ARTIFACT"]+"/zip","artifact.zip",True)
+          require(Path("artifact.zip").stat().st_size==int(E["ARTIFACT_BYTES"]) and sha_file("artifact.zip")==E["ARTIFACT_SHA"],
+                  "Exact artifact ZIP checksum mismatch")
+
+          expected={
+              "BUILD-PINS.txt":(1629,"e37d37dec094e2c96faab4f7bcad65313daa4279eff78cad9d8144d42cf81cb3"),
+              "EVIDENCE-runner-local-Cargo.lock":(239302,locksha),
+              "LICENSE-APACHE":(10351,"eb3d7b5485466acbd81f2b496f595ab637d2792e268206b27d99e793bdb67549"),
+              "LICENSE-MIT":(1122,"a15941cbcb0e32a2ef09d2da5d0b90bea3a3ebbdf5fb075c3f7dfde7af95b3ab"),
+              "SHA256SUMS.txt":(166,"81f685d8a43d6ed1b34c1ae8515bcf4f17b7b81af73e293a44faa8ef11fbf46f"),
+              "THIRD-PARTY-NOTICES.txt":(74652,"4271782d9f20a0b354b07ec4b6908e7d994b5dbf2ad9de5db404eb59c2d0184e"),
+              "wordcraft.exe":(int(E["GUI_BYTES"]),E["GUI_SHA"]),
+              "wordcraft-cli.exe":(int(E["CLI_BYTES"]),E["CLI_SHA"]),
+          }
+          def check_members(z,items):
+              require(len(z.namelist())==len(items) and set(z.namelist())==set(items),"Wrong ZIP inventory")
+              for name,(size,digest) in items.items():
+                  i=z.getinfo(name)
+                  require(not i.is_dir() and i.file_size==size,"Wrong member size: "+name)
+                  with z.open(i) as f:require(hashlib.file_digest(f,"sha256").hexdigest()==digest,"Wrong member digest: "+name)
+              require(z.testzip() is None,"ZIP CRC failed")
+          with zipfile.ZipFile("artifact.zip") as z:
+              check_members(z,expected)
+              entries={}
+              for line in z.read("SHA256SUMS.txt").decode("utf-8-sig").splitlines():
+                  digest,name=line.split()
+                  require(re.fullmatch(r"[a-f0-9]{64}",digest) and name not in entries,"Malformed inner checksum")
+                  entries[name]=digest
+              require(entries=={"wordcraft.exe":E["GUI_SHA"],"wordcraft-cli.exe":E["CLI_SHA"]},"Inner PE manifest mismatch")
+              for name in entries:
+                  with z.open(name) as f:
+                      h=f.read(64)
+                      require(len(h)==64 and h[:2]==b"MZ","Missing MZ")
+                      pe=struct.unpack_from("<I",h,60)[0]
+                      require(64<=pe<=z.getinfo(name).file_size-26,"Invalid PE offset")
+                      f.seek(pe);require(f.read(6)==b"PE\0\0\x64\x86","Not Windows x64 PE")
+                      f.seek(pe+24);require(f.read(2)==b"\x0b\x02","Not PE32+")
+              pins=z.read("BUILD-PINS.txt").decode("utf-8-sig").splitlines()
+              for pin in (source,"wordcraft=e059dd7ec2d5477a367195d7789ad085a39a8368",
+                  "wordcraft-tree=f21a0f09e5d532bf23ca41f1769659e5904e488c","wordcraft-version=0.22.0",
+                  "craft-libs-base=c09cc994ba803972cbf7ae7f0c911035a6f43ce4",
+                  "craft-libs-tree=c4a3b76f143d6fbf59c51029b4f0b6ed25be4d27",
+                  "craft-libs-candidate=e420a0909aee66e8c0ce21b585d0ea2cd6513e91",
+                  "craft-i18n=02f5956811881daad9ea25c87501671b1e140a97","craft-fonts=b076417b5880bd4154bd22f00695b1d28c6bea83",
+                  "combined-lock-sha256="+locksha,"normalized-lock-sha256="+locksha,
+                  "third-party-notices-sha256=4271782d9f20a0b354b07ec4b6908e7d994b5dbf2ad9de5db404eb59c2d0184e"):
+                  require(pins.count(pin)==1,"Build pin missing: "+pin)
+              require(not any(x.startswith(("tested-runtime-source=","engine-docbin-docx-tests-run=","fast-scroll-ui-tests-run=")) for x in pins),
+                      "Reused test receipt rather than exact tests")
+              with zipfile.ZipFile(pkg,"w",zipfile.ZIP_DEFLATED,compresslevel=3) as out:
+                  for name in sorted(expected):
+                      with z.open(name) as i,out.open(name,"w") as o:shutil.copyfileobj(i,o,1024*1024)
+                  out.writestr("LICENSE-WPSIO-MIT",root_license)
+          with zipfile.ZipFile(pkg) as z:
+              check_members(z,{**expected,"LICENSE-WPSIO-MIT":(len(root_license),hashlib.sha256(root_license).hexdigest())})
+          Path("SHA256SUMS.txt").write_text(sha_file(pkg)+"  "+pkg+"\n",encoding="ascii")
+
+          # Compare all existing releases, assets and tag refs before/after.
+          # Ignore only counters that legitimately change on downloads.
+          def releases():
+              rows=[]
+              page=1
+              while True:
+                  result=api(f"/releases?per_page=100&page={page}")
+                  rows.extend(result)
+                  if len(result)<100:break
+                  page+=1
+                  require(page<=100,"Release pagination cap exceeded")
+              return rows
+          def tag_ref(name):
+              r=api("/git/ref/tags/"+urllib.parse.quote(name,safe=""),absent=True)
+              return None if r is None else (r["object"]["type"],r["object"]["sha"])
+          def inventory(exclude=None):
+              rows=[]
+              for r in releases():
+                  if r["id"]==exclude:continue
+                  assets=sorted((a["id"],a["name"],a["size"],a.get("digest"),a["state"],a.get("label"),a.get("content_type")) for a in r["assets"])
+                  rows.append((r["id"],r["tag_name"],r["target_commitish"],r["draft"],r["prerelease"],r["name"],r["body"],
+                               r["created_at"],r["published_at"],tag_ref(r["tag_name"]),assets))
+              return sorted(rows)
+          def latest_id():
+              r=api("/releases/latest",absent=True)
+              return None if r is None else r["id"]
+          def gh(args):
+              require(subprocess.run(["gh"]+args,capture_output=True).returncode==0,"GitHub release operation failed; inspect draft before retry")
+          require(tag_ref(tag) is None and not any(r["tag_name"]==tag for r in releases()),"Tag or draft collision")
+          before=inventory()
+          prior_latest=latest_id()
+          assert_publisher()
+          assert_main()
+          require(before==inventory() and prior_latest==latest_id() and tag_ref(tag) is None
+                  and not any(r["tag_name"]==tag for r in releases()),"Release inventory changed before draft")
+          notes=f"""Windows x64 portable WordCraft + WPSIO integration v0.22.0. This is the project's formal integration release, not an official upstream WordCraft build.
+
+          Extract the ZIP to a separate directory and run wordcraft.exe. Open a copy of native WPS or DOC; edit and Save As DOCX. Native WPS/DOC import is supported for the ordinary tested workflows; this release does not write changes back to original native WPS/DOC files and does not promise universal format or pixel-perfect renderer compatibility.
+
+          - Verified exact Windows source, executable hashes and locked dependencies.
+          - Automated Windows build regressions: 3,753 passed, 0 failed, 7 ignored; 14 separate UI regressions passed; native CLI smoke passed.
+          - Physical Windows ordinary native WPS long-document operation and ordinary DOC import/edit/Save As/reopen acceptance passed on the exact GUI. The original DOC was preserved; exported DOCX structure was checked. This is scoped validation, not proof of every document layout or exotic format.
+          - WPSIO original code MIT; upstream and third-party licenses/notices are included. Simplified Chinese interface labels are embedded.
+
+          Native build/CLI: https://github.com/{repo}/actions/runs/{E['RUN']}
+          UI regression: https://github.com/{repo}/actions/runs/{E['UI_RUN']}
+          Exact source: {source}
+          Normal main merge: {merge}
+          Physical long WPS receipt SHA256: {E['PHYSICAL_LONG_WPS']}
+          Physical ordinary DOC receipt SHA256: {E['PHYSICAL_ORDINARY_DOC']}
+          """
+          gh(["release","create",tag,pkg,"SHA256SUMS.txt","--target",source,"--draft","--latest=false","--title","WordCraft + WPSIO v0.22.0 Windows x64","--notes",notes])
+          matches=[r for r in releases() if r["tag_name"]==tag]
+          require(len(matches)==1,"Exact new draft missing")
+          rid=matches[0]["id"]
+          def assert_release(draft):
+              r=api("/releases/"+str(rid))
+              require(r["id"]==rid and r["tag_name"]==tag and r["target_commitish"]==source
+                      and r["draft"] is draft and not r["prerelease"] and len(r["assets"])==2,"Wrong exact draft/release")
+              for name in (pkg,"SHA256SUMS.txt"):
+                  a=[a for a in r["assets"] if a["name"]==name]
+                  require(len(a)==1 and a[0]["size"]==Path(name).stat().st_size and a[0]["digest"]=="sha256:"+sha_file(name)
+                          and a[0]["state"]=="uploaded","Asset digest/size mismatch")
+          assert_release(True)
+          assert_publisher()
+          assert_main()
+          require(before==inventory(rid) and prior_latest==latest_id(),"Existing releases/latest changed before publication")
+          require(tag_ref(tag) in (None,("commit",source)),"Draft tag points elsewhere")
+          gh(["release","edit",tag,"--draft=false","--prerelease=false","--latest"])
+          assert_release(False)
+          assert_publisher()
+          assert_main()
+          require(tag_ref(tag)==("commit",source) and latest_id()==rid and before==inventory(rid),"Formal release/tag/latest or prior inventory mismatch")
+          # Public downloads have no Authorization header and use no gh session.
+          public=f"https://github.com/{repo}/releases/download/{tag}/"
+          download(public+pkg,"public.zip")
+          download(public+"SHA256SUMS.txt","public-SHA256SUMS.txt")
+          require(sha_file("public.zip")==sha_file(pkg) and Path("public.zip").stat().st_size==Path(pkg).stat().st_size
+                  and sha_file("public-SHA256SUMS.txt")==sha_file("SHA256SUMS.txt"),"Anonymous public file verification failed")
+          require(before==inventory(rid) and latest_id()==rid,"Existing release inventory or Latest changed")
+          print(f"Verified formal latest tag {tag}; anonymous package SHA256 {sha_file(pkg)} bytes {Path(pkg).stat().st_size}")
+          print("Physical long WPS receipt SHA256 "+E["PHYSICAL_LONG_WPS"])
+          print("Physical ordinary DOC receipt SHA256 "+E["PHYSICAL_ORDINARY_DOC"])
+          '@ | Set-Content -Encoding utf8 promote.py
+          python promote.py
+          if ($LASTEXITCODE) { throw 'Verified formal publication gate failed; do not retry blindly' }
