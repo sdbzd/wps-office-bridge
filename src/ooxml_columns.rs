@@ -211,9 +211,7 @@ impl<'a, 'i> TableView<'a, 'i> {
                 }
                 let width = child(element, ns, "tcPr")
                     .and_then(|pr| child(pr, ns, "tcW"))
-                    .filter(|node| node.attribute((ns, "type")) == Some("dxa"))
-                    .and_then(|node| node.attribute((ns, "w")))
-                    .and_then(|value| grid_twips(value).ok())
+                    .and_then(|node| dxa_width(node, ns))
                     .filter(|&width| width > 0);
                 if let Some(width) = width {
                     inferred_widths
@@ -627,6 +625,131 @@ fn edit_row(
     Ok(())
 }
 
+// ECMA-376 Part 1 §17.4.87 defaults type to dxa and w to zero.
+// A literal measurement/percent disambiguates contradictory units;
+// legacy OOXML integer pct values are still percentage preferences.
+// ST_TblWidth auto/nil determine presence/absence, not absolute width.
+// Unknown/malformed values are not promoted to real measurements.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WidthKind {
+    Absolute(u32),
+    Percentage,
+    Auto,
+    Nil,
+    Invalid,
+}
+
+fn nonnegative_decimal(raw: &str) -> bool {
+    let mut parts = raw.split('.');
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    parts.next().is_some_and(digits)
+        && parts.next().is_none_or(digits)
+        && parts.next().is_none()
+}
+
+fn width_kind(node: Node<'_, '_>, ns: &str) -> WidthKind {
+    let kind = node.attribute((ns, "type")).unwrap_or("dxa");
+    if !matches!(kind, "dxa" | "pct" | "auto" | "nil") {
+        return WidthKind::Invalid;
+    }
+    let raw = node.attribute((ns, "w")).unwrap_or("0").trim();
+    let literal_percent = raw.strip_suffix('%').is_some_and(nonnegative_decimal);
+    let unit_measure = ["mm", "cm", "in", "pt", "pc", "pi"]
+        .into_iter()
+        .any(|unit| raw.strip_suffix(unit).is_some_and(nonnegative_decimal));
+    let integer_digits = raw.strip_prefix('+').unwrap_or(raw);
+    let integer = (!integer_digits.is_empty() && integer_digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| raw.parse::<u32>().ok()).flatten();
+    let measure = unit_measure.then(|| grid_twips(raw).ok()).flatten();
+    // Even ignored auto/nil numeric values must be syntactically valid;
+    // malformed attributes are preserved rather than silently repaired.
+    if !literal_percent && measure.is_none() && integer.is_none() {
+        return WidthKind::Invalid;
+    }
+    match kind {
+        // §17.18.90: auto is layout-determined; nil means no width
+        // regardless of the supplied measurement. Both remain distinct.
+        "auto" => WidthKind::Auto,
+        "nil" => WidthKind::Nil,
+        // A literal % or physical unit is stronger evidence than a
+        // conflicting dxa/pct attribute, per §17.4.87.
+        _ if literal_percent => WidthKind::Percentage,
+        _ if measure.is_some() => measure.map_or(WidthKind::Invalid, WidthKind::Absolute),
+        "pct" if integer.is_some() => WidthKind::Percentage,
+        "dxa" => integer.map_or(WidthKind::Invalid, WidthKind::Absolute),
+        _ => WidthKind::Invalid,
+    }
+}
+
+fn dxa_width(node: Node<'_, '_>, ns: &str) -> Option<u32> {
+    match width_kind(node, ns) {
+        WidthKind::Absolute(width) => Some(width),
+        _ => None,
+    }
+}
+
+// The Strict CT_TblWidth.w union accepts percent literals or physical
+// units, not the Transitional bare-twip integer. Unlike gridCol.w,
+// an edited Strict preferred width must keep a unit suffix. One twip
+// is exactly 0.05pt: use integer quotient/remainder, never float rounding.
+fn absolute_width_value(ns: &str, width: u32) -> String {
+    const STRICT_WORD: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+    if ns != STRICT_WORD {
+        return width.to_string();
+    }
+    let whole = width / 20;
+    let hundredths = (width % 20) * 5;
+    match hundredths {
+        0 => format!("{whole}pt"),
+        n if n % 10 == 0 => format!("{whole}.{}pt", n / 10),
+        n => format!("{whole}.{n:02}pt"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn strict_width_value_never_loses_a_twip_or_changes_transitional_lexical_units() {
+    let strict="http://purl.oclc.org/ooxml/wordprocessingml/main";
+    let transitional="http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    for (width,expected) in [(0,"0pt"),(1,"0.05pt"),(2,"0.1pt"),(19,"0.95pt"),(20,"1pt"),
+        (350,"17.5pt"),(351,"17.55pt"),(360,"18pt"),(u32::MAX,"214748364.75pt")] {
+        assert_eq!(absolute_width_value(strict,width),expected);
+        assert_eq!(grid_twips(expected).ok(),Some(width));
+        assert_eq!(absolute_width_value(transitional,width),width.to_string());
+    }
+}
+
+// Rewriting a physical measurement to integer twips must also normalize an
+// explicitly contradictory pct/auto/nil type; retaining it would silently
+// turn the new integer into a different unit. Preserve the original opening
+// tag, namespaces and all unrelated/extension attributes.
+fn absolute_width_element(
+    table: &TableView<'_, '_>,
+    node: Node<'_, '_>,
+    width: u32,
+) -> Result<String, WpsError> {
+    let markup = Markup::new(node, table.ns);
+    let source = &table.source[node.range()];
+    let start = node.range().start;
+    let value = absolute_width_value(table.ns, width);
+    let mut edits = Vec::new();
+    if let Some(attribute) = node.attribute_node((table.ns, "w")) {
+        let range = attribute.range_value();
+        edits.push((range.start - start..range.end - start, value.clone()));
+    } else {
+        let at = source[1..].find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+            .ok_or_else(|| invalid("malformed width element"))? + 1;
+        edits.push((at..at, format!(r#"{} {}:w="{value}""#, markup.binding, markup.prefix)));
+    }
+    if let Some(attribute) = node.attribute_node((table.ns, "type"))
+        && attribute.value() != "dxa"
+    {
+        let range = attribute.range_value();
+        edits.push((range.start - start..range.end - start, "dxa".into()));
+    }
+    patch(source, edits)
+}
+
 fn table_width(
     table: &TableView<'_, '_>,
     change: &Change<'_>,
@@ -634,14 +757,12 @@ fn table_width(
 ) -> Result<(), WpsError> {
     let Some(node) = child(table.node, table.ns, "tblPr")
         .and_then(|pr| child(pr, table.ns, "tblW"))
-        .filter(|width| width.attribute((table.ns, "type")) == Some("dxa"))
+        .filter(|width| dxa_width(*width, table.ns).is_some())
     else {
         return Ok(());
     };
     let total = table.width_sum(0..table.layout.column_count)?;
-    let old = node
-        .attribute((table.ns, "w"))
-        .and_then(|width| width.parse::<u32>().ok());
+    let old = dxa_width(node, table.ns);
     if total.is_none() || old != total {
         return Ok(());
     }
@@ -656,11 +777,7 @@ fn table_width(
         )?,
     };
     if let Some(new) = new {
-        let markup = Markup::new(node, table.ns);
-        edits.push((
-            node.range(),
-            numeric_element(table, node, &markup, "tblW", "w", new)?,
-        ));
+        edits.push((node.range(), absolute_width_element(table, node, new)?));
     }
     Ok(())
 }
@@ -685,13 +802,9 @@ fn edit_omission(
         if value == 0 {
             edits.push((existing.range(), String::new()));
         } else if let Some(width) = width
-            && existing.attribute((table.ns, "type")) == Some("dxa")
+            && dxa_width(existing, table.ns).is_some()
         {
-            let markup = Markup::new(existing, table.ns);
-            edits.push((
-                existing.range(),
-                numeric_element(table, existing, &markup, width_tag, "w", width)?,
-            ));
+            edits.push((existing.range(), absolute_width_element(table, existing, width)?));
         }
     }
     Ok(())
@@ -743,19 +856,19 @@ fn cell_geometry(
         let w = child(pr, ns, "tcW");
         if let Some(width) = width {
             match w {
-                Some(node) if node.attribute((ns, "type")) == Some("dxa") || split => {
-                    let markup = Markup::new(node, ns);
-                    let xml = if node.attribute((ns, "type")) == Some("dxa") {
-                        numeric_element(table, node, &markup, "tcW", "w", width)?
-                    } else {
-                        markup.width(width)
-                    };
-                    edits.push((relative(node.range()), xml));
+                Some(node) if dxa_width(node, ns).is_some() => {
+                    edits.push((relative(node.range()), absolute_width_element(table, node, width)?));
+                }
+                Some(node) if split && matches!(width_kind(node, ns),
+                    WidthKind::Percentage | WidthKind::Auto | WidthKind::Nil) => {
+                    // Split materializes a known grid width in twips, even
+                    // when the original preference was implicit percentage.
+                    edits.push((relative(node.range()), absolute_width_element(table, node, width)?));
                 }
                 None => before.push_str(&markup.width(width)),
                 _ => {}
             }
-        } else if split && let Some(node) = w {
+        } else if split && let Some(node) = w && width_kind(node,ns)!=WidthKind::Invalid {
             edits.push((relative(node.range()), String::new()));
         }
         let existing = child(pr, ns, "gridSpan");

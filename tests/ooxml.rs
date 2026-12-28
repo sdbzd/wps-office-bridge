@@ -856,6 +856,275 @@ fn column_edits_shrink_spans_and_preserve_vertical_merges_and_unaffected_cells()
 }
 
 #[test]
+fn column_edits_honor_implicit_dxa_preferred_widths_without_changing_other_units() {
+    let bytes = story_package(
+        r#"
+        <w:tbl xmlns:v="urn:width-fixture">
+          <w:tblPr><w:tblW w:w="1000" v:keep="table"/></w:tblPr>
+          <w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="200"/><w:gridCol w:w="300"/><w:gridCol w:w="400"/></w:tblGrid>
+          <w:tr>
+            <w:tc><w:tcPr><w:tcW w:w="300" v:keep="cell"/><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Keep origin</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p/></w:tc><w:tc><w:p/></w:tc>
+          </w:tr>
+          <w:tr><w:trPr><w:gridBefore w:val="2"/><w:gridAfter w:val="1"/><w:wBefore w:w="300" v:keep="before"/><w:wAfter w:w="400" v:keep="after"/></w:trPr>
+            <w:tc><w:p><w:r><w:t>Kept in row</w:t></w:r></w:p></w:tc>
+          </w:tr>
+          <w:tr>
+            <w:tc><w:tcPr><w:tcW w:type="pct" w:w="2500"/><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc>
+            <w:tc><w:tcPr><w:tcW w:type="auto" w:w="0"/><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc>
+          </w:tr>
+          <w:tr>
+            <w:tc><w:tcPr><w:tcW w:w="invalid" v:keep="invalid"/><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc>
+            <w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc>
+          </w:tr>
+        </w:tbl>
+        "#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&bytes).unwrap();
+    writer.insert_table_columns(DOCUMENT, 0, 1, &[50]).unwrap();
+    writer.insert_table_columns(DOCUMENT, 0, 5, &[60]).unwrap();
+    // wBefore and wAfter both changed, along with the spanning cell and
+    // table preference. The original implicit type and extension attrs stay.
+    let changed = writer.read_part(DOCUMENT).unwrap();
+    let xml = std::str::from_utf8(&changed).unwrap();
+    for fragment in [
+        r#"<w:tblW w:w="1110" v:keep="table"/>"#,
+        r#"<w:tcW w:w="350" v:keep="cell"/>"#,
+        r#"<w:wBefore w:w="350" v:keep="before"/>"#,
+        r#"<w:wAfter w:w="460" v:keep="after"/>"#,
+    ] {
+        assert!(xml.contains(fragment), "missing {fragment}");
+    }
+    drop(changed);
+    writer.delete_table_columns(DOCUMENT, 0, 0..1).unwrap();
+    // Delete the last inserted column too; the first old grid width was 100.
+    writer.delete_table_columns(DOCUMENT, 0, 4..5).unwrap();
+    let output = writer.to_bytes().unwrap();
+    let reopened = OoxmlWriter::from_bytes(&output).unwrap();
+    let document = reopened.read_part(DOCUMENT).unwrap();
+    let xml = std::str::from_utf8(&document).unwrap();
+    for fragment in [
+        r#"<w:tblW w:w="950" v:keep="table"/>"#,
+        r#"<w:tcW w:w="250" v:keep="cell"/>"#,
+        r#"<w:wBefore w:w="250" v:keep="before"/>"#,
+        r#"<w:wAfter w:w="400" v:keep="after"/>"#,
+        r#"<w:tcW w:type="pct" w:w="2500"/>"#,
+        r#"<w:tcW w:type="auto" w:w="0"/>"#,
+        r#"<w:tcW w:w="invalid" v:keep="invalid"/>"#,
+        "Keep origin", "Kept in row",
+    ] {
+        assert!(xml.contains(fragment), "missing {fragment}");
+    }
+    let table = reopened.read_tables(DOCUMENT).unwrap().remove(0);
+    assert_eq!(table.grid_widths, [Some(50), Some(200), Some(300), Some(400)]);
+    assert_eq!(table.rows[0].cells[0].columns, 0..2);
+    assert_eq!((table.rows[1].grid_before, table.rows[1].grid_after),(2,1));
+    assert_eq!(reopened.read_part(VENDOR).unwrap().as_ref(), b"keep extension data");
+
+    let mut splitter = OoxmlWriter::from_bytes(&output).unwrap();
+    splitter.split_table_cell(DOCUMENT, wpsio::TableCellAddress { table: 0, row: 0, cell: 0 }).unwrap();
+    let split_bytes = splitter.to_bytes().unwrap();
+    let split = OoxmlWriter::from_bytes(&split_bytes).unwrap();
+    let document = split.read_part(DOCUMENT).unwrap();
+    let xml = std::str::from_utf8(&document).unwrap();
+    assert!(xml.contains(r#"<w:tcW w:w="50" v:keep="cell"/>"#));
+    assert_eq!(split.read_tables(DOCUMENT).unwrap()[0].rows[0].cells[0].columns, 0..1);
+    assert!(xml.contains("Keep origin"));
+}
+
+#[test]
+fn implicit_dxa_cell_widths_supply_missing_grid_without_inventing_other_units() {
+    let bytes = story_package(
+        r#"
+        <w:tbl><w:tblPr><w:tblW w:w="300"/></w:tblPr><w:tr>
+        <w:tc><w:tcPr><w:tcW w:w="100"/></w:tcPr><w:p><w:r><w:t>First</w:t></w:r></w:p></w:tc>
+        <w:tc><w:tcPr><w:tcW w:w="200"/></w:tcPr><w:p><w:r><w:t>Second</w:t></w:r></w:p></w:tc>
+        </w:tr></w:tbl>
+        <w:tbl><w:tr>
+        <w:tc><w:tcPr><w:tcW w:w="30%"/></w:tcPr><w:p/></w:tc>
+        <w:tc><w:tcPr><w:tcW w:w="garbage"/></w:tcPr><w:p/></w:tc>
+        </w:tr></w:tbl>
+        "#,
+    );
+    let mut writer = OoxmlWriter::from_bytes(&bytes).unwrap();
+    writer.insert_table_columns(DOCUMENT, 0, 1, &[50]).unwrap();
+    writer.insert_table_columns(DOCUMENT, 1, 1, &[50]).unwrap();
+    let output = writer.to_bytes().unwrap();
+    let reopened = OoxmlWriter::from_bytes(&output).unwrap();
+    let tables = reopened.read_tables(DOCUMENT).unwrap();
+    assert_eq!(tables[0].grid_widths, [Some(100), Some(50), Some(200)]);
+    assert_eq!(tables[1].grid_widths, [None, Some(50), None]);
+    let document = reopened.read_part(DOCUMENT).unwrap();
+    let xml = std::str::from_utf8(&document).unwrap();
+    for fragment in [r#"<w:tblW w:w="350"/>"#, r#"<w:tcW w:w="100"/>"#, r#"<w:tcW w:w="200"/>"#, r#"<w:tcW w:w="30%"/>"#, r#"<w:tcW w:w="garbage"/>"#, "First", "Second"] {
+        assert!(xml.contains(fragment), "missing {fragment}");
+    }
+}
+
+#[test]
+fn literal_width_units_override_conflicting_types_and_split_keeps_extension_attrs() {
+    // Each origin spans the first two grid columns (100 + 200). The
+    // inserted 50-twip column extends that span. All other cells remain.
+    let cases = [
+        ("physical", r#"w:type="pct" w:w="15pt""#, r#"w:type="dxa" w:w="350""#, r#"w:type="dxa" w:w="100""#),
+        ("percent-implicit", r#"w:w="30%""#, r#"w:w="30%""#, r#"w:w="100""#),
+        ("percent-conflicting", r#"w:type="dxa" w:w="30%""#, r#"w:type="dxa" w:w="30%""#, r#"w:type="dxa" w:w="100""#),
+        ("legacy-percent", r#"w:type="pct" w:w="2500""#, r#"w:type="pct" w:w="2500""#, r#"w:type="dxa" w:w="100""#),
+        ("auto", r#"w:type="auto" w:w="0""#, r#"w:type="auto" w:w="0""#, r#"w:type="dxa" w:w="100""#),
+        ("nil", r#"w:type="nil" w:w="0""#, r#"w:type="nil" w:w="0""#, r#"w:type="dxa" w:w="100""#),
+        ("bad", r#"w:type="pct" w:w="bad""#, r#"w:type="pct" w:w="bad""#, r#"w:type="pct" w:w="bad""#),
+        ("unknown-type", r#"w:type="future" w:w="300""#, r#"w:type="future" w:w="300""#, r#"w:type="future" w:w="300""#),
+        ("overflow", r#"w:w="4294967296""#, r#"w:w="4294967296""#, r#"w:w="4294967296""#),
+        ("bad-unit", r#"w:w="1e2pt""#, r#"w:w="1e2pt""#, r#"w:w="1e2pt""#),
+        ("unit-overflow", r#"w:w="999999999in""#, r#"w:w="999999999in""#, r#"w:w="999999999in""#),
+        ("negative", r#"w:w="-15pt""#, r#"w:w="-15pt""#, r#"w:w="-15pt""#),
+        ("bad-percent", r#"w:w="30..2%""#, r#"w:w="30..2%""#, r#"w:w="30..2%""#),
+        ("no-value", r#"w:type="dxa""#, r#"w:w="350" w:type="dxa""#, r#"w:w="100" w:type="dxa""#),
+    ];
+    let mut body=String::from(r#"<w:tbl xmlns:v="urn:width-fixture">
+        <w:tblPr><w:tblW w:type="pct" w:w="50pt" v:keep="table"/></w:tblPr>
+        <w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="200"/><w:gridCol w:w="300"/><w:gridCol w:w="400"/></w:tblGrid>"#);
+    for (id,original,_,_) in cases {
+        body.push_str(&format!(r#"<w:tr>
+            <w:tc><w:tcPr><w:tcW {original} v:keep="{id}"/><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>{id}</w:t></w:r></w:p></w:tc>
+            <w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc></w:tr>"#));
+    }
+    body.push_str(r#"<w:tr><w:trPr><w:gridBefore w:val="2"/><w:gridAfter w:val="1"/>
+        <w:wBefore w:type="pct" w:w="15pt" v:keep="before"/><w:wAfter w:type="dxa" w:w="40%" v:keep="after"/></w:trPr>
+        <w:tc><w:p/></w:tc></w:tr></w:tbl>"#);
+    let bytes=story_package(&body);
+    let mut writer=OoxmlWriter::from_bytes(&bytes).unwrap();
+    writer.insert_table_columns(DOCUMENT,0,1,&[50]).unwrap();
+    writer.insert_table_columns(DOCUMENT,0,5,&[60]).unwrap();
+    let resized=writer.to_bytes().unwrap();
+    let reopened=OoxmlWriter::from_bytes(&resized).unwrap();
+    let document=reopened.read_part(DOCUMENT).unwrap();
+    let xml=std::str::from_utf8(&document).unwrap();
+    assert!(xml.contains(r#"<w:tblW w:type="dxa" w:w="1110" v:keep="table"/>"#));
+    assert!(xml.contains(r#"<w:wBefore w:type="dxa" w:w="350" v:keep="before"/>"#));
+    assert!(xml.contains(r#"<w:wAfter w:type="dxa" w:w="40%" v:keep="after"/>"#));
+    for (id,_,resize,_) in cases {
+        let expected=format!(r#"<w:tcW {resize} v:keep="{id}"/>"#);
+        assert!(xml.contains(&expected),"resize missing {expected}");
+    }
+    let table=reopened.read_tables(DOCUMENT).unwrap().remove(0);
+    assert_eq!(table.grid_widths,[Some(100),Some(50),Some(200),Some(300),Some(400),Some(60)]);
+    assert_eq!((table.rows[cases.len()].grid_before,table.rows[cases.len()].grid_after),(3,2));
+    let mut split=OoxmlWriter::from_bytes(&resized).unwrap();
+    for row in 0..cases.len() {
+        split.split_table_cell(DOCUMENT,wpsio::TableCellAddress{table:0,row,cell:0}).unwrap();
+    }
+    let split_bytes=split.to_bytes().unwrap();
+    let reopened=OoxmlWriter::from_bytes(&split_bytes).unwrap();
+    let table=reopened.read_tables(DOCUMENT).unwrap().remove(0);
+    let document=reopened.read_part(DOCUMENT).unwrap();
+    let xml=std::str::from_utf8(&document).unwrap();
+    for (row,(id,_,_,split)) in cases.into_iter().enumerate() {
+        let expected=format!(r#"<w:tcW {split} v:keep="{id}"/>"#);
+        let cell=&table.rows[row].cells[0];
+        let origin=&xml[cell.xml_range.clone()];
+        assert!(origin.contains(&expected),"split missing {expected}");
+        assert!(origin.contains(&format!("<w:t>{id}</w:t>")));
+        assert_eq!(cell.columns,0..1);
+    }
+    assert_eq!(reopened.read_part(VENDOR).unwrap().as_ref(),b"keep extension data");
+}
+
+#[test]
+fn contradictory_literal_unit_can_infer_grid_but_percentage_cannot_and_overflow_is_atomic() {
+    let bytes=story_package(r#"
+        <w:tbl><w:tr>
+            <w:tc><w:tcPr><w:tcW w:type="pct" w:w="5pt"/></w:tcPr><w:p/></w:tc>
+            <w:tc><w:tcPr><w:tcW w:type="dxa" w:w="25%"/></w:tcPr><w:p/></w:tc>
+        </w:tr></w:tbl>
+        <w:tbl><w:tblPr><w:tblW w:w="4294967295"/></w:tblPr>
+            <w:tblGrid><w:gridCol w:w="4294967294"/><w:gridCol w:w="1"/></w:tblGrid>
+            <w:tr><w:tc><w:tcPr><w:tcW w:w="4294967295"/><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc></w:tr>
+        </w:tbl>"#);
+    let mut writer=OoxmlWriter::from_bytes(&bytes).unwrap();
+    assert!(writer.insert_table_columns(DOCUMENT,1,1,&[1]).is_err());
+    assert_eq!(writer.to_bytes().unwrap().as_ref(),bytes);
+    writer.insert_table_columns(DOCUMENT,0,1,&[50]).unwrap();
+    let output=writer.to_bytes().unwrap();
+    let reopened=OoxmlWriter::from_bytes(&output).unwrap();
+    let tables=reopened.read_tables(DOCUMENT).unwrap();
+    assert_eq!(tables[0].grid_widths,[Some(100),Some(50),None]);
+    assert_eq!(tables[1].grid_widths,[Some(4294967294),Some(1)]);
+    let document=reopened.read_part(DOCUMENT).unwrap();
+    let xml=std::str::from_utf8(&document).unwrap();
+    assert!(xml.contains(r#"<w:tcW w:type="pct" w:w="5pt"/>"#));
+    assert!(xml.contains(r#"<w:tcW w:type="dxa" w:w="25%"/>"#));
+}
+#[test]
+fn strict_preferred_width_edits_use_exact_unit_literals_with_aliases_and_defaults() {
+    const STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+    const STRICT_REL: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+    let mut zip=Zip::from_bytes(&relationship_package(false)).unwrap();
+    // Build an actual Strict story in the package, including the office
+    // relationship kind, and use alternate prefixes for width attributes.
+    for part in &mut zip.entries {
+        if part.name.ends_with(".rels") {
+            part.bytes=String::from_utf8(part.bytes.clone()).unwrap().replace(OFFICE_REL,STRICT_REL).into_bytes();
+        }
+        if part.name==DOCUMENT {
+            part.bytes=format!(r#"<s:document xmlns:s="{STRICT}" xmlns:q="{STRICT}" xmlns:v="urn:strict-width-fixture">
+                <s:body><s:tbl>
+                    <s:tblPr><s:tblW q:type="pct" q:w="15pt" v:keep="table"/></s:tblPr>
+                    <s:tblGrid><s:gridCol s:w="100"/><s:gridCol s:w="200"/></s:tblGrid>
+                    <s:tr><s:tc><s:tcPr><s:tcW q:type="pct" q:w="30%" v:keep="percent"/>
+                        <s:gridSpan s:val="2"/></s:tcPr><s:p><s:r><s:t>Strict percent</s:t></s:r></s:p></s:tc></s:tr>
+                    <s:tr><s:tc><s:tcPr><s:tcW q:type="dxa" v:keep="default"/>
+                        <s:gridSpan s:val="2"/></s:tcPr><s:p><s:r><s:t>Strict default</s:t></s:r></s:p></s:tc></s:tr>
+                </s:tbl></s:body></s:document>"#).into_bytes();
+        }
+    }
+    let bytes=zip.to_bytes();
+    let mut writer=OoxmlWriter::from_bytes(&bytes).unwrap();
+    // 300 + 50 = 350 twips = 17.5pt; +1 = 351 twips = 17.55pt.
+    // The Strict XSD CT_TblWidth.w uses ST_MeasurementOrPercent, whose
+    // universal-measure lexical branch accepts these unit literals, not
+    // bare 350. The original pct+physical width is valid and had been
+    // skipped by the old type-only filter; rev2 made it schema-invalid.
+    for (boundary,inserted,expected_grid,expected_value) in [
+        (1,50,vec![Some(100),Some(50),Some(200)],"17.5pt"),
+        (2,1,vec![Some(100),Some(50),Some(1),Some(200)],"17.55pt"),
+        (3,9,vec![Some(100),Some(50),Some(1),Some(9),Some(200)],"18pt"),
+    ] {
+        writer.insert_table_columns(DOCUMENT,0,boundary,&[inserted]).unwrap();
+        let output=writer.to_bytes().unwrap();
+        let reopened=OoxmlWriter::from_bytes(&output).unwrap();
+        let tables=reopened.read_tables(DOCUMENT).unwrap();
+        assert_eq!(tables[0].grid_widths,expected_grid);
+        let document=reopened.read_part(DOCUMENT).unwrap();
+        let xml=std::str::from_utf8(&document).unwrap();
+        let parsed=roxmltree::Document::parse(xml).unwrap();
+        let width=|id:&str| parsed.descendants().find(|n|
+            n.attribute(("urn:strict-width-fixture","keep"))==Some(id)).unwrap();
+        for id in ["table","default"] {
+            let node=width(id);
+            assert_eq!(node.attribute((STRICT,"w")),Some(expected_value));
+            assert_eq!(node.attribute((STRICT,"type")),Some("dxa"));
+            // Lexical alternative of the Strict XSD; no bare integer.
+            let pt=node.attribute((STRICT,"w")).unwrap().strip_suffix("pt").unwrap();
+            assert!(pt.split('.').all(|p|!p.is_empty()&&p.bytes().all(|b|b.is_ascii_digit())));
+        }
+        let percent=width("percent");
+        assert_eq!(percent.attribute((STRICT,"type")),Some("pct"));
+        assert_eq!(percent.attribute((STRICT,"w")),Some("30%"));
+        assert!(xml.contains("Strict percent")&&xml.contains("Strict default"));
+        assert_eq!(reopened.read_part(VENDOR).unwrap().as_ref(),b"keep extension data");
+    }
+    // Delete the three inserted columns; preserve exact original table
+    // grid and record the decimal conversion in the reopened document.
+    writer.delete_table_columns(DOCUMENT,0,1..4).unwrap();
+    let result=writer.to_bytes().unwrap();
+    let reopened=OoxmlWriter::from_bytes(&result).unwrap();
+    let document=reopened.read_part(DOCUMENT).unwrap();
+    let parsed=roxmltree::Document::parse(std::str::from_utf8(&document).unwrap()).unwrap();
+    assert_eq!(parsed.descendants().find(|n|n.has_tag_name((STRICT,"tblW"))).unwrap().attribute((STRICT,"w")),Some("15pt"));
+    assert_eq!(reopened.read_tables(DOCUMENT).unwrap()[0].grid_widths,[Some(100),Some(200)]);
+}
+#[test]
 fn column_edits_adjust_omitted_columns_and_fail_atomically_when_a_row_would_empty() {
     let bytes = story_package(
         r#"
