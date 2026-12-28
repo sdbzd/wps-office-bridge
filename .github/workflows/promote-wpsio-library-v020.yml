@@ -1,0 +1,146 @@
+name: Publish verified standalone WPSIO 0.2.0 library
+on:
+  push:
+    branches: ['release/wordcraft-wpsio-test-1']
+    paths: ['.github/workflows/promote-wpsio-library-v020.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: wpsio-library-v020
+  cancel-in-progress: false
+env:
+  SOURCE: '8c2d5dc746278644a8dac99f53be96a9cad42ae3'
+  SOURCE_TREE: 'dc701ee12634e2454c4b72349cf7204058302afd'
+  TAG: 'wpsio-v0.2.0'
+  ZIP: 'wpsio-v0.2.0-rust-library.zip'
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check exact accepted main CI
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Api($path) {
+            $out = gh api "repos/sdbzd/wps-office-bridge/$path"
+            if ($LASTEXITCODE -ne 0) { throw "API failed: $path" }
+            return ($out | ConvertFrom-Json)
+          }
+          if ((Api "git/ref/heads/main").object.sha -ne $env:SOURCE) { throw 'main advanced' }
+          if ((Api "git/commits/$env:SOURCE").tree.sha -ne $env:SOURCE_TREE) { throw 'Wrong source tree' }
+          foreach ($id in @(52232580260,52232580296)) {
+            $r = Api "actions/runs/$id"
+            if ($r.head_sha -ne $env:SOURCE -or $r.status -ne 'completed' -or $r.conclusion -ne 'success' -or $r.head_branch -ne 'main') { throw "CI gate $id failed" }
+          }
+          foreach ($id in @(161523543891,161523543940,161523544254)) {
+            $j = Api "actions/jobs/$id"
+            if ($j.status -ne 'completed' -or $j.conclusion -ne 'success') { throw "Job $id failed" }
+          }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Package only public independent library source and compile extracted ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:SOURCE -or (git rev-parse 'HEAD^{tree}') -ne $env:SOURCE_TREE) { throw 'Wrong checkout' }
+          if (!(Select-String -Path Cargo.toml -Pattern '^name = "wpsio"$' -Quiet) -or !(Select-String -Path Cargo.toml -Pattern '^version = "0.2.0"$' -Quiet)) { throw 'Wrong crate' }
+          $stage = Join-Path $env:RUNNER_TEMP 'wpsio-library-release'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          $zip = Join-Path $stage $env:ZIP
+          git archive --format=zip --output=$zip --prefix=wpsio-0.2.0/ HEAD Cargo.toml Cargo.lock LICENSE-MIT README.md INTEGRATION.md STYLE_MATRIX.md FORMAT_NOTES.md src
+          if ($LASTEXITCODE -ne 0) { throw 'Source packaging failed' }
+          $extract = Join-Path $env:RUNNER_TEMP 'wpsio-library-check'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract
+          Push-Location (Join-Path $extract 'wpsio-0.2.0')
+          try {
+            $lock = (Get-FileHash Cargo.lock -Algorithm SHA256).Hash
+            cargo build --locked --release --lib
+            if ($LASTEXITCODE -ne 0) { throw 'Extracted package build failed' }
+            if ((Get-FileHash Cargo.lock -Algorithm SHA256).Hash -ne $lock) { throw 'Lockfile changed' }
+            if (!(Test-Path 'target/release/libwpsio.rlib')) { throw 'No Rust library output' }
+          } finally { Pop-Location }
+          $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  $env:ZIP" | Set-Content -Encoding ascii (Join-Path $stage SHA256SUMS.txt)
+          Write-Host "EXTRACTED_LIBRARY_BUILD_OK source=$env:SOURCE sha256=$sha"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-wpsio-library-package
+          path: ${{ runner.temp }}/wpsio-library-release/*
+          if-no-files-found: error
+  publish:
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: sdbzd/wps-office-bridge
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-wpsio-library-package
+      - name: Verify and publish this newly named formal library release only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Api($path) {
+            $out = gh api "repos/sdbzd/wps-office-bridge/$path"
+            if ($LASTEXITCODE -ne 0) { throw "API failed: $path" }
+            return ($out | ConvertFrom-Json)
+          }
+          function Invoke-GhRelease([string[]]$arguments) {
+            & gh.exe @arguments
+            if ($LASTEXITCODE -ne 0) { throw 'Release operation failed. Inspect existing draft before retry.' }
+          }
+          if ($env:GITHUB_REF -ne 'refs/heads/release/wordcraft-wpsio-test-1' -or $env:GITHUB_EVENT_NAME -ne 'push') { throw 'Wrong trigger' }
+          if ((Api 'git/ref/heads/release/wordcraft-wpsio-test-1').object.sha -ne $env:GITHUB_SHA) { throw 'Publisher advanced' }
+          $c = Api "git/commits/$env:GITHUB_SHA"
+          if ($c.parents.Count -ne 1 -or $c.parents[0].sha -ne '692df75000044e4dd09ba2f42e56d8442849fcf3') { throw 'Unexpected publisher parent' }
+          if ((Api 'git/ref/heads/main').object.sha -ne $env:SOURCE) { throw 'main advanced' }
+          $d = Api "compare/692df75000044e4dd09ba2f42e56d8442849fcf3...$env:GITHUB_SHA"
+          if ($d.ahead_by -ne 1 -or $d.behind_by -ne 0 -or $d.files.Count -ne 1 -or $d.files[0].filename -ne '.github/workflows/promote-wpsio-library-v020.yml' -or $d.files[0].status -ne 'added') { throw 'Unexpected publisher source delta' }
+          $refs = @(Api "git/matching-refs/tags/$env:TAG")
+          if ($refs.Count -ne 0) { throw 'Tag already exists' }
+          $existing = @(Api 'releases?per_page=100')
+          if ($existing.Count -ge 100 -or @($existing | Where-Object tag_name -eq $env:TAG).Count -ne 0) { throw 'Release already exists or inventory incomplete' }
+          $latest = Api 'releases/latest'
+          if ($latest.tag_name -ne 'wordcraft-wpsio-v0.22.0') { throw 'Desktop latest changed' }
+          $sha = (Get-FileHash -LiteralPath $env:ZIP -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content SHA256SUMS.txt -Raw).Trim() -ne "$sha  $env:ZIP") { throw 'Package checksum mismatch' }
+          $size = (Get-Item -LiteralPath $env:ZIP).Length
+          $notes = @"
+          Formal standalone WPSIO Rust library 0.2.0 (MIT). This is a developer source package, not a desktop GUI, stand-alone converter EXE, or a crates.io publication.
+
+          Includes PR79-82: safer fixed-length native edits, CJK line breaking and keep-with-next preservation, omitted OOXML style type support, merged table-grid width and row handling, and ordinary text-column width defaults.
+          Exact main source: $env:SOURCE.
+          Windows CI: 216 passed, 0 failed, 59 ignored; Clippy passed. Verified public native WPS corpus: 42 passed. Complex DOC/DOCX corpus: 13 passed. Total 271 passed / 0 failed / 59 ignored. The extracted source package also compiled with cargo build --locked --release --lib on Windows x64.
+          CI: https://github.com/sdbzd/wps-office-bridge/actions/runs/52232580260
+          Corpus: https://github.com/sdbzd/wps-office-bridge/actions/runs/52232580296
+
+          Extract, then use the contained crate as a Cargo path dependency with Rust 1.95+. No test documents or third-party desktop integration files are included. See INTEGRATION.md and STYLE_MATRIX.md for support limits; preserve original documents.
+          Existing desktop formal version is still [WordCraft + WPSIO v0.22.0](https://github.com/sdbzd/wps-office-bridge/releases/tag/wordcraft-wpsio-v0.22.0). Its separately pinned engine does not include these new standalone changes.
+          "@
+          Invoke-GhRelease @('release','create',$env:TAG,$env:ZIP,'SHA256SUMS.txt','--target',$env:SOURCE,'--draft','--latest=false','--title','WPSIO Rust Library v0.2.0','--notes',$notes)
+          $draft = @(Api 'releases?per_page=100' | Where-Object tag_name -eq $env:TAG)
+          if ($draft.Count -ne 1 -or !$draft[0].draft -or $draft[0].prerelease -or $draft[0].target_commitish -ne $env:SOURCE) { throw 'Wrong draft' }
+          $asset = @($draft[0].assets | Where-Object name -eq $env:ZIP)
+          if ($asset.Count -ne 1 -or $asset[0].size -ne $size -or $asset[0].digest -ne "sha256:$sha" -or $asset[0].state -ne 'uploaded') { throw 'Draft asset mismatch' }
+          if ($draft[0].assets.Count -ne 2) { throw 'Wrong asset count' }
+          Invoke-GhRelease @('release','edit',$env:TAG,'--draft=false','--latest=false')
+          $r = Api "releases/tags/$env:TAG"
+          if ($r.draft -or $r.prerelease -or $r.id -ne $draft[0].id -or $r.assets.Count -ne 2 -or (Api 'releases/latest').id -ne $latest.id) { throw 'Published metadata mismatch' }
+          $ref = (Api "git/ref/tags/$env:TAG").object
+          if ($ref.type -ne 'commit' -or $ref.sha -ne $env:SOURCE) { throw 'Release tag mismatch' }
+          $url = (@($r.assets | Where-Object name -eq $env:ZIP))[0].browser_download_url
+          curl.exe -q --fail --silent --show-error --location --retry 3 --retry-all-errors --proto '=https' --proto-redir '=https' --output verified-download.zip $url
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash verified-download.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha) { throw 'Anonymous download mismatch' }
+          Write-Host "FORMAL_LIBRARY_RELEASE_VERIFIED $env:TAG sha256=$sha bytes=$size"
