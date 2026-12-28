@@ -1,0 +1,86 @@
+diff --git a/crates/doc/src/table.rs b/crates/doc/src/table.rs
+index 1feaafa..2e2b849 100644
+--- a/crates/doc/src/table.rs
++++ b/crates/doc/src/table.rs
+@@ -412,10 +412,15 @@ impl Table {
+ 
+     /// Merge cells `c0..=c1` of row `r` horizontally (content is concatenated).
+     pub fn merge_right(&mut self, r: usize, c0: usize, c1: usize) {
+-        let Some(row) = self.rows.get_mut(r) else { return };
++        // Preferred widths written back to DOCX must reflect the grid
++        // extent of the resulting cell, not just its old anchor cell.
++        // Account for skipped grid columns before obtaining the row.
++        let Some(row) = self.rows.get(r) else { return };
+         if c1 <= c0 || c1 >= row.cells.len() {
+             return;
+         }
++        let start = self.grid_col(r, c0);
++        let Some(row) = self.rows.get_mut(r) else { return };
+         let removed: Vec<Cell> = row.cells.drain(c0 + 1..=c1).collect();
+         if let Some(first) = row.cells.get_mut(c0) {
+             for c in removed {
+@@ -423,6 +428,18 @@ impl Table {
+                 let nonempty: Vec<_> = c.blocks.into_iter().filter(|b| b.as_para().is_none_or(|p| !p.is_empty())).collect();
+                 first.blocks.extend(nonempty);
+             }
++            // Never invent a preferred width from a truncated, unknown
++            // or invalid grid. In that case the anchor's original width
++            // (absolute/percentage/absent) is preserved verbatim in the model.
++            if let Some(columns) = start.checked_add(first.span()).and_then(|end| self.grid.get(start..end))
++                && columns.iter().all(|v| v.is_finite() && *v > 0.0)
++            {
++                let total: f32 = columns.iter().sum();
++                if total.is_finite() && total > 0.0 {
++                    first.props.width = Some(total);
++                    first.props.width_pct = None;
++                }
++            }
+             if first.blocks.len() > 1 && first.blocks.first().and_then(|b| b.as_para()).is_some_and(Paragraph::is_empty) {
+                 first.blocks.remove(0);
+             }
+@@ -930,6 +947,45 @@ mod tests {
+         assert_eq!(t.rows[0].cells[0].props.span, MAX_COLS as u32 - 1);
+     }
+ 
++    #[test]
++    fn merged_cell_preferred_width_uses_complete_grid_and_keeps_unknown_anchor_hint() {
++        let mut t = Table::new(2, 4, 300.0);
++        t.grid = vec![20.0, 40.0, 60.0, 80.0];
++        // A skipped first column means the first real cell starts at grid 1.
++        t.rows[0].props.grid_before = 1;
++        t.rows[0].cells.pop();
++        t.rows[0].cells[0].props.width = Some(40.0);
++        t.rows[0].cells[0].props.width_pct = Some(17.0);
++        t.rows[0].cells[1].props.width = Some(60.0);
++        t.rows[0].cells[2].props.width = Some(80.0);
++        t.merge_right(0, 0, 1);
++        assert_eq!(t.rows[0].cells[0].span(),2);
++        assert_eq!(t.rows[0].cells[0].props.width,Some(100.0));
++        assert_eq!(t.rows[0].cells[0].props.width_pct,None);
++        assert_eq!(t.rows[0].cells[1].props.width,Some(80.0),"unrelated cell stays untouched");
++
++        for grid in [vec![20.0], vec![20.0,0.0], vec![20.0,f32::NAN]] {
++            let mut t=Table::new(1,2,100.0);
++            t.grid=grid;
++            t.rows[0].cells[0].props.width=Some(35.0);
++            t.rows[0].cells[0].props.width_pct=Some(12.0);
++            t.merge(0,0,0,1);
++            assert_eq!(t.rows[0].cells[0].span(),2);
++            assert_eq!(t.rows[0].cells[0].props.width,Some(35.0));
++            assert_eq!(t.rows[0].cells[0].props.width_pct,Some(12.0));
++        }
++
++        let mut vertical=Table::new(2,3,120.0);
++        vertical.grid=vec![30.0,40.0,50.0];
++        vertical.merge(0,1,0,1);
++        for row in &vertical.rows {
++            assert_eq!(row.cells[0].props.width,Some(70.0));
++            assert_eq!(row.cells[0].span(),2);
++        }
++        assert_eq!(vertical.rows[0].cells[0].props.vmerge,VMerge::Restart);
++        assert_eq!(vertical.rows[1].cells[0].props.vmerge,VMerge::Continue);
++    }
++
+     #[test]
+     fn merge_and_split() {
+         let mut t = Table::new(2, 3, 300.0);

@@ -1,0 +1,74 @@
+diff --git a/crates/docx/src/lib.rs b/crates/docx/src/lib.rs
+index 0c59d0c..98fd225 100644
+--- a/crates/docx/src/lib.rs
++++ b/crates/docx/src/lib.rs
+@@ -172,3 +172,69 @@ pub struct Sources {
+     pub sources: Vec<wordcraft_doc::Source>,
+     pub style: Option<String>,
+ }
++
++
++#[cfg(test)]
++#[allow(clippy::unwrap_used, clippy::expect_used)]
++mod ordinary_table_width_tests {
++    use super::{read, write};
++
++    fn with_document_xml(xml: &str) -> Vec<u8> {
++        let base = write(&wordcraft_doc::Document::new()).unwrap();
++        let mut src = craft_zip::Archive::open(&base, craft_zip::Limits { max_entries: 10_000, max_total_bytes: 64 << 20 }).unwrap();
++        let names: Vec<String> = src.names().map(|n| n.into_owned()).collect();
++        let mut out = craft_zip::Writer::new();
++        for name in names {
++            let bytes = if name == "word/document.xml" {
++                xml.as_bytes().to_vec()
++            } else {
++                src.read(&name, 16 << 20).unwrap().unwrap()
++            };
++            out.add(&name, &bytes, craft_zip::Compression::Deflated).unwrap();
++        }
++        out.finish().unwrap()
++    }
++
++    fn assert_widths(doc: &wordcraft_doc::Document) {
++        let tables: Vec<_> = doc.body.iter().filter_map(|b| b.as_table()).collect();
++        assert_eq!(tables.len(), 3);
++        let t=tables[0];
++        assert_eq!((t.props.width,t.props.width_pct),(None,Some(30.0)));
++        assert_eq!(t.rows[0].props.w_before,Some(144.0));
++        assert_eq!(t.rows[0].props.w_after,None);
++        assert_eq!((t.rows[0].cells[0].props.width,t.rows[0].cells[0].props.width_pct),(Some(144.0),None));
++        assert_eq!((t.rows[0].cells[1].props.width,t.rows[0].cells[1].props.width_pct),(None,Some(30.0)));
++        let t=tables[1];
++        assert_eq!((t.props.width,t.props.width_pct),(Some(144.0),None));
++        assert_eq!((t.rows[0].cells[0].props.width,t.rows[0].cells[0].props.width_pct),(None,Some(30.0)));
++        assert_eq!((t.rows[0].cells[1].props.width,t.rows[0].cells[1].props.width_pct),(None,Some(50.0)));
++        let t=tables[2];
++        assert_eq!((t.props.width,t.props.width_pct),(None,Some(50.0)));
++        assert_eq!((t.rows[0].cells[0].props.width,t.rows[0].cells[0].props.width_pct),(Some(125.0),None));
++        assert_eq!((t.rows[0].cells[1].props.width,t.rows[0].cells[1].props.width_pct),(None,None));
++    }
++
++    #[test]
++    fn actual_docx_preferred_width_units_survive_wordcraft_import_save_and_reopen() {
++        let bytes=with_document_xml(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
++          <w:tbl><w:tblPr><w:tblW w:w="30%"/></w:tblPr>
++            <w:tblGrid><w:gridCol w:w="2880"/><w:gridCol w:w="2880"/><w:gridCol w:w="1200"/><w:gridCol w:w="1200"/></w:tblGrid>
++            <w:tr><w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/><w:wBefore w:type="pct" w:w="2in"/><w:wAfter w:type="dxa" w:w="30%"/></w:trPr>
++              <w:tc><w:tcPr><w:tcW w:type="pct" w:w="2in"/></w:tcPr><w:p><w:r><w:t>physical</w:t></w:r></w:p></w:tc>
++              <w:tc><w:tcPr><w:tcW w:type="dxa" w:w="30%"/></w:tcPr><w:p><w:r><w:t>percentage</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
++          <w:p/>
++          <w:tbl><w:tblPr><w:tblW w:type="pct" w:w="2in"/></w:tblPr><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1880"/></w:tblGrid>
++            <w:tr><w:tc><w:tcPr><w:tcW w:w="30%"/></w:tcPr><w:p/></w:tc>
++              <w:tc><w:tcPr><w:tcW w:type="pct" w:w="2500"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>
++          <w:p/>
++          <w:tbl><w:tblPr><w:tblW w:type="pct" w:w="2500"/></w:tblPr><w:tblGrid><w:gridCol w:w="2500"/><w:gridCol w:w="1000"/></w:tblGrid>
++            <w:tr><w:tc><w:tcPr><w:tcW w:w="2500"/></w:tcPr><w:p/></w:tc>
++              <w:tc><w:tcPr><w:tcW w:type="auto" w:w="0"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl><w:p/>
++        </w:body></w:document>"#);
++        let opened=read(&bytes).unwrap();
++        assert_widths(&opened);
++        let saved=write(&opened).unwrap();
++        let reopened=read(&saved).unwrap();
++        assert_widths(&reopened);
++    }
++}

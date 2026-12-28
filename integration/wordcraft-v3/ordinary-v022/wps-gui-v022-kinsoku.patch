@@ -1,0 +1,98 @@
+diff --git a/crates/layout/src/kinsoku.rs b/crates/layout/src/kinsoku.rs
+index 58c7647..872d11f 100644
+--- a/crates/layout/src/kinsoku.rs
++++ b/crates/layout/src/kinsoku.rs
+@@ -52,10 +52,30 @@ pub fn is_east_asian(c: char) -> bool {
+ /// Adjust the break opportunities `opps` (byte offsets into `text`: a line may start there) for
+ /// the paragraph's kinsoku and word-wrap settings. The result is sorted and has no duplicates.
+ pub fn apply(text: &str, opps: &mut Vec<usize>, kinsoku: bool, word_wrap: bool) {
+-    let next_char = |i: usize| text.get(i..).and_then(|t| t.chars().next());
+     let prev_char = |i: usize| text.get(..i).and_then(|t| t.chars().next_back());
+     if kinsoku {
+-        opps.retain(|&i| !next_char(i).is_some_and(|c| NO_START.contains(c)) && !prev_char(i).is_some_and(|c| NO_END.contains(c)));
++        // A combining mark or variation selector at the end of a
++        // grapheme must not hide the currency sign/opening punctuation
++        // it belongs to. Walk the sorted opportunities and grapheme
++        // boundaries together: no rescanning a long paragraph per break.
++        opps.sort_unstable();
++        let mut graphemes = text.grapheme_indices(true).peekable();
++        let mut previous: Option<&str> = None;
++        opps.retain(|&i| {
++            while graphemes.peek().is_some_and(|(at, _)| *at < i) {
++                previous = graphemes.next().map(|(_, g)| g);
++            }
++            let Some(&(at, next)) = graphemes.peek() else { return i == text.len() };
++            if at != i {
++                return false;
++            }
++            // A hard break is not an ordinary punctuation opportunity.
++            if previous.is_some_and(|g| g.ends_with(['\r', '\n', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'])) {
++                return true;
++            }
++            !next.chars().next().is_some_and(|c| NO_START.contains(c))
++                && !previous.and_then(|g| g.chars().next()).is_some_and(|c| NO_END.contains(c))
++        });
+     } else {
+         // Between any two East Asian characters.
+         for (i, c) in text.char_indices().skip(1) {
+diff --git a/crates/layout/src/para/paragraph.rs b/crates/layout/src/para/paragraph.rs
+index 07c26da..b72d401 100644
+--- a/crates/layout/src/para/paragraph.rs
++++ b/crates/layout/src/para/paragraph.rs
+@@ -1078,3 +1078,28 @@ mod padding_tests {
+         assert_eq!((rp.space_before, rp.space_after), (ltr.space_before, ltr.space_after));
+     }
+ }
++
++
++#[cfg(test)]
++mod kinsoku_grapheme_tests {
++    use super::break_positions;
++
++    #[test]
++    fn paragraph_break_opportunities_keep_currency_sign_with_its_grapheme_marks() {
++        let doc = wordcraft_doc::Document::new();
++        let mut rp = doc.styles.resolve_para(&wordcraft_doc::props::ParaProps::default());
++        for mark in ['\u{fe0f}', '\u{301}'] {
++            let prefix = format!("漢＄{mark}");
++            let text = format!("{prefix}—漢");
++            let boundary = prefix.len();
++            // Raw UAX permits this boundary (PR followed by B2). It must
++            // then be removed by the production Word kinsoku rule.
++            rp.kinsoku = false;
++            assert!(break_positions(&text, &rp, &|_| false).contains(&boundary), "expected raw opportunity after {prefix:?}");
++            rp.kinsoku = true;
++            assert!(!break_positions(&text, &rp, &|_| false).contains(&boundary), "kinsoku must see the marked currency sign");
++            let hard = "漢\n）字";
++            assert!(break_positions(hard, &rp, &|_| false).contains(&"漢\n".len()));
++        }
++    }
++}
+diff --git a/crates/layout/src/tests/combining_marks.rs b/crates/layout/src/tests/combining_marks.rs
+index 3f9645b..4f7f7f3 100644
+--- a/crates/layout/src/tests/combining_marks.rs
++++ b/crates/layout/src/tests/combining_marks.rs
+@@ -180,3 +180,23 @@ fn a_long_run_of_marks_after_one_letter_lays_out_in_linear_time() {
+     let text = |n: usize| std::iter::once(letter).chain(std::iter::repeat_n(mark, n)).collect::<String>();
+     assert_linear_steps("marks after one letter", 200, |n| doc(&text(n), true), |d| drop(std::hint::black_box(lay(d))));
+ }
++
++
++/// Actual paragraph layout supplies the cluster break_after flag consumed by
++/// the line breaker. A marked currency sign must not end an ordinary line.
++#[test]
++fn marked_east_asian_currency_is_not_a_breakable_line_end() {
++    let prefix = "漢＄\u{fe0f}";
++    let text = format!("{prefix}—漢");
++    let boundary = prefix.len();
++    let mut d = Document::new();
++    let chr = CharProps { font: Some(SERIF.into()), size: Some(12.0), ..Default::default() };
++    for enabled in [false, true] {
++        let mut p = Paragraph::with_text(&text, chr.clone());
++        p.props.kinsoku = Some(enabled);
++        d.body = vec![para_block(p)];
++        let (para, _) = laid_doc(&d);
++        let cluster = para.clusters.iter().find(|c| c.end == boundary).expect("cluster ends after the marked currency sign");
++        assert_eq!(cluster.break_after, !enabled, "actual line-break opportunity after the marked sign");
++    }
++}
