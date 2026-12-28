@@ -1,0 +1,250 @@
+diff --git a/crates/ui-egui/build.rs b/crates/ui-egui/build.rs
+index 01c61c2..3ed74e1 100644
+--- a/crates/ui-egui/build.rs
++++ b/crates/ui-egui/build.rs
+@@ -36,19 +36,33 @@
+         println!("cargo::error=writing {}: {e}", out.display());
+     }
+     embed_fonts(catalogs);
++
++    // The packaged native build explicitly requires both pinned offline resources.
++    // Emit a build stamp even for ordinary builds, so an inherited variable cannot
++    // accidentally make the release-only acceptance test appear required.
++    println!("cargo::rerun-if-env-changed=CRAFT_I18N_REQUIRED");
++    println!("cargo::rerun-if-env-changed=CRAFT_FONTS_REQUIRED");
++    let required = !craft_fonts_build::target_is_wasm()
++        && std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|v| v == "1")
++        && std::env::var("CRAFT_FONTS_REQUIRED").is_ok_and(|v| v == "1");
++    println!("cargo::rustc-env=WORDCRAFT_NATIVE_ZH_REQUIRED={}", if required { "1" } else { "0" });
+ }
+ 
+-/// Write `craft_fonts.rs`: the craft-fonts faces (from `CRAFT_FONTS_DIR`) with the CJK interface faces
+-/// cut to the characters of the embedded catalogs. A web build has a size budget, so it embeds only
+-/// the Japanese interface face.
++/// Write `craft_fonts.rs`: native WPSIO uses the pinned default faces whole, including
++/// Simplified Chinese; the web build retains its size-budgeted Japanese interface subset.
+ fn embed_fonts(catalogs: Vec<std::path::PathBuf>) {
+     println!("cargo::rerun-if-changed=build.rs");
+     let wasm = craft_fonts_build::target_is_wasm();
+-    // The web build embeds only the cut Japanese interface face, which needs a craft-fonts checkout whose
+-    // manifest marks interface faces (`role` `ui`); with an older one it embeds none and falls back to the
+-    // Latin faces, so `CRAFT_FONTS_REQUIRED` binds the native build only.
+-    let embed = craft_fonts_build::Embed::new().subset_to(catalogs).filter(move |face| !wasm || face.has_script("Jpan"));
+-    let embed = if wasm { embed.required(false) } else { embed };
++    let embed = if wasm {
++        // The web build embeds only the cut Japanese interface face, which needs a craft-fonts
++        // manifest marking interface faces (`role` `ui`). Missing web faces stay optional.
++        craft_fonts_build::Embed::new().subset_to(catalogs).filter(|face| face.has_script("Jpan")).required(false)
++    } else {
++        // The official pinned native manifest predates `role=ui`. Subsetting would silently
++        // drop its CJK faces, including Noto Sans CJK SC. Keep the original licensed bytes
++        // and still check the catalogs for coverage, without changing other languages.
++        craft_fonts_build::Embed::new().check_text(catalogs)
++    };
+     let embedded = embed.write("craft_fonts.rs");
+     if let Err(e) = embedded {
+         println!("cargo::error={e}");
+@@ -85,6 +99,17 @@
+     o.push_str("pub static CRAFT_I18N: &craft::i18n::Embedded = &[\n");
+     let mut catalogs = Vec::new();
+     for (code, shared, app) in entries {
++        let app = if code == "zh-hans" {
++            match wpsio_paragraph_tools_catalog(&app, shared.as_deref()) {
++                Ok(path) => path,
++                Err(error) => {
++                    println!("cargo::error=WPSIO Simplified Chinese paragraph tools: {error}");
++                    app
++                }
++            }
++        } else {
++            app
++        };
+         catalogs.extend(shared.iter().cloned());
+         catalogs.push(app.clone());
+         // `{:?}` escapes the path (Windows backslashes) as a Rust string literal.
+@@ -95,6 +120,69 @@
+     (o, catalogs)
+ }
+ 
++/// Narrow WPSIO supplement for WordCraft 0.22's new paragraph-tools group.
++/// The pinned upstream zh-Hans common and app catalogs lack these exact keys.
++// Keep the original files/other locales untouched; include the merged file in OUT_DIR
++// in both the embedded UI catalogs and the font-coverage scan.
++const WPSIO_PARAGRAPH_TOOLS_ZH: &str = r#"	Paragraph Tools	段落工具
++	Paragraph\nTools	段落\n工具
++	Split Lines into Paragraphs	将换行拆分为段落
++	Add Blank Paragraphs Between	在段落之间插入空段落
++	Separate Paragraphs	分隔段落
++	Delete Blank Paragraphs	删除空段落
++	Remove Leading Spaces	删除段首空格
++	Remove Extra Spaces	删除多余空格
++	Indent Leading Spaces	将段首空格转换为缩进
++	Indents to Leading Spaces	将缩进转换为段首空格
++	Join Lines	合并行
++	Delete Blank Paragraphs in the Whole Document	删除全文空段落
++	Remove Leading Spaces in the Whole Document	删除全文段首空格
++	Remove Extra Spaces in the Whole Document	删除全文多余空格
++	Convert Line Breaks to Paragraphs	将换行符转换为段落
++	Insert Blank Paragraphs Between	在段落之间插入空段落
++	Convert Spaces to Indentation	将空格转换为缩进
++	Convert Indents to Spaces	将缩进转换为空格
++	Remove Line Breaks	删除换行符
++"#;
++
++fn wpsio_paragraph_tools_catalog(
++    app: &std::path::Path,
++    shared: Option<&std::path::Path>,
++) -> Result<std::path::PathBuf, String> {
++    let mut merged = std::fs::read_to_string(app).map_err(|e| format!("{}: {e}", app.display()))?;
++    let shared = shared
++        .map(std::fs::read_to_string)
++        .transpose()
++        .map_err(|e| e.to_string())?
++        .unwrap_or_default();
++    // Preserve a plain translation if a future pinned catalog supplies one.
++    let has_source = |catalog: &str, source: &str| {
++        catalog.lines().any(|line| {
++            line.strip_prefix('\t')
++                .and_then(|row| row.split_once('\t'))
++                .is_some_and(|(key, _)| key == source)
++        })
++    };
++    for row in WPSIO_PARAGRAPH_TOOLS_ZH.lines() {
++        let source = row.strip_prefix('\t').and_then(|row| row.split_once('\t'))
++            .map(|(key, _)| key).ok_or_else(|| "malformed paragraph-tools translation row".to_string())?;
++        if !has_source(&merged, source) && !has_source(&shared, source) {
++            if !merged.ends_with('\n') {
++                merged.push('\n');
++            }
++            merged.push_str(row);
++            merged.push('\n');
++        }
++    }
++    let out = std::env::var_os("OUT_DIR").ok_or_else(|| "OUT_DIR is unset".to_string())?;
++    let out = std::path::PathBuf::from(out).join("wpsio-zh-hans-wordcraft.tsv");
++    // Do not invalidate a cached build merely because the generated bytes were already present.
++    if std::fs::read_to_string(&out).ok().as_deref() != Some(merged.as_str()) {
++        std::fs::write(&out, merged).map_err(|e| format!("{}: {e}", out.display()))?;
++    }
++    Ok(out)
++}
++
+ /// A locale's code, its `common.tsv` if any, and its app catalog.
+ type Locale = (String, Option<std::path::PathBuf>, std::path::PathBuf);
+ 
+diff --git a/crates/ui-egui/src/i18n/tests.rs b/crates/ui-egui/src/i18n/tests.rs
+index c9c6104..fb3cc49 100644
+--- a/crates/ui-egui/src/i18n/tests.rs
++++ b/crates/ui-egui/src/i18n/tests.rs
+@@ -76,6 +76,111 @@
+     assert_eq!(normalize_pref("xx"), None);
+ }
+ 
++/// The WPSIO Windows release must carry its Simplified Chinese resources and glyphs in the executable.
++#[cfg(not(target_arch = "wasm32"))]
++#[test]
++fn native_simplified_chinese_is_embedded_and_persistent() {
++    // The build stamp distinguishes a release from an ordinary no-assets build.
++    // CI also asserts its expectation at runtime; if either required build flag was
++    // omitted, the test fails instead of quietly skipping. No catalog/font-based skip.
++    let required = env!("WORDCRAFT_NATIVE_ZH_REQUIRED") == "1";
++    let expected = std::env::var("WPSIO_EXPECT_NATIVE_ZH_REQUIRED").is_ok_and(|v| v == "1");
++    assert!(!expected || required, "CI requires both CRAFT_I18N_REQUIRED=1 and CRAFT_FONTS_REQUIRED=1 at build time");
++    if !required {
++        eprintln!("skipped: ordinary native build does not require both embedded resources");
++        return;
++    }
++    let zh = Lang::from_code("zh-hans").expect("release must embed Simplified Chinese");
++    assert_eq!(zh.name(), "简体中文");
++    for tag in ["zh", "zh-CN", "zh-SG", "zh-Hans-CN", "zh_CN.UTF-8"] {
++        assert_eq!(lang_from_tag(tag), Some(zh), "{tag}");
++    }
++    assert_eq!(first_supported([UNSUPPORTED, "zh-CN", "en-US"]), Some(zh));
++    assert_ne!(lang_from_tag("zh-TW"), Some(zh));
++    let (_, shared, app) = CRAFT_I18N.iter().find(|(code, ..)| *code == "zh-hans")
++        .expect("release must embed both Simplified Chinese catalogs");
++    assert!(shared.lines().any(|row| row == "\tFile\t文件"));
++    assert!(app.lines().any(|row| row == "\tPage Setup\t页面设置"));
++    for (source, expected) in [
++        ("File", "文件"), ("Save As", "另存为"), ("Open", "打开"),
++        ("Page Setup", "页面设置"), ("Table of Contents", "目录"),
++        ("Paragraph Tools", "段落工具"),
++        ("Paragraph\nTools", "段落\n工具"),
++        ("Split Lines into Paragraphs", "将换行拆分为段落"),
++        ("Add Blank Paragraphs Between", "在段落之间插入空段落"),
++        ("Separate Paragraphs", "分隔段落"),
++        ("Delete Blank Paragraphs", "删除空段落"),
++        ("Remove Leading Spaces", "删除段首空格"),
++        ("Remove Extra Spaces", "删除多余空格"),
++        ("Indent Leading Spaces", "将段首空格转换为缩进"),
++        ("Indents to Leading Spaces", "将缩进转换为段首空格"),
++        ("Join Lines", "合并行"),
++        ("Delete Blank Paragraphs in the Whole Document", "删除全文空段落"),
++        ("Remove Leading Spaces in the Whole Document", "删除全文段首空格"),
++        ("Remove Extra Spaces in the Whole Document", "删除全文多余空格"),
++        ("Convert Line Breaks to Paragraphs", "将换行符转换为段落"),
++        ("Insert Blank Paragraphs Between", "在段落之间插入空段落"),
++        ("Convert Spaces to Indentation", "将空格转换为缩进"),
++        ("Convert Indents to Spaces", "将缩进转换为空格"),
++        ("Remove Line Breaks", "删除换行符"),
++    ] {
++        assert_eq!(tr(zh, source), expected, "actual embedded translation: {source}");
++        assert!(has(zh, source), "missing actual catalog entry: {source}");
++        assert_eq!(tr(Lang::EN, source), source, "English source unchanged: {source}");
++    }
++
++    // The same group's command palette labels use the catalog's command-id lookups.
++    for (id, source, expected) in [
++        ("para.convertBreaks", "Convert Line Breaks to Paragraphs", "将换行符转换为段落"),
++        ("para.blankBetween", "Insert Blank Paragraphs Between", "在段落之间插入空段落"),
++        ("para.separateParagraphs", "Separate Paragraphs", "分隔段落"),
++        ("para.removeBlank", "Delete Blank Paragraphs", "删除空段落"),
++        ("para.trimLeadingSpaces", "Remove Leading Spaces", "删除段首空格"),
++        ("para.removeExtraSpaces", "Remove Extra Spaces", "删除多余空格"),
++        ("para.spacesToIndent", "Convert Spaces to Indentation", "将空格转换为缩进"),
++        ("para.indentToSpaces", "Convert Indents to Spaces", "将缩进转换为空格"),
++        ("para.removeLineBreaks", "Remove Line Breaks", "删除换行符"),
++    ] {
++        assert_eq!(catalogs().tid(zh.craft_lang(), id, source), expected, "command: {id}");
++        assert_eq!(catalogs().tid(Lang::EN.craft_lang(), id, source), source, "English command: {id}");
++    }
++
++    // Verify the pinned native face exists and can draw the labels even without an installed font.
++    let face = crate::app::fonts::CRAFT_FONTS.iter()
++        .find(|face| face.family == "Noto Sans CJK SC" && face.has_script("Hans"))
++        .expect("release must embed the official Simplified Chinese font");
++    assert!(!face.bytes.is_empty());
++    let stack = crate::app::fonts::ui_fonts_with_optional_faces(zh, std::slice::from_ref(face)).stack();
++    assert_covers(&stack, [
++        Sample::new("zh-hans", "native menus", "简体中文文件另存为打开页面设置目录"),
++        Sample::new("zh-hans", "paragraph tools", "段落工具将换行拆分为在之间插入空隔删除首格多余转缩进合并全文符"),
++    ]);
++
++    // Selecting an interface language must persist, and it must not translate document content.
++    let ctx = egui::Context::default();
++    embedded_host(&ctx);
++    let mut app = new_app(wordcraft_doc::Document::from_text("中文，mixed text。"));
++    let before = serde_json::to_value(&app.session.doc).unwrap();
++    let editing = app.session.editing_lang.clone();
++    let result = app.run("ui.language", serde_json::json!({"value": "zh-hans"})).unwrap();
++    assert_eq!(result["effective"], "zh-hans");
++    frame(&ctx, &mut app);
++    assert_eq!(current(), zh);
++    assert_eq!(location("Home › Paragraph › Paragraph Tools").split(" › ").last(), Some("段落工具"));
++    let saved = serde_json::to_string(&app.ui).unwrap();
++    let restored: crate::prefs::Prefs = serde_json::from_str(&saved).unwrap();
++    assert_eq!(Lang::from_pref(&restored.language), zh);
++    app.run("ui.language", serde_json::json!({"value": "en"})).unwrap();
++    assert_eq!(app.ui.language, "en");
++    app.run("ui.language", serde_json::json!({"value": "auto"})).unwrap();
++    assert_eq!(app.ui.language, AUTO);
++    assert_eq!(serde_json::to_value(&app.session.doc).unwrap(), before);
++    assert_eq!(app.session.editing_lang, editing);
++    apply_language(Lang::EN);
++    eprintln!("WPSIO_NATIVE_ZH_REQUIRED: embedded catalogs and Hans face verified");
++    eprintln!("WPSIO_PARAGRAPH_TOOLS_ZH: actual group, menu, command and font coverage verified");
++}
++
+ /// The parallel test threads must not change each other's language: the language view is per thread.
+ #[test]
+ fn current_language_is_per_thread() {

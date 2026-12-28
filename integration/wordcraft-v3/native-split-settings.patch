@@ -30,7 +30,7 @@ diff --git a/crates/docbin/src/model_bridge.rs b/crates/docbin/src/model_bridge.
 diff --git a/crates/docx/src/model_bridge.rs b/crates/docx/src/model_bridge.rs
 --- a/crates/docx/src/model_bridge.rs
 +++ b/crates/docx/src/model_bridge.rs
-@@ -511,2 +511,100 @@
+@@ -511,2 +511,105 @@
      #[test]
 +    fn preserves_explicit_and_absent_split_page_break() {
 +        for state in [None, Some(false), Some(true)] {
@@ -91,12 +91,12 @@ diff --git a/crates/docx/src/model_bridge.rs b/crates/docx/src/model_bridge.rs
 +        }
 +
 +        let cases = [
-+            (r#"<w:characterSpacingControl w:val="compressPunctuation"/>"#, Some(CompressPunctuation), "compressPunctuation"),
-+            (r#"<w:characterSpacingControl w:val="compressPunctuationAndJapaneseKana"/>"#, Some(CompressPunctuationAndJapaneseKana), "compressPunctuationAndJapaneseKana"),
-+            (r#"<w:characterSpacingControl w:val="doNotCompress"/>"#, Some(DoNotCompress), "doNotCompress"),
-+            ("", None, "doNotCompress"),
-+            (r#"<w:characterSpacingControl w:val="futureMode"/><w:characterSpacingControl/>"#, None, "doNotCompress"),
-+            (r#"<w:characterSpacingControl w:val="doNotCompress"/><w:characterSpacingControl w:val="compressPunctuation"/><w:characterSpacingControl w:val="futureMode"/><w:characterSpacingControl/>"#, Some(CompressPunctuation), "compressPunctuation"),
++            (r#"<w:characterSpacingControl w:val="compressPunctuation"/>"#, Some(CompressPunctuation), Some("compressPunctuation")),
++            (r#"<w:characterSpacingControl w:val="compressPunctuationAndJapaneseKana"/>"#, Some(CompressPunctuationAndJapaneseKana), Some("compressPunctuationAndJapaneseKana")),
++            (r#"<w:characterSpacingControl w:val="doNotCompress"/>"#, Some(DoNotCompress), Some("doNotCompress")),
++            ("", None, None),
++            (r#"<w:characterSpacingControl w:val="futureMode"/><w:characterSpacingControl/>"#, None, None),
++            (r#"<w:characterSpacingControl w:val="doNotCompress"/><w:characterSpacingControl w:val="compressPunctuation"/><w:characterSpacingControl w:val="futureMode"/><w:characterSpacingControl/>"#, Some(CompressPunctuation), Some("compressPunctuation")),
 +        ];
 +        for (mark, initial, literal) in cases {
 +            for (split, split_xml) in [(None, ""), (Some(false), r#"<w:splitPgBreakAndParaMark w:val="0"/>"#), (Some(true), "<w:splitPgBreakAndParaMark/>")] {
@@ -104,18 +104,23 @@ diff --git a/crates/docx/src/model_bridge.rs b/crates/docx/src/model_bridge.rs
 +                assert_eq!(doc.settings.character_spacing_control, initial, "{mark}");
 +                assert_eq!(doc.settings.split_pg_break_and_para_mark, split);
 +                assert_body(&doc);
-+                for _ in 0..2 {
++                for pass in 0..2 {
 +                    let saved = crate::write(&doc).expect("save DOCX");
 +                    let mut zip = Archive::open(&saved, Limits { max_entries: 256, max_total_bytes: 2 << 20 }).expect("open saved OPC");
 +                    let xml = zip.read("word/settings.xml", 64 << 10).expect("read settings").expect("settings part");
 +                    let settings = std::str::from_utf8(&xml).expect("settings UTF-8");
-+                    assert_eq!(settings.matches("<w:characterSpacingControl ").count(), 1, "{settings}");
-+                    assert!(settings.contains(&format!(r#"<w:characterSpacingControl w:val="{literal}"/>"#)), "{settings}");
++                    assert_eq!(settings.matches("<w:characterSpacingControl").count(), if literal.is_some() { 1 } else { 0 },
++                        "{mark} split {split:?}, save {pass}: {settings}");
++                    if let Some(literal) = literal {
++                        assert!(settings.contains(&format!(r#"<w:characterSpacingControl w:val="{literal}"/>"#)), "{mark} split {split:?}, save {pass}: {settings}");
++                    } else {
++                        assert!(!settings.contains("characterSpacingControl"), "{mark} split {split:?}, save {pass}: {settings}");
++                    }
 +                    assert!(settings.contains(r#"<w:proofState w:spelling="clean"/>"#), "{settings}");
 +                    doc = crate::read(&saved).expect("fresh reopen");
-+                    // Missing/unknown first reads stay None, but the existing writer emits its
-+                    // doNotCompress default explicitly, so it is recognised on the next read.
-+                    assert_eq!(doc.settings.character_spacing_control, initial.or(Some(DoNotCompress)), "{mark}");
++                    // Omission has the no-compression effect without authoring a default;
++                    // explicit recognized modes and absence must survive every reopen.
++                    assert_eq!(doc.settings.character_spacing_control, initial, "{mark} split {split:?}, reopen {pass}");
 +                    assert_eq!(doc.settings.split_pg_break_and_para_mark, split);
 +                    assert_body(&doc);
 +                }

@@ -90,7 +90,11 @@ patch(wc, "integration/wordcraft-v3/native-word-wrap-wordcraft-docbin-test.patch
 patch(wc, "integration/wordcraft-v3/native-kern-wordcraft-docbin-test.patch", "e8ca59f88c82124e6eea2a7a8beacc6f09d312d271629f004b2aa548bd30ae4f")
 patch(wc, "integration/wordcraft-v3/native-bilingual-language-wordcraft-docbin-test.patch", "e8e8cfecfc439eb9e65564ad04808f2356e0c4a60825dd14b91a2e3d1783e5c8")
 patch(wc, "integration/wordcraft-v3/native-font-alignment-wordcraft-docbin-test.patch", "fb693aebb7bc71b1de77cfb39a64c092d02756aa6c64bef45f1cfb67aaf7a4e6")
+patch(wc, "integration/wordcraft-v3/native-wps-save-as.patch", "7596dcf5abf5984c7a83469a0a7de9c52059c2f9d5cbc156891c9a7cb07f4639")
 require(git(wc, "rev-parse", ":crates/docbin/src/tests.rs") == "9d7729eb57a0e73fd7e38773f32d0e3b22b7c122", "unexpected combined WordCraft docbin regressions")
+require(git(wc, "rev-parse", ":crates/ui-egui/src/app/files.rs") == "f4292124d3f76d60752c36bde8b2a2b59bc1a51b", "unexpected WPSIO import-only Save As files.rs")
+require(git(wc, "rev-parse", ":crates/ui-egui/src/app/commands.rs") == "026554c32ec620d2567db564a3c7810f5350fa21", "unexpected WPSIO import-only Save As commands.rs")
+require(git(wc, "rev-parse", ":crates/ui-egui/src/file_dialogs/tests.rs") == "e99b0bc11c2c68da3fc634fc9bd31841374b4fd1", "unexpected WPSIO import-only Save As tests.rs")
 old = b"https://github.com/storytold/craft-libs"
 url = craft.as_uri().encode("ascii")
 for fname, expected in [("Cargo.toml", 41), ("Cargo.lock", 105)]:

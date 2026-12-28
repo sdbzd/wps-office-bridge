@@ -8,6 +8,14 @@ on:
       - 'integration/wordcraft-v3/fast-scroll-regression.patch'
       - 'integration/wordcraft-v3/cross-section-rulers-craft.patch'
       - 'integration/wordcraft-v3/cross-section-rulers-wordcraft.patch'
+      - 'integration/wordcraft-v3/native-wps-save-as.patch'
+      - 'integration/wordcraft-v3/prepare.py'
+      - 'integration/wordcraft-v3/prepare-v022.py'
+      - 'integration/wordcraft-v3/v022-pins.json'
+      - 'integration/wordcraft-v3/*v022*.patch'
+      - 'integration/wordcraft-v3/wordcraft-no-discord.patch'
+      - 'integration/wordcraft-v3/wordcraft-native-zh-cn.patch'
+      - 'integration/wordcraft-v3/THIRD-PARTY-NOTICES.txt'
       - '.github/workflows/wordcraft-fast-scroll-windows.yml'
   push:
     branches: [test/wordcraft-v3-integration-20261216, test/windows-integration-20261218]
@@ -16,12 +24,21 @@ on:
       - 'integration/wordcraft-v3/fast-scroll-regression.patch'
       - 'integration/wordcraft-v3/cross-section-rulers-craft.patch'
       - 'integration/wordcraft-v3/cross-section-rulers-wordcraft.patch'
+      - 'integration/wordcraft-v3/native-wps-save-as.patch'
+      - 'integration/wordcraft-v3/prepare.py'
+      - 'integration/wordcraft-v3/prepare-v022.py'
+      - 'integration/wordcraft-v3/v022-pins.json'
+      - 'integration/wordcraft-v3/*v022*.patch'
+      - 'integration/wordcraft-v3/wordcraft-no-discord.patch'
+      - 'integration/wordcraft-v3/wordcraft-native-zh-cn.patch'
+      - 'integration/wordcraft-v3/THIRD-PARTY-NOTICES.txt'
       - '.github/workflows/wordcraft-fast-scroll-windows.yml'
 permissions:
   contents: read
 jobs:
   windows-fast-scroll:
-    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && ((github.event.pull_request.head.ref == 'test/wordcraft-v3-integration-20261216' && github.event.pull_request.base.ref == 'release/windows-0.2.0-rc.1') || (github.event.pull_request.head.ref == 'test/windows-integration-20261218' && github.event.pull_request.base.ref == 'test/wordcraft-v3-integration-20261216')))
+    # The current integration branch is validated by push. Its parallel PR job is redundant.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'test/wordcraft-v3-integration-20261216' && github.event.pull_request.base.ref == 'release/windows-0.2.0-rc.1')
     runs-on: windows-latest
     timeout-minutes: 120
     env:
@@ -37,17 +54,18 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: bridge
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: storytold/wordcraft
-          ref: 2082c6265a5bad3c2cf3db4d6f3678a48c75c9a5
+          ref: ${{ github.ref == 'refs/heads/test/windows-integration-20261218' && 'e059dd7ec2d5477a367195d7789ad085a39a8368' || '2082c6265a5bad3c2cf3db4d6f3678a48c75c9a5' }}
           path: wordcraft
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: storytold/craft-libs
-          ref: 823197fcff9ec689f6e09abca9d6976f64f06f84
+          ref: ${{ github.ref == 'refs/heads/test/windows-integration-20261218' && 'c09cc994ba803972cbf7ae7f0c911035a6f43ce4' || '823197fcff9ec689f6e09abca9d6976f64f06f84' }}
           path: craft-libs
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -55,6 +73,13 @@ jobs:
           repository: storytold/craft-i18n
           ref: 02f5956811881daad9ea25c87501671b1e140a97
           path: craft-i18n
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: github.ref == 'refs/heads/test/windows-integration-20261218'
+        with:
+          repository: storytold/craft-fonts
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          path: craft-fonts
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -66,13 +91,43 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs
+          if [ "${GITHUB_REF:-}" = "refs/heads/test/windows-integration-20261218" ]; then
+            # Exact direct successor: supplement physically observed missing Simplified Chinese paragraph-tools group.
+            expected_parent="fe2109a173838ecf2deb54d9eff6bd6bd5fc55b7"
+            head="$(git -C bridge rev-parse HEAD)"
+            [ "$head" = "$GITHUB_SHA" ]
+            [ "$(git -C bridge rev-list --parents -n 1 HEAD)" = "$head $expected_parent" ]
+            [ "$(git -C bridge rev-parse "$expected_parent^{tree}")" = "a16c991630ff602a0bec241452e640c2a5b96732" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare-v022.py)" = "f31c183779afb9394261901a5392a6ce2cfb5f94" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "a971accba9affc38704827bb02b2a5c2752c7391" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-A.patch)" = "8cd94dae8c47d9b8934ea1ded8c5b42d8609d7ae" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/craft-v022-C.patch)" = "0ea68b0f3dae17a646d7a0cea528919926a1984c" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/native-split-settings.patch)" = "a6bc2fc6970b5718c1a30686d464980f9a2554e0" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/wordcraft-native-zh-cn.patch)" = "cdd56b6183a578427e48f081560639ae89bcb774" ]
+            expected_paths="$(printf '%s\n' '.github/workflows/wordcraft-fast-scroll-windows.yml' '.github/workflows/wordcraft-v3-windows.yml' 'integration/wordcraft-v3/v022-pins.json' 'integration/wordcraft-v3/wordcraft-native-zh-cn.patch')"
+            [ "$(git -C bridge diff --name-only --no-renames "$expected_parent" HEAD)" = "$expected_paths" ]
+            [ "$(git -C bridge rev-parse HEAD:README.md)" = "4171d2dba98ff35e439375b09ea298f9cc698193" ]
+            [ "$(git -C bridge rev-parse HEAD:STYLE_MATRIX.md)" = "2371cb348aa014059d4c425c50aba48f73ebdaa5" ]
+            [ "$(git -C bridge rev-parse HEAD:INTEGRATION.md)" = "e4c4c31566b6c03a7592d2c069c5c1166b472b29" ]
+            if git -C bridge cat-file -e HEAD:WPS_DESKTOP_ACCEPTANCE.md 2>/dev/null; then echo 'retired documentation survived' >&2; exit 1; fi
+            [ "$(git -C craft-fonts rev-parse HEAD)" = "b076417b5880bd4154bd22f00695b1d28c6bea83" ]
+            [ "$(git -C craft-i18n rev-parse HEAD)" = "02f5956811881daad9ea25c87501671b1e140a97" ]
+            echo "Validated exact reviewed v0.22 Simplified Chinese paragraph-tools catalog supplement"
+            python bridge/integration/wordcraft-v3/prepare-v022.py bridge wordcraft craft-libs
+          else
+            python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs
+          fi
       - name: Build only the UI library test executable
         working-directory: wordcraft
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $env:CRAFT_I18N_DIR = (Resolve-Path ../craft-i18n).Path
+          if ($env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') {
+            $env:CRAFT_I18N_REQUIRED = '1'
+            $env:CRAFT_FONTS_DIR = (Resolve-Path ../craft-fonts).Path
+            $env:CRAFT_FONTS_REQUIRED = '1'
+          }
           cargo test --locked -p wordcraft-ui-egui --lib --no-run --message-format=json > ../ui-test-artifacts.jsonl
           if ($LASTEXITCODE -ne 0) { throw 'UI test build failed' }
           $matches = @(Get-Content ../ui-test-artifacts.jsonl | ForEach-Object {
@@ -82,7 +137,7 @@ jobs:
           })
           if ($matches.Count -ne 1) { throw "Expected one UI test executable, found $($matches.Count)" }
           $matches[0].executable | Set-Content ../ui-test-executable.txt
-      - name: Execute exact fast-scroll and cross-section ruler regressions
+      - name: Execute exact UI regressions
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -108,19 +163,52 @@ jobs:
           '@ | Set-Content -Encoding utf8 ui-scroll-test.manifest
           & $mt -nologo -manifest ui-scroll-test.manifest "-outputresource:$exe;#1"
           if ($LASTEXITCODE -ne 0) { throw 'Test-only manifest failed' }
-          $tests = @(
-            'canvas::tests::fast_scroll_click_edits_the_page_actually_painted',
-            'canvas::tests::markup::fast_cross_section_scroll_click_edits_visible_body_with_rulers',
-            'canvas::tests::markup::margin_handles_of_another_sections_page_are_disabled',
-            'canvas::tests::markup::rulers_stay_shown_when_caret_page_is_scrolled_out_of_view',
-            'canvas::tests::markup::dragging_the_bottom_margin_on_the_ruler_keeps_the_view_and_follows_the_pointer'
-          )
+          if ($env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') {
+            $tests = @(
+              'file_dialogs::tests::imported_word_save_asks_for_docx_and_preserves_the_original',
+              'file_dialogs::tests::imported_word_close_waits_for_save_as_and_keeps_failed_or_cancelled_drafts',
+              'file_dialogs::tests::imported_native_wps_close_waits_for_save_as_and_keeps_failed_or_cancelled_drafts',
+              'file_dialogs::tests::imported_word_programmatic_and_explicit_saves_never_open_dialogs',
+              'file_dialogs::tests::imported_native_wps_programmatic_and_explicit_saves_never_open_dialogs',
+              'canvas::tests::fast_scroll_click_edits_the_page_actually_painted',
+              'canvas::tests::markup::fast_cross_section_scroll_click_edits_visible_body_with_rulers',
+              'canvas::tests::markup::margin_handles_of_another_sections_page_are_disabled',
+              'canvas::tests::markup::rulers_stay_shown_when_caret_page_is_scrolled_out_of_view',
+              'canvas::tests::markup::dragging_the_bottom_margin_on_the_ruler_keeps_the_view_and_follows_the_pointer',
+              'credits::nightly_about_tests::bridge_about_has_no_community_invitation_in_either_identity',
+              'tests::chrome_tests::bridge_community_link_stays_hidden_with_old_preferences',
+              'chrome::tests::bridge_community_link_absent_in_wide_and_narrow_windows',
+              'i18n::tests::native_simplified_chinese_is_embedded_and_persistent'
+            )
+          } else {
+            $tests = @(
+              'canvas::tests::fast_scroll_click_edits_the_page_actually_painted',
+              'canvas::tests::markup::fast_cross_section_scroll_click_edits_visible_body_with_rulers',
+              'canvas::tests::markup::margin_handles_of_another_sections_page_are_disabled',
+              'canvas::tests::markup::rulers_stay_shown_when_caret_page_is_scrolled_out_of_view',
+              'canvas::tests::markup::dragging_the_bottom_margin_on_the_ruler_keeps_the_view_and_follows_the_pointer'
+            )
+          }
+          $expectedTests = if ($env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') { 14 } else { 5 }
+          if ($tests.Count -ne $expectedTests) { throw 'Unexpected exact UI regression count' }
+          if ($env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') {
+            $env:WPSIO_EXPECT_NATIVE_ZH_REQUIRED = '1'
+          }
           foreach ($test in $tests) {
+            Write-Host "Executing exact UI regression: $test"
             $out = & $exe $test --exact --nocapture 2>&1
             $exit = $LASTEXITCODE
             $out | Tee-Object -FilePath ui-scroll-test.log -Append
-            if ($exit -ne 0 -or -not ($out -match '1 passed; 0 failed')) {
+            $started = @($out | Where-Object { "$_" -ceq 'running 1 test' })
+            $passed = @($out | Where-Object { "$_" -cmatch '^test result: ok\. 1 passed; 0 failed; 0 ignored;' })
+            if ($exit -ne 0 -or $started.Count -ne 1 -or $passed.Count -ne 1) {
               throw "Exact regression $test did not pass exactly one test (exit $exit)"
+            }
+            if ($test -ceq 'i18n::tests::native_simplified_chinese_is_embedded_and_persistent') {
+              $zhMarker = @($out | Where-Object { "$_" -cmatch 'WPSIO_NATIVE_ZH_REQUIRED: embedded catalogs and Hans face verified' })
+              if ($zhMarker.Count -ne 1) { throw 'Missing actual embedded Chinese verification marker' }
+              $paragraphMarker = @($out | Where-Object { "$_" -cmatch 'WPSIO_PARAGRAPH_TOOLS_ZH: actual group, menu, command and font coverage verified' })
+              if ($paragraphMarker.Count -ne 1) { throw 'Missing actual paragraph-tools localization verification marker' }
             }
           }
       - uses: actions/upload-artifact@v4
