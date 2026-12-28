@@ -714,7 +714,7 @@ fn strict_width_value_never_loses_a_twip_or_changes_transitional_lexical_units()
     for (width,expected) in [(0,"0pt"),(1,"0.05pt"),(2,"0.1pt"),(19,"0.95pt"),(20,"1pt"),
         (350,"17.5pt"),(351,"17.55pt"),(360,"18pt"),(u32::MAX,"214748364.75pt")] {
         assert_eq!(absolute_width_value(strict,width),expected);
-        assert_eq!(grid_twips(expected).unwrap(),width);
+        assert_eq!(grid_twips(expected).ok(),Some(width));
         assert_eq!(absolute_width_value(transitional,width),width.to_string());
     }
 }
