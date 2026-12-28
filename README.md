@@ -4,11 +4,11 @@
 
 **Open-source Rust document parser and converter for WPS, DOC and DOCX.** Open legacy word-processing files, preserve document structure and edit them through WordCraft on Windows. Save imported documents as DOCX without replacing the original.
 
-[下载 Windows x64 测试版](https://github.com/sdbzd/wps-office-bridge/releases/tag/wordcraft-wpsio-test.9) · [文件样式与版式清单](STYLE_MATRIX.md) · [开发者文档](INTEGRATION.md) · [问题反馈](https://github.com/sdbzd/wps-office-bridge/issues)
+[下载 Windows x64 正式版](https://github.com/sdbzd/wps-office-bridge/releases/tag/wordcraft-wpsio-v0.22.0) · [Rust 库正式版](https://github.com/sdbzd/wps-office-bridge/releases/tag/wpsio-v0.2.0) · [文件样式与版式清单](STYLE_MATRIX.md) · [开发者文档](INTEGRATION.md) · [问题反馈](https://github.com/sdbzd/wps-office-bridge/issues)
 
 ## WPSIO 能做什么？
 
-WPSIO 是一个独立的开源 Rust 文档兼容库，也是 WordCraft 桌面编辑器的原生文字文档导入组件。适用于文档迁移、历史档案整理和办公软件开发，不依赖安装原办公软件才能读取文件。
+本仓库提供两个独立版本：开源 Rust 文档兼容库 WPSIO，以及基于固定上游 WordCraft/Craft 引擎和兼容补丁构建的 Windows 桌面集成版。两条发布线分别验证，独立库的新增修复不自动进入桌面版。适用于文档迁移、历史档案整理和办公软件开发，不依赖安装原办公软件才能读取文件。
 
 - **旧文档转 DOCX：** 在 WordCraft 中打开常见二进制 .wps / .doc 文档，编辑后另存为 DOCX。
 - **结构解析：** 读取正文、字体、字符和段落样式、表格、分节、页眉页脚、书签、目录、脚注尾注及浮动对象。
@@ -19,15 +19,21 @@ WPSIO 是一个独立的开源 Rust 文档兼容库，也是 WordCraft 桌面编
 
 ## 立即下载 · Windows
 
-当前公开测试版：**WordCraft + WPSIO Test.9**，Windows x64，免安装。
+当前正式桌面版：**WordCraft + WPSIO v0.22.0**，Windows x64，免安装。
 
-- [下载 ZIP（约 115 MB）](https://github.com/sdbzd/wps-office-bridge/releases/download/wordcraft-wpsio-test.9/wordcraft-wpsio-test.9-windows-x64.zip)
-- [SHA-256 校验值](https://github.com/sdbzd/wps-office-bridge/releases/download/wordcraft-wpsio-test.9/SHA256SUMS.txt)
+- [下载 ZIP（约 212 MB）](https://github.com/sdbzd/wps-office-bridge/releases/download/wordcraft-wpsio-v0.22.0/wordcraft-wpsio-v0.22.0-windows-x64.zip)
+- [SHA-256 校验值](https://github.com/sdbzd/wps-office-bridge/releases/download/wordcraft-wpsio-v0.22.0/SHA256SUMS.txt)
 - [所有版本及更新说明](https://github.com/sdbzd/wps-office-bridge/releases)
 
 解压到独立目录，启动 `wordcraft.exe`，打开文档副本，编辑后选择「另存为」DOCX。压缩包也包含 `wordcraft-cli.exe`，适合命令行检查和转换。
 
-这是集成测试版，不是正式稳定版或 WordCraft 官方发行版。WordCraft 0.22 集成正在构建验证，尚未发布。
+这是本项目的正式集成发行版，并非 WordCraft 官方发行版。已通过 Windows 自动化验证和真实普通 WPS/DOC 文档导入、编辑、另存、重开检查；支持范围以发布说明为准。
+
+## 独立 Rust 库 · v0.2.0
+
+[下载正式库 ZIP](https://github.com/sdbzd/wps-office-bridge/releases/download/wpsio-v0.2.0/wpsio-v0.2.0-rust-library.zip) · [SHA-256](https://github.com/sdbzd/wps-office-bridge/releases/download/wpsio-v0.2.0/SHA256SUMS.txt)
+
+独立库包含最新普通文档兼容修复。Windows CI 与真实样本回归合计 271 通过、0 失败、59 跳过；发布 ZIP 解压后已编译校验。它是 Rust 开发者源代码包，不是桌面或转换器 EXE，也未发布到 crates.io。
 
 ## 支持的文字文档
 
@@ -87,8 +93,8 @@ cargo clippy --locked --all-targets -- -D warnings
 
 **WPSIO** is an independent Rust library and Windows WordCraft integration for opening legacy WPS and Word documents, parsing binary document structure, and working with OOXML. Typical uses include WPS-to-DOCX document conversion, office document migration, and structured document processing.
 
-- **Windows users:** download the portable [Test.9 build](https://github.com/sdbzd/wps-office-bridge/releases/tag/wordcraft-wpsio-test.9), extract it, open a copy in WordCraft, and save as DOCX.
-- **Rust developers:** see the [API integration guide](INTEGRATION.md) and [document compatibility matrix](STYLE_MATRIX.md).
+- **Windows users:** download the portable [formal v0.22.0 desktop build](https://github.com/sdbzd/wps-office-bridge/releases/tag/wordcraft-wpsio-v0.22.0), extract it, open a copy in WordCraft, and save as DOCX.
+- **Rust developers:** download the independent [WPSIO v0.2.0 library](https://github.com/sdbzd/wps-office-bridge/releases/tag/wpsio-v0.2.0). It is a separate release line; its latest fixes are not automatically included in the pinned desktop build. See the [API integration guide](INTEGRATION.md) and [document compatibility matrix](STYLE_MATRIX.md).
 - **Limitations:** supported features depend on the document format and actual file contents. Full layout equivalence, unsupported proprietary formats, and arbitrary native WPS editing are not guaranteed.
 
 ## 反馈与参与
