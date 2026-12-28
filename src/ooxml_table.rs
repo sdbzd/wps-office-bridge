@@ -187,7 +187,8 @@ impl OoxmlWriter<'_> {
     /// # Errors
     ///
     /// Returns an error for invalid XML, a range inside a wrapper, out-of-
-    /// range indices, or a resulting table with inconsistent merges.
+    /// range indices, a resulting table with inconsistent merges, or an
+    /// operation that would leave the selected table without any rows.
     pub fn splice_table_rows(
         &mut self,
         part: &str,
@@ -219,9 +220,14 @@ impl OoxmlWriter<'_> {
             ));
         }
 
-        validate_rows_xml(target, ns, rows_xml)?;
+        let inserted_rows = validate_rows_xml(target, ns, rows_xml)?;
         if selected.is_empty() && rows_xml.trim().is_empty() {
             return Ok(());
+        }
+        if selected.len() == source_rows.len() && inserted_rows == 0 {
+            return Err(WpsError::Write(
+                "deleting these rows would leave the table without rows".into(),
+            ));
         }
         let at = if let Some(next) = source_rows.get(rows.start) {
             if next.parent() != Some(target) {
@@ -617,7 +623,11 @@ fn merged_cell_xml(
                 .ok_or_else(|| invalid("missing cell property close tag"))?;
             edits.push((at..at, merge_xml));
         }
+        // Without a complete grid width, the merged preferred width
+        // cannot be derived. Keep the anchor's stored preference instead
+        // of replacing it with an empty string (which means auto width).
         if width > 1
+            && preferred.is_some()
             && let Some(old_width) = width_node
         {
             let r = old_width.range();
@@ -644,7 +654,7 @@ fn merged_cell_xml(
     Ok(result)
 }
 
-fn validate_rows_xml(table: Node<'_, '_>, ns: &str, fragment: &str) -> Result<(), WpsError> {
+fn validate_rows_xml(table: Node<'_, '_>, ns: &str, fragment: &str) -> Result<usize, WpsError> {
     let mut wrapped = String::from("<rowContext");
     for mapping in table.namespaces() {
         if mapping.name() == Some("xml") {
@@ -685,7 +695,7 @@ fn validate_rows_xml(table: Node<'_, '_>, ns: &str, fragment: &str) -> Result<()
     {
         return Err(invalid("inserted row has no cells"));
     }
-    Ok(())
+    Ok(doc.root_element().children().filter(Node::is_element).count())
 }
 
 fn read_table(
