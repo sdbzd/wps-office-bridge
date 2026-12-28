@@ -1,5 +1,6 @@
 name: WordCraft fast scroll edit Windows regression
 on:
+  # Main is built on demand. A verified integration merge does not rebuild accepted bytes.
   workflow_dispatch:
   pull_request:
     branches: [release/windows-0.2.0-rc.1, test/wordcraft-v3-integration-20261216]
@@ -59,13 +60,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: storytold/wordcraft
-          ref: ${{ github.ref == 'refs/heads/test/windows-integration-20261218' && 'e059dd7ec2d5477a367195d7789ad085a39a8368' || '2082c6265a5bad3c2cf3db4d6f3678a48c75c9a5' }}
+          ref: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/windows-integration-20261218') && 'e059dd7ec2d5477a367195d7789ad085a39a8368' || '2082c6265a5bad3c2cf3db4d6f3678a48c75c9a5' }}
           path: wordcraft
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: storytold/craft-libs
-          ref: ${{ github.ref == 'refs/heads/test/windows-integration-20261218' && 'c09cc994ba803972cbf7ae7f0c911035a6f43ce4' || '823197fcff9ec689f6e09abca9d6976f64f06f84' }}
+          ref: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/windows-integration-20261218') && 'c09cc994ba803972cbf7ae7f0c911035a6f43ce4' || '823197fcff9ec689f6e09abca9d6976f64f06f84' }}
           path: craft-libs
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -75,7 +76,7 @@ jobs:
           path: craft-i18n
           persist-credentials: false
       - uses: actions/checkout@v4
-        if: github.ref == 'refs/heads/test/windows-integration-20261218'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/windows-integration-20261218'
         with:
           repository: storytold/craft-fonts
           ref: b076417b5880bd4154bd22f00695b1d28c6bea83
@@ -114,8 +115,29 @@ jobs:
             [ "$(git -C craft-i18n rev-parse HEAD)" = "02f5956811881daad9ea25c87501671b1e140a97" ]
             echo "Validated exact reviewed v0.22 Simplified Chinese paragraph-tools catalog supplement"
             python bridge/integration/wordcraft-v3/prepare-v022.py bridge wordcraft craft-libs
-          else
+          elif [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
+            # Main builds always use the reviewed v0.22 source/resource path.
+            # Rebind these exact prepare/manifest pins only in a reviewed successor.
+            [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]
+            [ "$(git -C bridge rev-parse HEAD)" = "$GITHUB_SHA" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/prepare-v022.py)" = "f31c183779afb9394261901a5392a6ce2cfb5f94" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/v022-pins.json)" = "a971accba9affc38704827bb02b2a5c2752c7391" ]
+            [ "$(git -C bridge rev-parse HEAD:integration/wordcraft-v3/wordcraft-native-zh-cn.patch)" = "cdd56b6183a578427e48f081560639ae89bcb774" ]
+            [ "$(git -C craft-fonts rev-parse HEAD)" = "b076417b5880bd4154bd22f00695b1d28c6bea83" ]
+            [ "$(git -C craft-i18n rev-parse HEAD)" = "02f5956811881daad9ea25c87501671b1e140a97" ]
+            if git -C bridge cat-file -e HEAD:WPS_DESKTOP_ACCEPTANCE.md 2>/dev/null; then echo 'retired documentation survived' >&2; exit 1; fi
+            echo "Validated main v0.22 portable integration; complete pinned reconstruction"
+            python bridge/integration/wordcraft-v3/prepare-v022.py bridge wordcraft craft-libs
+          elif [ "${GITHUB_REF:-}" = "refs/heads/test/wordcraft-v3-integration-20261216" ] ||
+               [ "${GITHUB_REF:-}" = "refs/heads/release/windows-0.2.0-rc.1" ] ||
+               { [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] &&
+                 [ "${GITHUB_HEAD_REF:-}" = "test/wordcraft-v3-integration-20261216" ] &&
+                 [ "${GITHUB_BASE_REF:-}" = "release/windows-0.2.0-rc.1" ]; }; then
+            # Explicit historical compatibility lanes only; never a silent main downgrade.
             python bridge/integration/wordcraft-v3/prepare.py bridge wordcraft craft-libs
+          else
+            echo "Unsupported integration ref; no legacy fallback" >&2
+            exit 1
           fi
       - name: Build only the UI library test executable
         working-directory: wordcraft
@@ -123,7 +145,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $env:CRAFT_I18N_DIR = (Resolve-Path ../craft-i18n).Path
-          if ($env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') {
+          if ($env:GITHUB_REF -ceq 'refs/heads/main' -or $env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') {
             $env:CRAFT_I18N_REQUIRED = '1'
             $env:CRAFT_FONTS_DIR = (Resolve-Path ../craft-fonts).Path
             $env:CRAFT_FONTS_REQUIRED = '1'
@@ -163,7 +185,7 @@ jobs:
           '@ | Set-Content -Encoding utf8 ui-scroll-test.manifest
           & $mt -nologo -manifest ui-scroll-test.manifest "-outputresource:$exe;#1"
           if ($LASTEXITCODE -ne 0) { throw 'Test-only manifest failed' }
-          if ($env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') {
+          if ($env:GITHUB_REF -ceq 'refs/heads/main' -or $env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') {
             $tests = @(
               'file_dialogs::tests::imported_word_save_asks_for_docx_and_preserves_the_original',
               'file_dialogs::tests::imported_word_close_waits_for_save_as_and_keeps_failed_or_cancelled_drafts',
@@ -189,9 +211,9 @@ jobs:
               'canvas::tests::markup::dragging_the_bottom_margin_on_the_ruler_keeps_the_view_and_follows_the_pointer'
             )
           }
-          $expectedTests = if ($env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') { 14 } else { 5 }
+          $expectedTests = if ($env:GITHUB_REF -ceq 'refs/heads/main' -or $env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') { 14 } else { 5 }
           if ($tests.Count -ne $expectedTests) { throw 'Unexpected exact UI regression count' }
-          if ($env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') {
+          if ($env:GITHUB_REF -ceq 'refs/heads/main' -or $env:GITHUB_REF -ceq 'refs/heads/test/windows-integration-20261218') {
             $env:WPSIO_EXPECT_NATIVE_ZH_REQUIRED = '1'
           }
           foreach ($test in $tests) {
