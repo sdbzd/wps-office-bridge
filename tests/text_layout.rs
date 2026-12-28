@@ -82,6 +82,71 @@ fn chinese_constraints_apply_to_the_fitted_line_and_keep_hard_breaks() {
 }
 
 #[test]
+fn custom_kinsoku_prohibits_the_entire_trailing_grapheme() {
+    let fonts = FontStack::new(&FONTS, TextDirection::LeftToRight, Some("zh-CN")).unwrap();
+    let custom = KinsokuRules {
+        prohibited_start: "",
+        prohibited_end: "中",
+        keep_chinese_pairs: false,
+    };
+    // The default legal break is after one complete CJK grapheme. An
+    // attached selector or combining mark must not mask its forbidden base.
+    for suffix in ["", "\u{fe00}", "\u{e0100}", "\u{0301}"] {
+        let cluster = format!("中{suffix}");
+        let text = format!("{cluster}文");
+        let boundary = cluster.len();
+        let default_breaks = line_breaks_with_kinsoku(&text, KinsokuRules::default());
+        assert!(
+            default_breaks
+                .iter()
+                .any(|point| point.byte == boundary && !point.mandatory),
+            "fixture must allow a break after {cluster:?}"
+        );
+        // Preserve literal edge rules as well (custom rule sets are public).
+        if !suffix.is_empty() {
+            let literal_tail = KinsokuRules {
+                prohibited_end: suffix,
+                ..custom
+            };
+            assert!(
+                !line_breaks_with_kinsoku(&text, literal_tail)
+                    .iter()
+                    .any(|point| point.byte == boundary)
+            );
+        }
+        let constrained = line_breaks_with_kinsoku(&text, custom);
+        assert!(
+            !constrained.iter().any(|point| point.byte == boundary),
+            "prohibited grapheme edge was admitted: {cluster:?}"
+        );
+        let width = fonts.shape(&cluster, 1000).unwrap().advance;
+        let plain = fonts
+            .fit_line(&text, 1000, width, KinsokuRules::default())
+            .unwrap();
+        assert_eq!(plain.consumed, boundary);
+        assert!(!plain.overflow);
+        let prohibited = fonts.fit_line(&text, 1000, width, custom).unwrap();
+        assert_eq!(prohibited.consumed, text.len());
+        assert!(prohibited.overflow);
+
+        // Explicit newlines still win over any optional line-end restriction.
+        let hard = format!("{cluster}\n文");
+        let consumed = boundary + 1;
+        let hard_breaks = line_breaks_with_kinsoku(&hard, custom);
+        assert!(
+            hard_breaks
+                .iter()
+                .any(|point| point.byte == consumed && point.mandatory)
+        );
+        let hard_fit = fonts
+            .fit_line(&hard, 1000, 20_000, custom)
+            .unwrap();
+        assert_eq!(hard_fit.consumed, consumed);
+        assert!(!hard_fit.overflow);
+    }
+}
+
+#[test]
 fn ruby_and_warichu_measure_atomic_advance_and_source_positions() {
     let fonts = FontStack::new(&FONTS, TextDirection::LeftToRight, Some("zh-CN")).unwrap();
     let ruby = layout_ruby(

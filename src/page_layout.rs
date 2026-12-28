@@ -1164,6 +1164,10 @@ struct FlowCursor<'a> {
     footnotes: FootnoteFlow<'a>,
     footnote_reflow: Option<&'a FootnoteReflowTrial<'a>>,
     continuous_bands: bool,
+    // The immediately following paragraph of a natural oversized keepNext
+    // group. Section/block identity prevents continuation across a table,
+    // section boundary, or unrelated paragraph.
+    oversized_keep_next_tail: Option<(usize, usize)>,
 }
 
 impl<'a> FlowCursor<'a> {
@@ -1507,6 +1511,8 @@ impl<'a> FlowCursor<'a> {
     where
         'a: 'p,
     {
+        let continuing_oversized_chain =
+            self.oversized_keep_next_tail.take() == Some((section, paragraph));
         if item.before < 0 || item.after < 0 || item.lines.iter().any(|line| line.height <= 0) {
             return Err(invalid("invalid line height or paragraph spacing"));
         }
@@ -1517,12 +1523,16 @@ impl<'a> FlowCursor<'a> {
         {
             self.page(section, setup)?;
         }
-        let kept = if item.flow.keep_with_next {
+        // Once an oversized natural group starts on a fresh page, do not
+        // reapply the remaining keepNext suffix as a new indivisible group:
+        // a suffix that now fits a fresh page could orphan an earlier heading.
+        // The individual keepLines rule still applies to each paragraph.
+        let (kept, natural_group) = if item.flow.keep_with_next && !continuing_oversized_chain {
             kept_demand(chain, self.note_separator())
         } else if item.flow.keep_lines {
             kept_demand(std::iter::once((item, notes)), self.note_separator())
         } else {
-            NoteDemand::default()
+            (NoteDemand::default(), false)
         };
         let missing_separator = if kept.notes > 0 {
             self.footnotes.first_separator() - self.note_separator()
@@ -1531,9 +1541,26 @@ impl<'a> FlowCursor<'a> {
         };
         let fresh_height = kept.fresh(&self.footnotes) + i128::from(missing_separator);
         let original = self.columns[self.column];
-        if self.band_top.is_some()
-            && fresh_height > i128::from(self.capacity())
-            && fresh_height <= i128::from(original.bottom.saturating_sub(original.top))
+        // An oversized keepNext chain starts on a fresh page and then flows.
+        // Do this at the chain's first paragraph only, not at each remaining
+        // heading. Keep the separate multi-column/note/manual-break rules.
+        let oversized_plain_chain = item.flow.keep_with_next
+            && !continuing_oversized_chain
+            && natural_group
+            && self.columns.len() == 1
+            && self.band_top.is_none()
+            && self.footnotes.reserved() == 0
+            && !self.footnotes.has_pending()
+            && self.footnotes.notice_space(0) == 0
+            && self.extra_body_reservation() == 0
+            && fresh_height > i128::from(self.capacity());
+        if (oversized_plain_chain || continuing_oversized_chain) && item.flow.keep_with_next {
+            self.oversized_keep_next_tail = paragraph.checked_add(1).map(|next| (section, next));
+        }
+        if (oversized_plain_chain && !self.at_top())
+            || (self.band_top.is_some()
+                && fresh_height > i128::from(self.capacity())
+                && fresh_height <= i128::from(original.bottom.saturating_sub(original.top)))
         {
             self.page(section, setup)?;
         } else if fresh_height <= i128::from(self.capacity()) {
@@ -1959,12 +1986,23 @@ fn note_demand(body: i64, notes: &[AnchoredFootnote<'_>], separator: i64) -> Not
 fn kept_demand<'a, 'b: 'a>(
     paragraphs: impl Iterator<Item = (&'a MeasuredParagraph, &'a [AnchoredFootnote<'b>])>,
     mut separator: i64,
-) -> NoteDemand {
+) -> (NoteDemand, bool) {
     let mut demand = NoteDemand::default();
+    let mut count = 0;
+    let mut natural = true;
     for (index, (paragraph, notes)) in paragraphs.enumerate() {
         if index != 0 && paragraph.flow.break_before {
             break;
         }
+        count += 1;
+        natural &= notes.is_empty()
+            && !paragraph.lines.is_empty()
+            && paragraph.before >= 0
+            && paragraph.after >= 0
+            && paragraph
+                .lines
+                .iter()
+                .all(|line| line.height > 0 && line.break_before.is_none());
         demand = demand.together(note_demand(indivisible_height(paragraph), notes, separator));
         if !notes.is_empty() {
             separator = 0;
@@ -1973,7 +2011,7 @@ fn kept_demand<'a, 'b: 'a>(
             break;
         }
     }
-    demand
+    (demand, natural && count >= 2)
 }
 
 fn parse_section(

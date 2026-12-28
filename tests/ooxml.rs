@@ -1727,6 +1727,148 @@ fn paginates_measured_paragraphs_with_widow_keeps_columns_and_odd_sections() {
 }
 
 #[test]
+fn oversized_keep_next_chain_starts_fresh_page_and_flows_without_repeated_breaks() {
+    use wpsio::page_layout::{
+        EMU_PER_TWIP, FlowBreak, MeasuredBlock, MeasuredBlockSection, MeasuredLine,
+        MeasuredParagraph, MeasuredSection, PageFlow, PlannedPage, paginate, paginate_blocks,
+    };
+
+    let input = story_package(
+        r#"<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p>
+        <w:sectPr><w:pgSz w:w="12000" w:h="10000"/>
+        <w:pgMar w:left="2000" w:right="2000" w:top="2000" w:bottom="2000"/>
+        </w:sectPr>"#,
+    );
+    let writer = OoxmlWriter::from_bytes(&input).unwrap();
+    let setup = writer.read_page_sections(DOCUMENT).unwrap();
+    assert_eq!(setup.len(), 1);
+    let columns = setup[0].column_rectangles(true).unwrap();
+    assert_eq!(columns.len(), 1);
+    assert_eq!(columns[0].bottom - columns[0].top, 6000 * EMU_PER_TWIP);
+    let keep = writer.resolve_formatting(DOCUMENT, DOCUMENT).unwrap()[0].page_flow();
+    assert!(keep.keep_with_next);
+    let normal = PageFlow::default();
+    assert!(normal.widow_control);
+
+    let measured = |heights: &[i64], flow| MeasuredParagraph {
+        lines: heights
+            .iter()
+            .map(|height| MeasuredLine {
+                height: height * EMU_PER_TWIP,
+                break_before: None,
+            })
+            .collect(),
+        flow,
+        before: 0,
+        after: 0,
+    };
+    let prefix = measured(&[5000], normal);
+    let heading = measured(&[1000], keep);
+    let body = measured(&[1000; 8], normal);
+    let trace = |pages: &[PlannedPage]| {
+        pages
+            .iter()
+            .map(|page| {
+                page.lines
+                    .iter()
+                    .map(|line| (line.paragraph, line.line))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let check = |paragraphs: &[MeasuredParagraph], expected: &[Vec<(usize, usize)>]| {
+        let pages = paginate(&[MeasuredSection {
+            setup: &setup[0],
+            paragraphs,
+        }])
+        .unwrap();
+        assert_eq!(trace(&pages).as_slice(), expected, "paragraph planner");
+
+        let blocks: Vec<_> = paragraphs.iter().map(MeasuredBlock::Paragraph).collect();
+        let pages = paginate_blocks(&[MeasuredBlockSection {
+            setup: &setup[0],
+            blocks: &blocks,
+        }])
+        .unwrap();
+        assert_eq!(trace(&pages.pages).as_slice(), expected, "block planner");
+    };
+
+    // The group is 9000 twips, larger than the 6000-twip frame. The
+    // heading must start a fresh page with the first part of the long body.
+    check(
+        &[prefix.clone(), heading.clone(), body.clone()],
+        &[
+            vec![(0, 0)],
+            vec![(1, 0), (2, 0), (2, 1), (2, 2), (2, 3), (2, 4)],
+            vec![(2, 5), (2, 6), (2, 7)],
+        ],
+    );
+    // Only the first heading moves; continuing keepNext headings do not
+    // each create another page even when the remaining group is oversized.
+    check(
+        &[
+            prefix.clone(),
+            heading.clone(),
+            heading.clone(),
+            body.clone(),
+        ],
+        &[
+            vec![(0, 0)],
+            vec![(1, 0), (2, 0), (3, 0), (3, 1), (3, 2), (3, 3)],
+            vec![(3, 4), (3, 5), (3, 6), (3, 7)],
+        ],
+    );
+    // Once the whole chain is oversized, a suffix becoming small enough
+    // to fit a fresh page must not start another keepNext group. With widow
+    // control, H1/H2 and three of five body lines fit the second page, and
+    // the remaining pair flows onto the third. The prior draft orphaned H1.
+    check(
+        &[
+            prefix.clone(),
+            heading.clone(),
+            heading.clone(),
+            measured(&[1000; 5], normal),
+        ],
+        &[
+            vec![(0, 0)],
+            vec![(1, 0), (2, 0), (3, 0), (3, 1), (3, 2)],
+            vec![(3, 3), (3, 4)],
+        ],
+    );
+    // Already at the page top: do not add an empty page.
+    check(
+        &[heading.clone(), body.clone()],
+        &[
+            vec![(0, 0), (1, 0), (1, 1), (1, 2), (1, 3), (1, 4)],
+            vec![(1, 5), (1, 6), (1, 7)],
+        ],
+    );
+    // A group small enough to fit one fresh page retains its old behavior.
+    check(
+        &[prefix.clone(), heading.clone(), measured(&[1000; 2], normal)],
+        &[vec![(0, 0)], vec![(1, 0), (2, 0), (2, 1)]],
+    );
+    // An explicit page break before the following paragraph overrides keepNext.
+    let mut explicitly_separate = body.clone();
+    explicitly_separate.flow.break_before = true;
+    let explicit_pages = [
+        vec![(0, 0), (1, 0)],
+        vec![(2, 0), (2, 1), (2, 2), (2, 3), (2, 4), (2, 5)],
+        vec![(2, 6), (2, 7)],
+    ];
+    check(
+        &[prefix.clone(), heading.clone(), explicitly_separate],
+        &explicit_pages,
+    );
+    // A manual break at the start of the follow-up line is likewise not a
+    // natural oversized chain: do not move the heading pre-emptively.
+    let mut manual_break = body;
+    manual_break.lines[0].break_before = Some(FlowBreak::Page);
+    check(&[prefix, heading, manual_break], &explicit_pages);
+    assert_eq!(writer.to_bytes().unwrap(), input);
+}
+
+#[test]
 fn legacy_vml_and_alternate_drawings_wrap_once() {
     use wpsio::float_layout::{AnchorOffset, EmuRect, WrapMode, WrapSide, wrap_line};
 
